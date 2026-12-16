@@ -57,15 +57,20 @@ static struct nm_dir_node *nm_retired_dirs;
 /* * Helpers to dynamically calculate the memory address of the strings / structs */
 #define nm_get_child_name(leaf) ((leaf)->paths + (leaf)->v_len - (leaf)->child_len)
 
+#define NM_MAX_SB_DOPS 8
+
+struct nm_dops_slot {
+    const struct dentry_operations *orig_dops;
+    struct dentry_operations fake_dops;
+};
+
 struct nm_dir_ops {
     const struct inode_operations *orig_iop;
     const struct file_operations *orig_fop;
     struct nm_dir_node *dir_node;
-    const struct dentry_operations *orig_dops;
 
     struct inode_operations fake_iop;
     struct file_operations fake_fop;
-    struct dentry_operations fake_dops;
     struct rcu_head rcu;
 };
 
@@ -76,8 +81,7 @@ struct nm_sop {
     const struct xattr_handler **fake_xattr;
     struct export_operations fake_export_op;
     const struct export_operations *orig_export_op;
-    const struct dentry_operations *orig_dops;
-    struct dentry_operations fake_dops;
+    struct nm_dops_slot dops_slots[NM_MAX_SB_DOPS];
     struct super_block *sb;
     struct rcu_head rcu;
     struct list_head list;
@@ -466,20 +470,21 @@ static inline struct nm_sop *nm_get_nm_sop(const struct super_operations *sop) {
 }
 
 #define NM_DOP_INITIALIZING ((const struct dentry_operations *)1L)
-static inline const struct dentry_operations *nm_get_orig_dops(struct nm_dir_ops *iop)
+static __always_inline const struct dentry_operations *nm_find_sb_orig_dops(
+    struct nm_sop *nm_sop, const struct dentry_operations *dop)
 {
-    const struct dentry_operations *dops;
-    if (!iop) return NULL;
-    dops = smp_load_acquire(&iop->orig_dops);
-    return (dops == NM_DOP_INITIALIZING) ? NULL : dops;
-}
+    int i;
 
-static inline const struct dentry_operations *nm_get_sop_orig_dops(struct nm_sop *nm_sop)
-{
-    const struct dentry_operations *dops;
-    if (!nm_sop) return NULL;
-    dops = smp_load_acquire(&nm_sop->orig_dops);
-    return (dops == NM_DOP_INITIALIZING) ? NULL : dops;
+    if (!nm_sop || !dop)
+        return NULL;
+    for (i = 0; i < NM_MAX_SB_DOPS; i++) {
+        if (dop == &nm_sop->dops_slots[i].fake_dops) {
+            const struct dentry_operations *orig =
+                smp_load_acquire(&nm_sop->dops_slots[i].orig_dops);
+            return (orig == NM_DOP_INITIALIZING) ? NULL : orig;
+        }
+    }
+    return NULL;
 }
 
 static inline int nm_call_orig_revalidate(const struct dentry_operations *dops, struct inode *parent_inode,
