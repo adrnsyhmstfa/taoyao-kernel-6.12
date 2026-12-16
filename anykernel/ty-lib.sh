@@ -470,7 +470,7 @@ ty_prop_from_files() {
 }
 
 ty_detect_rom() {
-  local sys_mp="" prd_mp="" miext_mp="" sysext_mp="" vnd_mp="" odm_mp="";
+  local sys_mp="" prd_mp="" miext_mp="" sysext_mp="" vnd_mp="" odm_mp="" myman_mp="" myprd_mp="";
   local sys_props="" vnd_props="" iv="" im="" ic="" override="";
   local is_greeshan=0 is_xiaomieu=0 is_xiaomi_vnd=0 is_xiaomi_sys=0 of_inc="" of_fpr="";
 
@@ -481,6 +481,8 @@ ty_detect_rom() {
     [ -d "$TY_TEST_ROOT/system_ext" ] && sysext_mp="$TY_TEST_ROOT/system_ext";
     [ -d "$TY_TEST_ROOT/vendor" ] && vnd_mp="$TY_TEST_ROOT/vendor";
     [ -d "$TY_TEST_ROOT/odm" ] && odm_mp="$TY_TEST_ROOT/odm";
+    [ -d "$TY_TEST_ROOT/my_manifest" ] && myman_mp="$TY_TEST_ROOT/my_manifest";
+    [ -d "$TY_TEST_ROOT/my_product" ] && myprd_mp="$TY_TEST_ROOT/my_product";
   else
     sys_mp=$(ty_mount_ro_part system || true);
     prd_mp=$(ty_mount_ro_part product || true);
@@ -488,6 +490,8 @@ ty_detect_rom() {
     sysext_mp=$(ty_mount_ro_part system_ext || true);
     vnd_mp=$(ty_mount_ro_part vendor || true);
     odm_mp=$(ty_mount_ro_part odm || true);
+    myman_mp=$(ty_mount_ro_part my_manifest || true);
+    myprd_mp=$(ty_mount_ro_part my_product || true);
   fi;
 
   TY_VENDOR_MP="$vnd_mp";
@@ -498,6 +502,8 @@ ty_detect_rom() {
     "$sys_mp/system/build.prop" \
     "$prd_mp/etc/build.prop" \
     "$sysext_mp/etc/build.prop" \
+    ${myman_mp:+"$myman_mp/build.prop" "$myman_mp/etc/build.prop"} \
+    ${myprd_mp:+"$myprd_mp/build.prop" "$myprd_mp/etc/build.prop"} \
     "$odm_mp/etc/build.prop" \
     "$miext_mp/etc/build.prop"; do
     if [ -r "$f" ] && ! ty_is_recovery_propfile "$f"; then
@@ -568,6 +574,25 @@ ty_detect_rom() {
     elif v=$(ty_prop_from_files ro.derpfest.version $sys_props || ty_prop_from_files ro.matrixx.version $sys_props || ty_prop_from_files ro.rising.version $sys_props || ty_prop_from_files ro.cherish.version $sys_props || ty_prop_from_files ro.infinity.version $sys_props || true) && [ -n "$v" ]; then
       ic="AOSP-$v"; TY_ROM_VER="$v";
     fi;
+    if [ -z "$ic" ]; then
+      # ColorOS / OxygenOS / OPLUS port detection
+      # shellcheck disable=SC2086
+      if v=$(ty_prop_from_files ro.build.version.oplusrom $sys_props || \
+             ty_prop_from_files ro.oplus.version.my_stock $sys_props || \
+             ty_prop_from_files ro.oplus.version.my_product $sys_props || \
+             ty_prop_from_files ro.rom.different.tunes $sys_props || true) && [ -n "$v" ]; then
+        ic="ColorOS-$v"; TY_ROM_VER="$v";
+      # shellcheck disable=SC2086
+      elif v=$(ty_prop_from_files ro.product.system.brand $sys_props || \
+               ty_prop_from_files ro.product.odm.brand $sys_props || true) && \
+           printf '%s\n' "$v" | grep -qiE '^(OnePlus|OPPO|realme)$'; then
+        ic="ColorOS";
+      fi;
+    fi;
+  fi;
+  if [ -z "$ic" ] && [ -n "${TY_ROM_FPR:-}" ] && \
+     printf '%s\n' "$TY_ROM_FPR" | grep -qiE '^(OnePlus|OPPO|realme)/'; then
+    ic="ColorOS";
   fi;
 
   # Detect MIUI/HyperOS custom derivatives (Greeshan, Xiaomi.eu, Pulse, EliteROM, weekly/port builds)
@@ -921,6 +946,10 @@ ty_stage_images() {
 
   old_cl=$(sed -n 's/^cmdline=//p' "$vb_dir/header" | head -n 1);
   ty_check_mixed_slot "$rd_dir";
+  if [ -d "$rd_dir/twres" ] || ls "$rd_dir/sbin/fox"* >/dev/null 2>&1 || \
+     grep -q '^ro\.orangefox\.' "$rd_dir/prop.default" "$rd_dir/default.prop" 2>/dev/null; then
+    ty_print "- Hybrid recovery vendor_boot detected: preserving recovery ramdisk & updating 6.12 modules/DTB";
+  fi;
   if [ "$TY_IPA_STOCK" = "-1" ] && ! printf '%s' "$old_cl" | grep -qE '(^|[[:space:]])ipam\.uapi_stock=[01]([[:space:]]|$)'; then
     if [ "$TY_RD_KIND" = "stock" ]; then
       TY_IPA_STOCK="-1";

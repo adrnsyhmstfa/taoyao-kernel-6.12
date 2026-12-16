@@ -1,30 +1,22 @@
 # SPDX-License-Identifier: GPL-2.0-only
-name: Build Kernel (taoyao 6.12)
+name: Build Kernel (taoyao 6.12 ColorOS 17)
 
 on:
-  push:
-    branches:
-      - linux-6.12
-    tags:
-      - 'v[0-9]*'
-  pull_request:
-    branches:
-      - linux-6.12
   workflow_dispatch:
     inputs:
       release_version:
-        description: 'Release version X.Y[.Z] (e.g. 0.34 -> taoyao-6.12-v0.34.zip)'
+        description: 'Release version X.Y[.Z] (e.g. 0.34)'
         required: true
         default: '0.34'
         type: string
       ksu_variant:
         description: 'Build target'
         required: true
-        default: 'both'
+        default: 'BakaSU-Full'
         type: choice
         options:
+          - BakaSU-Full
           - both
-          - SukiSU-Full
           - none
       build_profile:
         description: 'Build profile (release = fast production config, debug = heavy diagnostic overlay)'
@@ -35,9 +27,9 @@ on:
           - release
           - debug
       ksu_ref:
-        description: 'Pinned SukiSU-Nova commit SHA or tag'
+        description: 'Pinned BakaSU commit SHA or branch/tag'
         required: false
-        default: '5a3ec4145059ed2c4f22c70a16a28a616e104c33'
+        default: '963810b7a14406599ced98b8d64107921b01a951'
         type: string
       runner:
         description: 'Runner target (self-hosted is restricted to repository owner)'
@@ -52,28 +44,28 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-612-${{ github.ref }}-${{ inputs.release_version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '0.34' }}-${{ inputs.ksu_variant || 'both' }}-${{ inputs.build_profile || 'release' }}
+  group: build-612-cos17-${{ github.ref }}-${{ inputs.release_version || '0.34' }}-${{ inputs.ksu_variant || 'BakaSU-Full' }}-${{ inputs.build_profile || 'release' }}
   cancel-in-progress: true
 
 env:
   DEFCONFIG: taoyao_defconfig
   AK3_COMMIT: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
   MKDTBOIMG_TAG: android-14.0.0_r1
-  KSU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova.git
-  DEFAULT_KSU_SHA: 5a3ec4145059ed2c4f22c70a16a28a616e104c33
+  KSU_REPO: https://github.com/Baka-SU/BakaSU.git
+  DEFAULT_KSU_SHA: 963810b7a14406599ced98b8d64107921b01a951
   BINDGEN_VERSION: 0.69.5
   PAHOLE_TAG: v1.30
   RUST_FALLBACK: 1.82.0
 
 jobs:
   build:
-    name: taoyao ${{ (inputs.release_version && format('v{0}', inputs.release_version)) || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'v0.34' }} (${{ matrix.ksu_variant }}${{ inputs.build_profile == 'debug' && ', debug' || '' }})
-    runs-on: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'Meddax' && inputs.runner == 'self-hosted') && 'self-hosted' || 'ubuntu-24.04' }}
+    name: taoyao COS17 ${{ (inputs.release_version && format('v{0}', inputs.release_version)) || 'v0.34' }} (${{ matrix.ksu_variant }}${{ inputs.build_profile == 'debug' && ', debug' || '' }})
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'adrnsyhmstfa' && inputs.runner == 'self-hosted') && 'self-hosted' || 'ubuntu-24.04' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        ksu_variant: ${{ fromJSON((inputs.ksu_variant == 'none' && '["none"]') || (inputs.ksu_variant == 'SukiSU-Full' && '["SukiSU-Full"]') || '["SukiSU-Full","none"]') }}
+        ksu_variant: ${{ fromJSON((inputs.ksu_variant == 'none' && '["none"]') || (inputs.ksu_variant == 'BakaSU-Full' && '["BakaSU-Full"]') || '["BakaSU-Full","none"]') }}
 
     steps:
       - name: Prepare runner environment
@@ -89,8 +81,8 @@ jobs:
               sudo rm -rf "$d" &
             done
             wait
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends \
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y -qq --no-install-recommends \
               bc bison build-essential ccache cmake cpio curl device-tree-compiler \
               flex git kmod libdw-dev libelf-dev libssl-dev lz4 python3 rsync unzip \
               util-linux zip zlib1g-dev zstd clang
@@ -207,7 +199,7 @@ jobs:
           echo "REL_VER=$REL_VER" >> "$GITHUB_ENV"
           echo "BUILD_PROFILE=$BUILD_PROFILE" >> "$GITHUB_ENV"
           echo "PROF_SUFFIX=$PROF_SUFFIX" >> "$GITHUB_ENV"
-          echo "VER_SUFFIX=-v${REL_VER}${PROF_SUFFIX}" >> "$GITHUB_ENV"
+          echo "VER_SUFFIX=-COS17${PROF_SUFFIX}" >> "$GITHUB_ENV"
 
       - name: Setup ccache (GitHub-hosted)
         if: runner.environment == 'github-hosted'
@@ -454,14 +446,12 @@ jobs:
               --config arch/arm64/configs/gki_defconfig --github
           fi
 
-      - name: Integrate SukiSU-Nova
+      - name: Integrate BakaSU
         if: matrix.ksu_variant != 'none'
         run: |
           set -euo pipefail
-          git init -q KernelSU
-          git -C KernelSU remote add origin "$KSU_REPO"
-          git -C KernelSU fetch -q --depth=1 origin "$KSU_REF"
-          git -C KernelSU checkout -qb builtin-new FETCH_HEAD
+          git clone -q "$KSU_REPO" KernelSU
+          git -C KernelSU checkout -q "$KSU_REF"
           FULL_SHA=$(git -C KernelSU rev-parse HEAD)
           if printf '%s' "$KSU_REF" | grep -Eq '^[0-9a-f]{40}$' && [ "$FULL_SHA" != "$KSU_REF" ]; then
             echo "Fetched commit $FULL_SHA does not match pinned $KSU_REF" >&2
@@ -469,10 +459,46 @@ jobs:
           fi
           KSU_SHA=$(printf '%.8s' "$FULL_SHA")
           echo "KSU_SHA=$KSU_SHA" >> "$GITHUB_ENV"
-          echo "Integrated SukiSU-Nova commit $FULL_SHA"
+          echo "Integrated BakaSU commit $FULL_SHA"
 
-          # Preserve DWARF debug info in ksu.o for CONFIG_GENDWARFKSYMS / BTF
-          sed -i 's/[[:space:]]-g0\([[:space:]]\|$\)/\1/g' KernelSU/kernel/Makefile
+          # COS17 stealth gates on BakaSU: restrict KSU_INSTALL_MAGIC2 fd & remove -dirty suffix
+          python3 - <<'PY'
+          from pathlib import Path
+
+          sc = Path("KernelSU/kernel/supercall/supercall.c")
+          txt = sc.read_text(encoding="utf-8")
+          target = "    if (magic2 == KSU_INSTALL_MAGIC2) {\n        int fd = ksu_install_fd();"
+          assert target in txt, "Anchor KSU_INSTALL_MAGIC2 not found in supercall.c"
+          rep = (
+              "    if (magic2 == KSU_INSTALL_MAGIC2) {\n"
+              "        /* COS17_STEALTH_SUPERCALL */\n"
+              "        if (ksu_get_uid_t(current_uid()) != 0 && !allowed_for_su())\n"
+              "            return 0;\n"
+              "        int fd = ksu_install_fd();"
+          )
+          sc.write_text(txt.replace(target, rep, 1), encoding="utf-8")
+
+          kb = Path("KernelSU/kernel/Kbuild")
+          ktxt = kb.read_text(encoding="utf-8")
+          ktarget = (
+              "ifneq ($(shell cd $(KSU_SRC); $(GIT_BIN) diff-index --quiet HEAD; echo $$?),0)\n"
+              "KSU_COMMIT_SHA  := $(KSU_COMMIT_SHA)-dirty\n"
+              "endif\n"
+          )
+          assert ktarget in ktxt, "Anchor -dirty block not found in Kbuild"
+          kb.write_text(
+              ktxt.replace(
+                  ktarget,
+                  "# COS17_CLEAN_VERSION_NAME: keep upstream SHA clean despite COS17 supercall patch\n",
+                  1,
+              ),
+              encoding="utf-8",
+          )
+          PY
+
+          if grep -qE '(^|[[:space:]])-g0([[:space:]]|$)' KernelSU/kernel/Makefile; then
+            sed -i 's/[[:space:]]-g0\([[:space:]]\|$\)/\1/g' KernelSU/kernel/Makefile
+          fi
 
           ln -sfn ../KernelSU/kernel drivers/kernelsu
           grep -q 'kernelsu/' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
@@ -495,15 +521,9 @@ jobs:
             LLVM_IAS=1
             "CC=ccache clang"
             "LOCALVERSION=${VER_SUFFIX}"
-            KBUILD_BUILD_USER=meddax
-            KBUILD_BUILD_HOST=taoyao
+            KBUILD_BUILD_USER=build-user
+            KBUILD_BUILD_HOST=build-host
           )
-          if [ -e drivers/kernelsu ]; then
-            MAKE_ARGS+=(
-              "KSU_KERNEL_DIR=$(realpath drivers/kernelsu)"
-              "KSU_BUILD_REF=${KSU_REF}"
-            )
-          fi
           if [ "$BUILD_PROFILE" = "debug" ]; then
             MAKE_ARGS+=(
               "WLAN_EXTRA_CFG=CONFIG_WLAN_DEBUG_VERSION=y CONFIG_WLAN_LOG_INFO=y CONFIG_TRACE_RECORD_FEATURE=y"
@@ -514,8 +534,17 @@ jobs:
           make "${MAKE_ARGS[@]}" "$DEFCONFIG"
 
           scripts/config --file out/.config -d LOCALVERSION_AUTO
-          if [ "$KSU_VARIANT" = "SukiSU-Full" ]; then
-            scripts/config --file out/.config -e KSU -e KSU_SUSFS -e BBG -e KPROBES -e KPROBE_EVENTS -e KALLSYMS_ALL
+          if [ "$KSU_VARIANT" = "BakaSU-Full" ]; then
+            scripts/config --file out/.config \
+              -e KSU -e KSU_MULTI_MANAGER_SUPPORT -e KSU_SUSFS \
+              -e KSU_SUSFS_SUS_PATH -e KSU_SUSFS_SUS_MOUNT -e KSU_SUSFS_SUS_KSTAT \
+              -e KSU_SUSFS_SUS_MAP -e KSU_SUSFS_SPOOF_UNAME \
+              -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS -e KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+              -e KSU_SUSFS_OPEN_REDIRECT -e KSU_SUSFS_PRIORITY_UID_FILTER \
+              -e BBG -e KALLSYMS_ALL \
+              -d KSU_DEBUG -d KSU_TRACEPOINT_HOOK -d KSU_MANUAL_HOOK \
+              -d KSU_SUSFS_ENABLE_LOG -d BBG_BLOCK_BOOT \
+              -d KPROBES -d KPROBE_EVENTS -d KRETPROBES
           fi
           if [ "$BUILD_PROFILE" = "debug" ]; then
             KCONFIG_CONFIG=out/.config scripts/kconfig/merge_config.sh -m -O out \
@@ -533,8 +562,14 @@ jobs:
 
           CFG_IGNORE=(
             CONFIG_LOCALVERSION CONFIG_LOCALVERSION_AUTO
-            CONFIG_KSU CONFIG_KSU_SUSFS CONFIG_BBG
-            CONFIG_KPROBES CONFIG_KPROBE_EVENTS
+            CONFIG_KSU CONFIG_KSU_MULTI_MANAGER_SUPPORT CONFIG_KSU_SUSFS
+            CONFIG_KSU_SUSFS_SUS_PATH CONFIG_KSU_SUSFS_SUS_MOUNT CONFIG_KSU_SUSFS_SUS_KSTAT
+            CONFIG_KSU_SUSFS_SUS_MAP CONFIG_KSU_SUSFS_SPOOF_UNAME
+            CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+            CONFIG_KSU_SUSFS_OPEN_REDIRECT CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+            CONFIG_KSU_DEBUG CONFIG_KSU_TRACEPOINT_HOOK CONFIG_KSU_MANUAL_HOOK
+            CONFIG_KSU_SUSFS_ENABLE_LOG CONFIG_BBG CONFIG_BBG_BLOCK_BOOT
+            CONFIG_KPROBES CONFIG_KPROBE_EVENTS CONFIG_KRETPROBES
             CONFIG_RUST_INLINE_HELPERS
           )
           if [ "$BUILD_PROFILE" = "debug" ]; then
@@ -555,9 +590,17 @@ jobs:
           else
             grep -qx 'CONFIG_KSU=y' out/.config || { echo "Missing CONFIG_KSU=y" >&2; exit 1; }
             grep -qx 'CONFIG_KSU_SUSFS=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS=y" >&2; exit 1; }
-            grep -qx 'CONFIG_KSU_SUSFS_INLINE_HOOK=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS_INLINE_HOOK=y" >&2; exit 1; }
+            grep -qx 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >&2; exit 1; }
+            grep -qx 'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y" >&2; exit 1; }
             grep -qx 'CONFIG_BBG=y' out/.config || { echo "Missing CONFIG_BBG=y" >&2; exit 1; }
             grep -qx 'CONFIG_KALLSYMS_ALL=y' out/.config || { echo "Missing CONFIG_KALLSYMS_ALL=y" >&2; exit 1; }
+            ! grep -qx 'CONFIG_KSU_SUSFS_ENABLE_LOG=y' out/.config || { echo "Unexpected CONFIG_KSU_SUSFS_ENABLE_LOG=y" >&2; exit 1; }
+            ! grep -qx 'CONFIG_KSU_DEBUG=y' out/.config || { echo "Unexpected CONFIG_KSU_DEBUG=y" >&2; exit 1; }
+            if [ "$BUILD_PROFILE" = "release" ]; then
+              ! grep -qx 'CONFIG_DEBUG_FS=y' out/.config || { echo "Unexpected CONFIG_DEBUG_FS=y in release build" >&2; exit 1; }
+              ! grep -qx 'CONFIG_MAGIC_SYSRQ=y' out/.config || { echo "Unexpected CONFIG_MAGIC_SYSRQ=y in release build" >&2; exit 1; }
+              ! grep -qx 'CONFIG_KPROBES=y' out/.config || { echo "Unexpected CONFIG_KPROBES=y in release build" >&2; exit 1; }
+            fi
           fi
 
           NJOBS="$(nproc)"
@@ -739,9 +782,9 @@ jobs:
             KSU_SUFFIX="-noksu"
             DBG_TAG="noksu"
           else
-            KSU_DESC="SukiSU-Nova ${KSU_SHA} + SuSFS v2.4.0 + Baseband Guard"
-            KSU_SUFFIX="-full"
-            DBG_TAG="full"
+            KSU_DESC="BakaSU ${KSU_SHA} + SuSFS v2.4.0 + Baseband Guard"
+            KSU_SUFFIX="-bakasu-full"
+            DBG_TAG="bakasu-full"
           fi
 
           {
@@ -749,7 +792,7 @@ jobs:
             printf 'version %s, commit %s\n' "$REL_VER" "$GIT_SHA12"
           } > "$STAGE/ak3/version"
 
-          ZIPNAME="taoyao-6.12-v${REL_VER}${PROF_SUFFIX}${KSU_SUFFIX}.zip"
+          ZIPNAME="taoyao-6.12-COS17-v${REL_VER}${PROF_SUFFIX}${KSU_SUFFIX}.zip"
           (cd "$STAGE/ak3" && zip -r9q "$GITHUB_WORKSPACE/$ZIPNAME" .)
           unzip -tq "$ZIPNAME"
 
@@ -763,7 +806,7 @@ jobs:
 
           echo "ZIPNAME=$ZIPNAME" >> "$GITHUB_ENV"
           echo "ARTNAME=kernel-${ZIPNAME%.zip}" >> "$GITHUB_ENV"
-          echo "DBGNAME=kernel-debug-v${REL_VER}${PROF_SUFFIX}-${DBG_TAG}" >> "$GITHUB_ENV"
+          echo "DBGNAME=kernel-debug-COS17-v${REL_VER}${PROF_SUFFIX}-${DBG_TAG}" >> "$GITHUB_ENV"
           rm -rf out "$STAGE"
 
       - name: Upload flashable zip
@@ -791,93 +834,3 @@ jobs:
             "$RUNNER_TEMP/stage-${KSU_VARIANT:-}" "$RUNNER_TEMP/debug-${KSU_VARIANT:-}" || true
           git checkout -- . 2>/dev/null || true
           git clean -ffdx 2>/dev/null || true
-
-  release:
-    name: Publish GitHub Release (${{ github.ref_name }})
-    needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout tag metadata
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          fetch-depth: 1
-
-      - name: Download flashable archives
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: kernel-taoyao-6.12-*
-          merge-multiple: true
-          path: dist
-
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          REL_VER="${TAG_NAME#v}"
-          if ! printf '%s' "$REL_VER" | grep -Eq '^[0-9]{1,6}\.[0-9]{1,6}(\.[0-9]{1,6})?$'; then
-            echo "Invalid release tag: $TAG_NAME" >&2
-            exit 1
-          fi
-
-          KVER=$(awk -F' = ' '
-            /^VERSION =/ { v = $2 }
-            /^PATCHLEVEL =/ { p = $2 }
-            /^SUBLEVEL =/ { s = $2 }
-            END { printf "%s.%s.%s\n", v, p, s }
-          ' Makefile)
-          KSU_SHORT="${DEFAULT_KSU_SHA:0:8}"
-
-          cd dist
-          ZIP_FULL="taoyao-6.12-v${REL_VER}-full.zip"
-          ZIP_NOKSU="taoyao-6.12-v${REL_VER}-noksu.zip"
-          for f in "$ZIP_FULL" "$ZIP_NOKSU"; do
-            if [ ! -s "$f" ]; then
-              echo "Missing expected release asset: $f" >&2
-              exit 1
-            fi
-            unzip -tq "$f"
-          done
-          cd "$GITHUB_WORKSPACE"
-
-          TAG_BODY=""
-          git fetch -qf origin "refs/tags/${TAG_NAME}:refs/tags/${TAG_NAME}" 2>/dev/null || true
-          if [ "$(git cat-file -t "refs/tags/${TAG_NAME}" 2>/dev/null || true)" = "tag" ]; then
-            TAG_BODY=$(git for-each-ref "refs/tags/${TAG_NAME}" --format='%(contents:body)' | sed '/^Signed-off-by:/d')
-          fi
-
-          NOTES_FILE=$(mktemp)
-          {
-            printf 'Linux `%s` (`android16-6.12` GKI LTS) release for **Xiaomi 12 Lite (`taoyao` / SM7325)** targeting unmodified `LA.UM.9.14` vendor userspace.\n\n' "$KVER"
-            printf '### Package Variants\n'
-            printf -- '- **`%s`** — **SukiSU-Nova Full** build with integrated **SukiSU-Nova** (`%s`), **SuSFS v2.4.0** compile-time inline hooks, and **Baseband Guard** LSM partition protection. Do not combine simultaneously with Magisk in `boot`.\n' "$ZIP_FULL" "$KSU_SHORT"
-            printf -- '- **`%s`** — **Non-SukiSU** clean GKI kernel without KernelSU, SuSFS, or Baseband Guard. Recommended for unrooted installations or setups using **Magisk** / **APatch** (existing Magisk `boot` ramdisk patches are preserved automatically).\n\n' "$ZIP_NOKSU"
-            if [ -n "$TAG_BODY" ]; then
-              printf '%s\n\n' "$TAG_BODY"
-            fi
-            printf '### Support Development\n'
-            printf 'Engineered by **MeruDevTools** (lead: `Meru_ii`) — [Support on Boosty](https://boosty.to/meru_ii)\n'
-          } > "$NOTES_FILE"
-
-          TITLE="Linux ${KVER} LTS — ${TAG_NAME}"
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" \
-              "dist/${ZIP_FULL}" \
-              "dist/${ZIP_NOKSU}" --clobber
-            gh release edit "$TAG_NAME" \
-              --target "$GITHUB_SHA" \
-              --title "$TITLE" \
-              --notes-file "$NOTES_FILE"
-          else
-            gh release create "$TAG_NAME" \
-              "dist/${ZIP_FULL}" \
-              "dist/${ZIP_NOKSU}" \
-              --verify-tag \
-              --target "$GITHUB_SHA" \
-              --title "$TITLE" \
-              --notes-file "$NOTES_FILE"
-          fi

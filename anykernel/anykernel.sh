@@ -4,7 +4,7 @@
 ## Xiaomi 12 Lite (taoyao) Linux 6.12 Installer
 
 properties() { '
-kernel.string=Xiaomi 12 Lite (taoyao) Linux 6.12
+kernel.string=Xiaomi 12 Lite (taoyao) Linux 6.12 (ColorOS 17)
 do.devicecheck=0
 do.modules=0
 do.systemless=0

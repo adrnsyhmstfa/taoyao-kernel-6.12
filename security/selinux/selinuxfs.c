@@ -24,6 +24,7 @@
 #include <linux/namei.h>
 #include <linux/init.h>
 #include <linux/string.h>
+#include <linux/cred.h>
 #include <linux/security.h>
 #include <linux/major.h>
 #include <linux/seq_file.h>
@@ -136,9 +137,19 @@ static ssize_t sel_read_enforce(struct file *filp, char __user *buf,
 {
 	char tmpbuf[TMPBUFLEN];
 	ssize_t length;
+	int enforced = enforcing_enabled();
 
-	length = scnprintf(tmpbuf, TMPBUFLEN, "%d",
-			   enforcing_enabled());
+	/* COS17_ZYGOTE_SECCOMP_GATE: Zygote caches security_getenforce() once at
+	 * zygote-start (before boot_completed setenforce 1) solely for Seccomp-BPF. */
+	if (!enforced && current &&
+	    ((current_uid().val == 0 &&
+	      (!strcmp(current->comm, "main") ||
+	       !strcmp(current->comm, "zygote64") ||
+	       !strcmp(current->comm, "zygote"))) ||
+	     !strcmp(current->comm, "webview_zygote")))
+		enforced = 1;
+
+	length = scnprintf(tmpbuf, TMPBUFLEN, "%d", enforced);
 	return simple_read_from_buffer(buf, count, ppos, tmpbuf, length);
 }
 
@@ -168,6 +179,10 @@ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
 		goto out;
 
 	new_value = !!scan_value;
+
+	/* COS17_ENFORCE_GATE: keep second_stage init permissive; userspace setenforce 1 enforces */
+	if (new_value && current && !strcmp(current->comm, "init"))
+		new_value = false;
 
 	old_value = enforcing_enabled();
 	if (new_value != old_value) {
