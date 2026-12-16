@@ -620,11 +620,11 @@ jobs:
             grep -qx 'CONFIG_KALLSYMS_ALL=y' out/.config || { echo "Missing CONFIG_KALLSYMS_ALL=y" >&2; exit 1; }
             ! grep -qx 'CONFIG_KSU_SUSFS_ENABLE_LOG=y' out/.config || { echo "Unexpected CONFIG_KSU_SUSFS_ENABLE_LOG=y" >&2; exit 1; }
             ! grep -qx 'CONFIG_KSU_DEBUG=y' out/.config || { echo "Unexpected CONFIG_KSU_DEBUG=y" >&2; exit 1; }
-            if [ "$BUILD_PROFILE" = "release" ]; then
-              ! grep -qx 'CONFIG_DEBUG_FS=y' out/.config || { echo "Unexpected CONFIG_DEBUG_FS=y in release build" >&2; exit 1; }
-              ! grep -qx 'CONFIG_MAGIC_SYSRQ=y' out/.config || { echo "Unexpected CONFIG_MAGIC_SYSRQ=y in release build" >&2; exit 1; }
-              ! grep -qx 'CONFIG_KPROBES=y' out/.config || { echo "Unexpected CONFIG_KPROBES=y in release build" >&2; exit 1; }
-            fi
+          fi
+          if [ "$BUILD_PROFILE" = "release" ]; then
+            ! grep -qx 'CONFIG_DEBUG_FS=y' out/.config || { echo "Unexpected CONFIG_DEBUG_FS=y in release build" >&2; exit 1; }
+            ! grep -qx 'CONFIG_MAGIC_SYSRQ=y' out/.config || { echo "Unexpected CONFIG_MAGIC_SYSRQ=y in release build" >&2; exit 1; }
+            ! grep -qx 'CONFIG_KPROBES=y' out/.config || { echo "Unexpected CONFIG_KPROBES=y in release build" >&2; exit 1; }
           fi
           grep -qx 'CONFIG_NOMOUNT=y' out/.config || { echo "Missing CONFIG_NOMOUNT=y" >&2; exit 1; }
           grep -qx 'CONFIG_FGETPRIORITY=y' out/.config || { echo "Missing CONFIG_FGETPRIORITY=y" >&2; exit 1; }
