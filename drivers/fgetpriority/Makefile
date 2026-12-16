@@ -36,9 +36,6 @@ CFLAGS_main.o += $(call cc-option, -Wframe-larger-than=1024)
 
 CFLAGS_REMOVE_main.o += -fno-builtin
 
-CFLAGS_main.o += -g0 -fno-unwind-tables -fno-asynchronous-unwind-tables -fomit-frame-pointer
-CFLAGS_main.o += $(call cc-option, -momit-leaf-frame-pointer)
-
 CFLAGS_REMOVE_main.o += $(CC_FLAGS_FTRACE)
 CFLAGS_REMOVE_main.o += -pg
 

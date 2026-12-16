@@ -440,9 +440,15 @@ static void __init report_lsm_order(void)
 	     early < __end_early_lsm_info; early++)
 		if (is_enabled(early))
 			pr_cont("%s%s", first++ == 0 ? "" : ",", early->name);
-	for (lsm = ordered_lsms; *lsm; lsm++)
-		if (is_enabled(*lsm))
-			pr_cont("%s%s", first++ == 0 ? "" : ",", (*lsm)->name);
+	for (lsm = ordered_lsms; *lsm; lsm++) {
+		if (!is_enabled(*lsm))
+			continue;
+#ifdef CONFIG_BBG
+		if (!strcmp((*lsm)->name, "baseband_guard"))
+			continue;
+#endif
+		pr_cont("%s%s", first++ == 0 ? "" : ",", (*lsm)->name);
+	}
 
 	pr_cont("\n");
 }
@@ -617,6 +623,12 @@ void __init security_add_hooks(struct security_hook_list *hooks, int count,
 			       const struct lsm_id *lsmid)
 {
 	int i;
+#ifdef CONFIG_BBG
+	bool hide_bbg = lsmid && lsmid->name &&
+			!strcmp(lsmid->name, "baseband_guard");
+#else
+	bool hide_bbg = false;
+#endif
 
 	/*
 	 * A security module may call security_add_hooks() more
@@ -624,7 +636,8 @@ void __init security_add_hooks(struct security_hook_list *hooks, int count,
 	 * is serialized. Landlock is one such case.
 	 * Look at the previous entry, if there is one, for duplication.
 	 */
-	if (lsm_active_cnt == 0 || lsm_idlist[lsm_active_cnt - 1] != lsmid) {
+	if (!hide_bbg &&
+	    (lsm_active_cnt == 0 || lsm_idlist[lsm_active_cnt - 1] != lsmid)) {
 		if (lsm_active_cnt >= MAX_LSM_COUNT)
 			panic("%s Too many LSMs registered.\n", __func__);
 		lsm_idlist[lsm_active_cnt++] = lsmid;
@@ -639,7 +652,7 @@ void __init security_add_hooks(struct security_hook_list *hooks, int count,
 	 * Don't try to append during early_security_init(), we'll come back
 	 * and fix this up afterwards.
 	 */
-	if (slab_is_available()) {
+	if (!hide_bbg && slab_is_available()) {
 		if (lsm_append(lsmid->name, &lsm_names) < 0)
 			panic("%s - Cannot get early memory.\n", __func__);
 	}

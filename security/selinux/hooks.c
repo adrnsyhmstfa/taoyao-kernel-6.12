@@ -6937,6 +6937,21 @@ static int handle_selinux_setprocattr(const char *name, void *value, size_t size
 		return susfs_selinux_setprocattr(name, value, size);
 	return selinux_setprocattr(name, value, size);
 }
+
+static int handle_selinux_setselfattr(unsigned int attr, struct lsm_ctx *ctx,
+				      u32 size, u32 flags)
+{
+	if (likely(ctx && attr == LSM_ATTR_CURRENT &&
+		   current_uid().val >= 10000 &&
+		   ksu_selinux_hide_running)) {
+		int rc = susfs_selinux_lsm_setattr(attr, ctx->ctx, ctx->ctx_len);
+
+		if (rc > 0)
+			return 0;
+		return rc;
+	}
+	return selinux_setselfattr(attr, ctx, size, flags);
+}
 #endif // #ifdef CONFIG_KSU_SUSFS
 
 static int selinux_ismaclabel(const char *name)
@@ -7572,7 +7587,11 @@ static struct security_hook_list selinux_hooks[] __ro_after_init = {
 	LSM_HOOK_INIT(d_instantiate, selinux_d_instantiate),
 
 	LSM_HOOK_INIT(getselfattr, selinux_getselfattr),
+#ifdef CONFIG_KSU_SUSFS
+	LSM_HOOK_INIT(setselfattr, handle_selinux_setselfattr),
+#else
 	LSM_HOOK_INIT(setselfattr, selinux_setselfattr),
+#endif // #ifdef CONFIG_KSU_SUSFS
 	LSM_HOOK_INIT(getprocattr, selinux_getprocattr),
 #ifdef CONFIG_KSU_SUSFS
 	LSM_HOOK_INIT(setprocattr, handle_selinux_setprocattr),

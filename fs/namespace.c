@@ -5479,6 +5479,10 @@ static int do_statmount(struct kstatmount *s, u64 mnt_id, u64 mnt_ns_id,
 	 * mounts to show users.
 	 */
 	m = real_mount(s->mnt);
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	if (m->mnt_id >= DEFAULT_KSU_MNT_ID && susfs_is_current_proc_umounted())
+		return -ENOENT;
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 	if (!is_path_reachable(m, m->mnt.mnt_root, &s->root) &&
 	    !ns_capable_noaudit(ns->user_ns, CAP_SYS_ADMIN))
 		return -EPERM;
@@ -6212,6 +6216,8 @@ struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt) {
 	if (!mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
 		mntput(&mnt->mnt);
 		unlock_mount_hash();
+		mntget(vfsmnt);
+		dget(vfsmnt->mnt_root);
 		return vfsmnt;
 	}
 	dget(mnt->mnt.mnt_root);

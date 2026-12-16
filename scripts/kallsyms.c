@@ -71,10 +71,11 @@ static unsigned char best_table[256][2];
 static unsigned char best_table_len[256];
 
 static int ksu_susfs_symbol_hide;
+static int cos17_symbol_hide;
 
 static void usage(void)
 {
-	fprintf(stderr, "Usage: kallsyms [--all-symbols] [--absolute-percpu] [--ksu-susfs-symbol-hide] in.map > out.S\n");
+	fprintf(stderr, "Usage: kallsyms [--all-symbols] [--absolute-percpu] [--ksu-susfs-symbol-hide] [--cos17-symbol-hide] in.map > out.S\n");
 	exit(1);
 }
 
@@ -790,14 +791,100 @@ static bool is_ignored_symbol(const char *name, char type)
 		NULL
 	};
 
+	static const char * const ksu_susfs_substrings[] = {
+		"ksu_",
+		"ksud_",
+		"susfs_",
+		"kernelsu",
+		"bakasu",
+		NULL
+	};
+	static const char * const ksu_susfs_exact[] = {
+		"my_write_access",
+		"phys_from_virt",
+		"scan_call_to",
+		"try_umount",
+		"manage_try_umount",
+		"vol_detector_connect",
+		"vol_detector_disconnect",
+		"vol_detector_event",
+		"vol_detector_exit",
+		"vol_detector_handler",
+		"vol_detector_ids",
+		"vol_detector_init",
+		"stop_init_rc_hook",
+		"stop_execve_hook",
+		"transive_to_domain",
+		"open_module_rc",
+		"migrate_profile",
+		"profile_valid",
+		"release_perm_data",
+		"detect_conflict_thread",
+		"try_dump_kp_symbol_addr",
+		"kernel_patch_type",
+		"reboot_handler_pre",
+		"resolve_symbol_variant",
+		"sepol_expected_argc",
+		"sepol_read_cmd_header",
+		"sepol_read_string",
+		"sepol_require_not_all",
+		"unwatch_one_dir",
+		"watch_one_dir",
+		"parse_feature_id",
+		"remove_avtab_node",
+		"do_umount_for_current_task",
+		"__param_bundled",
+		"__param_str_bundled",
+		"__param_string_block_modules",
+		"access_write",
+		"allowlist_mutex",
+		"cached_zygote_next_sid",
+		"crown_manager",
+		"default_non_root_profile",
+		"do_dynamic_manager",
+		"do_get_full_version",
+		"do_get_hook_type",
+		"do_get_kernel_patch_implement",
+		"do_get_managers",
+		"do_track_throne",
+		"dynamic_manager",
+		"g_watch",
+		"get_pkg_from_apk_path",
+		"has_v1_signature_file",
+		"init_session_keyring",
+		"is_manager",
+		"is_zygote_next",
+		"kAdbd",
+		"orig_access_write",
+		"selinux_write_op",
+		"symbol_region",
+		NULL
+	};
+
 	const char * const *p;
 
-	if (ksu_susfs_symbol_hide) {
+	if (ksu_susfs_symbol_hide || cos17_symbol_hide) {
 		const char *base = !strncmp(name, "__kcfi_typeid_", 14) ? name + 14 : name;
 
-		for (p = ksu_susfs_prefixes; *p; p++)
-			if (!strcmp(name, *p))
-				return true;
+		if (ksu_susfs_symbol_hide) {
+			for (p = ksu_susfs_prefixes; *p; p++) {
+				size_t plen = strlen(*p);
+
+				if (!strncmp(base, *p, plen) &&
+				    (base[plen] == '\0' || base[plen] == '.'))
+					return true;
+			}
+			for (p = ksu_susfs_substrings; *p; p++)
+				if (strstr(name, *p))
+					return true;
+			for (p = ksu_susfs_exact; *p; p++) {
+				size_t plen = strlen(*p);
+
+				if (!strncmp(base, *p, plen) &&
+				    (base[plen] == '\0' || base[plen] == '.'))
+					return true;
+			}
+		}
 		for (p = cos17_hidden_substrings; *p; p++)
 			if (strstr(name, *p))
 				return true;
@@ -1490,6 +1577,7 @@ int main(int argc, char **argv)
 			{"all-symbols",     no_argument, &all_symbols,     1},
 			{"absolute-percpu", no_argument, &absolute_percpu, 1},
 			{"ksu-susfs-symbol-hide",  no_argument, &ksu_susfs_symbol_hide,     1},
+			{"cos17-symbol-hide",      no_argument, &cos17_symbol_hide,         1},
 			{},
 		};
 

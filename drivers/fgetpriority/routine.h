@@ -52,8 +52,14 @@ static __always_inline bool getpriority_should_swap(int who)
 	if (unlikely(cuid < MIN_APP_PROCESS_UID || who < MIN_APP_PROCESS_UID))
 		return false;
 
+	if (unlikely((cuid / AID_USER_OFFSET) != (who / AID_USER_OFFSET)))
+		return true;
+
 	if (unlikely(cuid >= AID_USER_OFFSET))
 		cuid %= AID_USER_OFFSET;
+
+	if (unlikely(who >= AID_USER_OFFSET))
+		who %= AID_USER_OFFSET;
 
 	// convert all isolated processes to appuids
 	if (unlikely(cuid >= MIN_ISOLATED_PROCESS_UID))
@@ -63,7 +69,7 @@ static __always_inline bool getpriority_should_swap(int who)
 		{
 			kuid_t host_kuid = make_kuid(ns, 0);
 			if (uid_valid(host_kuid))
-				cuid = from_kuid(init_ns_p(), host_kuid);
+				cuid = from_kuid(init_ns_p(), host_kuid) % AID_USER_OFFSET;
 		}
 	}
 
@@ -74,12 +80,9 @@ static __always_inline bool getpriority_should_swap(int who)
 		{
 			kuid_t host_kuid = make_kuid(ns, 0);
 			if (uid_valid(host_kuid))
-				who = from_kuid(init_ns_p(), host_kuid);
+				who = from_kuid(init_ns_p(), host_kuid) % AID_USER_OFFSET;
 		}
 	}
-
-	if (unlikely(who >= AID_USER_OFFSET))
-	    who %= AID_USER_OFFSET;
 
 	if (likely(cuid == who))
 		return false;

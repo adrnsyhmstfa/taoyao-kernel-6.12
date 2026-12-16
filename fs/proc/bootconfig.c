@@ -15,6 +15,10 @@ static char *saved_boot_config;
 #ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
 extern struct static_key_false susfs_is_fake_cmdline_or_bootconfig_buffer_set;
 extern void susfs_spoof_cmdline_or_bootconfig(struct seq_file *m);
+bool susfs_has_bootconfig(void)
+{
+	return saved_boot_config != NULL;
+}
 #endif
 
 static int boot_config_proc_show(struct seq_file *m, void *v)

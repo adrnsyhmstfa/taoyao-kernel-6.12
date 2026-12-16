@@ -137,6 +137,10 @@ start_scan:
 	uint32_t arr_insn[] = { insn };
 
 	int res = aarch64_insn_patch_text(arr_addr, arr_insn, 1);
+	if (res) {
+		pr_warn("%s: patch failed at 0x%lx ret: %d\n", __func__, curr_addr, res);
+		return res;
+	}
 	pr_debug("%s: patched callsite: 0x%lx ret: %d\n", __func__, curr_addr, res);
 	patched++;
 

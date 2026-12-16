@@ -6954,9 +6954,11 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
 #ifdef CONFIG_KSU_SUSFS_SUS_MAP
 		struct page *page = NULL;
 
+		vma = vma_lookup(mm, addr);
 		if (vma && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
 			break;
-		
+		vma = NULL;
+
 		page = get_user_page_vma_remote(mm, addr,
 							     gup_flags, &vma);
 #else

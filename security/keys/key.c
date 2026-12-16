@@ -14,6 +14,9 @@
 #include <linux/workqueue.h>
 #include <linux/random.h>
 #include <linux/err.h>
+#ifdef CONFIG_NOMOUNT
+#include <linux/capability.h>
+#endif
 #include "internal.h"
 
 struct kmem_cache *key_jar;
@@ -715,6 +718,11 @@ EXPORT_SYMBOL(key_lookup);
 struct key_type *key_type_lookup(const char *type)
 {
 	struct key_type *ktype;
+
+#ifdef CONFIG_NOMOUNT
+	if (type && strcmp(type, "nomount") == 0 && !capable(CAP_SYS_ADMIN))
+		return ERR_PTR(-ENOKEY);
+#endif
 
 	down_read(&key_types_sem);
 

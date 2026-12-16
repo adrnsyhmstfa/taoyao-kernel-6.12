@@ -120,6 +120,8 @@ kallsyms()
 
 	if is_enabled CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS; then
 		kallsymopt="${kallsymopt} --ksu-susfs-symbol-hide"
+	elif is_enabled CONFIG_NOMOUNT || is_enabled CONFIG_FGETPRIORITY || is_enabled CONFIG_BBG; then
+		kallsymopt="${kallsymopt} --cos17-symbol-hide"
 	fi
 
 	if is_enabled CONFIG_KALLSYMS_ABSOLUTE_PERCPU; then

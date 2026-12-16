@@ -185,9 +185,10 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
 			if (!is_fuse) {
 				stat->mnt_id = real_mount(path->mnt)->mnt_id;
 				stat->result_mask |= STATX_SUS_KSTAT;
+			} else {
+				stat->mnt_id = real_mount(path->mnt)->mnt_id;
+				stat->result_mask |= STATX_SUS_KSTAT_FUSE;
 			}
-			stat->mnt_id = real_mount(path->mnt)->mnt_id;
-			stat->result_mask |= STATX_SUS_KSTAT_FUSE;
 		}
 	}
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT

@@ -818,14 +818,18 @@ static int nm_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 
 static ssize_t nm_listxattr(struct dentry *dentry, char *buffer, size_t size)
 {
-    struct nm_inode_info *info = d_backing_inode(dentry)->i_private;
+    struct inode *v_inode = d_backing_inode(dentry);
+    struct nm_inode_info *info;
     struct inode *r_inode;
 
+    if (unlikely(!v_inode)) return -ENOENT;
+    info = v_inode->i_private;
     if (unlikely(!info)) return -EIO;
     if (!info->r_path.dentry) return 0;
 
     r_inode = d_backing_inode(info->r_path.dentry);
-    if (!r_inode->i_op->listxattr) return 0;
+    if (unlikely(!r_inode)) return -ENOENT;
+    if (!r_inode->i_op || !r_inode->i_op->listxattr) return 0;
     return r_inode->i_op->listxattr(info->r_path.dentry, buffer, size);
 }
 
@@ -868,15 +872,18 @@ static int nm_getattr(IDMAP_ARG const struct path *path, struct kstat *stat, u32
 static int nm_setattr(IDMAP_ARG struct dentry *dentry, struct iattr *attr)
 {
     struct inode *v_inode = d_inode(dentry);
-    struct nm_inode_info *info = v_inode->i_private;
+    struct nm_inode_info *info;
     struct inode *r_inode;
     int err;
 
+    if (unlikely(!v_inode)) return -ENOENT;
+    info = v_inode->i_private;
     if (unlikely(!info)) return -EIO;
     if (!info->r_path.dentry) return 0;
 
     r_inode = d_backing_inode(info->r_path.dentry);
-    inode_lock(r_inode);
+    if (unlikely(!r_inode)) return -ENOENT;
+    inode_lock_nested(r_inode, I_MUTEX_CHILD);
     err = notify_change(IDMAP_CALL info->r_path.dentry, attr, NULL);
     inode_unlock(r_inode);
 
@@ -941,6 +948,8 @@ static struct dentry *nm_dir_lookup(struct inode *dir, struct dentry *dentry, un
     if (!info->r_path.dentry)
         goto negative_dentry;
     r_dir = d_backing_inode(info->r_path.dentry);
+    if (unlikely(!r_dir))
+        goto negative_dentry;
 
     if (r_dir->i_sb != dir->i_sb && !nm_dir_lookup_tolerates_cross_sb(r_dir->i_sb)) {
         struct dentry *backing;
@@ -1021,10 +1030,13 @@ static int nm_xattr_set(const struct xattr_handler *handler, IDMAP_ARG struct de
     struct nm_xattr_proxy *proxy = container_of(handler, struct nm_xattr_proxy, fake);
     if (nm_inode_is_virtual(inode)) {
         struct nm_inode_info *info = inode->i_private;
+        struct inode *r_inode;
         const char *full_name;
 
         if (unlikely(!info || !info->r_path.dentry)) return -ENODATA;
-        if (sb_rdonly(d_backing_inode(info->r_path.dentry)->i_sb)) return -EROFS;
+        r_inode = d_backing_inode(info->r_path.dentry);
+        if (unlikely(!r_inode)) return -ENODATA;
+        if (sb_rdonly(r_inode->i_sb)) return -EROFS;
         full_name = xattr_full_name(handler, name);
         if (buffer)
             return vfs_setxattr(IDMAP_PATH(info->r_path) info->r_path.dentry, full_name, buffer, size, flags);
@@ -2378,7 +2390,9 @@ static void __exit nomount_exit(void)
 }
 
 MODULE_LICENSE("GPL");
+#ifdef MODULE
 MODULE_VERSION(NOMOUNT_VERSION);
+#endif
 MODULE_AUTHOR("maxsteeel");
 MODULE_DESCRIPTION("NoMount Path Redirection VFS Subsystem");
 
