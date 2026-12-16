@@ -9,7 +9,6 @@ TY_LASTLOG="";
 TY_MIN_TMP_MB=${TY_MIN_TMP_MB:-600};
 TY_MIN_STORE_MB=${TY_MIN_STORE_MB:-500};
 
-TY_MOUNTS="";
 TY_BDIR="";
 TY_INSTLOG="";
 TY_ALTLOG="";
@@ -62,12 +61,11 @@ ty_sync_bdir_log() {
 
 ty_cleanup() {
   local m;
-  for m in $TY_MOUNTS "$AKHOME"/stage/mnt_*; do
+  for m in "$AKHOME"/stage/mnt_*; do
     [ -d "$m" ] || continue;
     umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true;
     rmdir "$m" 2>/dev/null || true;
   done;
-  TY_MOUNTS="";
   rm -rf "$AKHOME/stage" 2>/dev/null || true;
 }
 
@@ -202,7 +200,10 @@ ty_check_device() {
 }
 
 ty_check_bootloader() {
-  local vbs="" vds="" tok bc_file="${TY_PROC_BOOTCONFIG:-/proc/bootconfig}" cl_file="${TY_PROC_CMDLINE:-/proc/cmdline}";
+  local vbs="" vds="" tok boot_done="" bc_file="${TY_PROC_BOOTCONFIG:-/proc/bootconfig}" cl_file="${TY_PROC_CMDLINE:-/proc/cmdline}";
+  if command -v getprop >/dev/null 2>&1 && [ -z "${TY_TEST_MODE:-}" ] && [ -z "${TY_PROC_BOOTCONFIG:-}" ] && [ -z "${TY_PROC_CMDLINE:-}" ]; then
+    boot_done=$(getprop sys.boot_completed 2>/dev/null | tr -d '\r');
+  fi;
   if [ -r "$bc_file" ]; then
     vbs=$(sed -n 's/^androidboot\.verifiedbootstate[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$bc_file" | head -n 1);
     vds=$(sed -n 's/^androidboot\.vbmeta\.device_state[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$bc_file" | head -n 1);
@@ -218,6 +219,10 @@ ty_check_bootloader() {
   case "$vbs" in
     orange) return 0;;
     green|yellow|red)
+      if [ "$boot_done" = "1" ]; then
+        ty_print "! Note: Booted Android reports verifiedbootstate=$vbs (likely spoofed); proceeding.";
+        return 0;
+      fi;
       ty_abort_clean "!! The bootloader is LOCKED (verifiedbootstate=$vbs)." \
         "!! Unlock the bootloader before flashing custom boot/vendor_boot/dtbo images.";
       ;;
@@ -225,6 +230,10 @@ ty_check_bootloader() {
   case "$vds" in
     unlocked) return 0;;
     locked)
+      if [ "$boot_done" = "1" ]; then
+        ty_print "! Note: Booted Android reports vbmeta.device_state=$vds (likely spoofed); proceeding.";
+        return 0;
+      fi;
       ty_abort_clean "!! The bootloader is LOCKED (vbmeta.device_state=$vds)." \
         "!! Unlock the bootloader before flashing custom boot/vendor_boot/dtbo images.";
       ;;
@@ -379,7 +388,7 @@ ty_is_real_rom_mp() {
   if [ -z "${TY_TEST_MODE:-}" ] && [ -r /proc/mounts ]; then
     while read -r x m t y; do
       case "$q/" in
-        "$m"/*)
+        "${m%/}"/*)
           if [ "${#m}" -ge "${#best}" ]; then
             best="$m";
             fstype="$t";
@@ -441,7 +450,6 @@ ty_mount_ro_part() {
   mp="$AKHOME/stage/mnt_$part";
   mkdir -p "$mp" || return 1;
   if ty_try_ro_mount "$dev" "$mp"; then
-    TY_MOUNTS="$mp $TY_MOUNTS";
     if [ "$part" = "system" ] && [ -r "$mp/system/build.prop" ] && ! ty_is_recovery_propfile "$mp/system/build.prop"; then
       printf '%s' "$mp/system";
       return 0;
@@ -501,20 +509,19 @@ ty_detect_rom() {
   # Place /system/build.prop first and mi_ext last so stale HyperOS mi_ext in super
   # does not override ROM metadata or custom ROM detection.
   for f in \
-    "$sys_mp/build.prop" \
-    "$sys_mp/system/build.prop" \
-    "$prd_mp/etc/build.prop" \
-    "$sysext_mp/etc/build.prop" \
+    ${sys_mp:+"$sys_mp/build.prop" "$sys_mp/system/build.prop"} \
+    ${prd_mp:+"$prd_mp/etc/build.prop"} \
+    ${sysext_mp:+"$sysext_mp/etc/build.prop"} \
     ${myman_mp:+"$myman_mp/build.prop" "$myman_mp/etc/build.prop"} \
     ${myprd_mp:+"$myprd_mp/build.prop" "$myprd_mp/etc/build.prop"} \
     ${mystock_mp:+"$mystock_mp/build.prop" "$mystock_mp/etc/build.prop"} \
-    "$odm_mp/etc/build.prop" \
-    "$miext_mp/etc/build.prop"; do
+    ${odm_mp:+"$odm_mp/etc/build.prop"} \
+    ${miext_mp:+"$miext_mp/etc/build.prop"}; do
     if [ -r "$f" ] && ! ty_is_recovery_propfile "$f"; then
       sys_props="$sys_props $f";
     fi;
   done;
-  for f in "$vnd_mp/build.prop" "$vnd_mp/etc/build.prop"; do
+  for f in ${vnd_mp:+"$vnd_mp/build.prop" "$vnd_mp/etc/build.prop"}; do
     if [ -r "$f" ] && ! ty_is_recovery_propfile "$f"; then
       vnd_props="$vnd_props $f";
     fi;
@@ -943,6 +950,7 @@ ty_stage_images() {
   vb_comp=$(magiskboot decompress "$cpio_target" "$vb_dir/rd.raw" 2>&1 | sed -n 's/.*\[\(.*\)\].*/\1/p' | head -n 1);
   if [ -s "$vb_dir/rd.raw" ]; then
     mv -f "$vb_dir/rd.raw" "$cpio_target";
+    [ -n "$vb_comp" ] || vb_comp=$(ty_detect_comp "$vb_dir/unpack.info" RAMDISK_FMT);
   else
     rm -f "$vb_dir/rd.raw";
     vb_comp="raw";
@@ -950,7 +958,7 @@ ty_stage_images() {
 
   rd_dir="$vb_dir/rd_tree";
   mkdir -p "$rd_dir";
-  (cd "$rd_dir" && cpio -idm < "$cpio_target" >/dev/null 2>&1) || \
+  (cd "$rd_dir" && EXTRACT_UNSAFE_SYMLINKS=1 cpio -idm < "$cpio_target" >/dev/null 2>&1) || \
     ty_abort_clean "!! Failed to extract vendor_boot$SLOT ramdisk cpio.";
 
   old_cl=$(sed -n 's/^cmdline=//p' "$vb_dir/header" | head -n 1);
@@ -1164,7 +1172,7 @@ ty_is_disk_store() {
   fi;
   while read -r x m t y; do
     case "$q/" in
-      "$m"/*)
+      "${m%/}"/*)
         if [ "${#m}" -ge "${#best}" ]; then
           best="$m";
           fstype="$t";
@@ -1222,7 +1230,7 @@ ty_pkzip_build() {
     src="$stage/$entry";
     [ -f "$src" ] || return 1;
     usz=$(ty_fsize "$src");
-    gzip -1 -n -c "$src" > "$gz_tmp" || return 1;
+    gzip -1 -n -c < "$src" > "$gz_tmp" || return 1;
     gsz=$(ty_fsize "$gz_tmp");
     csz=$((gsz - 18));
     [ "$csz" -ge 0 ] || return 1;
@@ -1570,6 +1578,7 @@ ty_write_slot() {
 }
 
 ty_main() {
+  trap 'ty_cleanup; exit 130' INT TERM;
   ty_init;
   ty_check_device;
   ty_check_bootloader;
