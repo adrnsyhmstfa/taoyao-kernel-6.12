@@ -199,7 +199,7 @@ jobs:
           echo "REL_VER=$REL_VER" >> "$GITHUB_ENV"
           echo "BUILD_PROFILE=$BUILD_PROFILE" >> "$GITHUB_ENV"
           echo "PROF_SUFFIX=$PROF_SUFFIX" >> "$GITHUB_ENV"
-          echo "VER_SUFFIX=-COS17${PROF_SUFFIX}" >> "$GITHUB_ENV"
+          echo "VER_SUFFIX=${PROF_SUFFIX}" >> "$GITHUB_ENV"
 
       - name: Setup ccache (GitHub-hosted)
         if: runner.environment == 'github-hosted'

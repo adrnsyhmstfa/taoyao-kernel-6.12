@@ -326,7 +326,7 @@ ty_check_payload() {
   [ -s "$AKHOME/vmods/kernel.release" ] || ty_abort_clean "!! No 6.12 vmods/kernel.release in zip.";
   TY_KREL=$(head -n 1 "$AKHOME/vmods/kernel.release" | tr -d '\r ' );
   case "$TY_KREL" in
-    6.12.*-taoyao*) ;;
+    6.12.*-COS17*|6.12.*-taoyao*) ;;
     *) ty_abort_clean "!! Bad kernel.release: $TY_KREL";;
   esac;
   ty_meta "taoyao-kernel: $TY_KREL";
@@ -1098,9 +1098,9 @@ ty_stage_images() {
   mp_rc=$?;
   if [ $((mp_rc & 7)) -eq 1 ]; then
     ty_print "- Magisk ramdisk detected on boot$SLOT: preserving Magisk configuration";
-    # KernelSU (and SukiSU) kernels carry the ksud path
+    # KernelSU (and BakaSU) kernels carry the ksud path
     if strings "$AKHOME/Image" 2>/dev/null | grep -Fq '/data/adb/ksud'; then
-      ty_print "! WARNING: this kernel has SukiSU (KernelSU) built in, and Magisk" \
+      ty_print "! WARNING: this kernel has BakaSU (KernelSU) built in, and Magisk" \
         "! stays in boot$SLOT: two root managers at once can break root or boot." \
         "! With Magisk or APatch flash the -noksu zip instead.";
       ty_meta "taoyao-warning: ksu-over-magisk";
