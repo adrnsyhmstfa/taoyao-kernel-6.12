@@ -39,14 +39,14 @@ mkdir -p "$W/bin" "$W/tools" || {
 if command -v unzip >/dev/null 2>&1; then
   unzip -o -d "$W" "$ZIPFILE" restore.sh restore.prop SHA256SUMS tools/busybox tools/magiskboot >/dev/null 2>&1;
 fi;
-if [ ! -f "$W/restore.sh" ] || [ ! -f "$W/tools/busybox" ]; then
+if [ ! -f "$W/restore.sh" ] || [ ! -f "$W/tools/busybox" ] || [ ! -f "$W/tools/magiskboot" ]; then
   for _bb in /sbin/busybox /data/adb/ksu/bin/busybox /data/adb/magisk/busybox /data/adb/ap/bin/busybox /system/xbin/busybox; do
     [ -x "$_bb" ] || continue;
     "$_bb" unzip -o -d "$W" "$ZIPFILE" restore.sh restore.prop SHA256SUMS tools/busybox tools/magiskboot >/dev/null 2>&1 && break;
   done;
 fi;
 
-if [ ! -f "$W/restore.sh" ] || [ ! -f "$W/tools/busybox" ]; then
+if [ ! -f "$W/restore.sh" ] || [ ! -f "$W/tools/busybox" ] || [ ! -f "$W/tools/magiskboot" ]; then
   ui_print "!! Unzip failed. Aborting...";
   rm -rf "$W";
   exit 1;

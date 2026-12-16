@@ -6,7 +6,7 @@
 TY_BACKUPNAME=taoyao-6.12-backup;
 TY_STORES="/sdcard /storage/emulated/0 /data/media/0 /sdcard1 /external_sd /usb_otg /usbstorage";
 TY_LASTLOG="";
-TY_MIN_TMP_MB=${TY_MIN_TMP_MB:-600};
+TY_MIN_TMP_MB=${TY_MIN_TMP_MB:-800};
 TY_MIN_STORE_MB=${TY_MIN_STORE_MB:-500};
 
 TY_BDIR="";
@@ -21,6 +21,7 @@ TY_IPA_REASON="auto: ROM not recognised";
 TY_AUDIO_STOCK="-1";
 TY_AUDIO_REASON="auto: ROM not recognised";
 TY_RD_KIND="unknown";
+TY_IS_HYBRID_RD=0;
 TY_DISPFEAT="keep";
 TY_ROM_STATE="unknown";
 TY_ROM_LABEL="";
@@ -480,7 +481,7 @@ ty_prop_from_files() {
 
 ty_detect_rom() {
   local sys_mp="" prd_mp="" miext_mp="" sysext_mp="" vnd_mp="" odm_mp="" myman_mp="" myprd_mp="" mystock_mp="";
-  local sys_props="" vnd_props="" iv="" im="" ic="" override="";
+  local sys_props="" odm_props="" vnd_props="" iv="" im="" ic="" override="";
   local is_greeshan=0 is_xiaomieu=0 is_xiaomi_vnd=0 is_xiaomi_sys=0 of_inc="" of_fpr="";
 
   if [ -n "${TY_TEST_ROOT:-}" ]; then
@@ -505,9 +506,25 @@ ty_detect_rom() {
     mystock_mp=$(ty_mount_ro_part my_stock || true);
   fi;
 
+  # ColorOS ports may merge my_manifest/my_product/my_stock inside system root
+  if [ -n "$sys_mp" ]; then
+    local _sroot="$sys_mp";
+    case "$_sroot" in
+      */system)
+        if [ -d "${_sroot%/system}/my_manifest" ] || [ -d "${_sroot%/system}/my_product" ] || [ -d "${_sroot%/system}/my_stock" ]; then
+          _sroot="${_sroot%/system}";
+        fi;
+        ;;
+    esac;
+    [ -z "$myman_mp" ] && [ -d "$_sroot/my_manifest" ] && myman_mp="$_sroot/my_manifest";
+    [ -z "$myprd_mp" ] && [ -d "$_sroot/my_product" ] && myprd_mp="$_sroot/my_product";
+    [ -z "$mystock_mp" ] && [ -d "$_sroot/my_stock" ] && mystock_mp="$_sroot/my_stock";
+  fi;
+
   TY_VENDOR_MP="$vnd_mp";
   # Place /system/build.prop first and mi_ext last so stale HyperOS mi_ext in super
-  # does not override ROM metadata or custom ROM detection.
+  # does not override ROM metadata or custom ROM detection. Keep odm separate so
+  # donor AOSP/EvoX odm props never override ColorOS system detection.
   for f in \
     ${sys_mp:+"$sys_mp/build.prop" "$sys_mp/system/build.prop"} \
     ${prd_mp:+"$prd_mp/etc/build.prop"} \
@@ -515,10 +532,14 @@ ty_detect_rom() {
     ${myman_mp:+"$myman_mp/build.prop" "$myman_mp/etc/build.prop"} \
     ${myprd_mp:+"$myprd_mp/build.prop" "$myprd_mp/etc/build.prop"} \
     ${mystock_mp:+"$mystock_mp/build.prop" "$mystock_mp/etc/build.prop"} \
-    ${odm_mp:+"$odm_mp/etc/build.prop"} \
     ${miext_mp:+"$miext_mp/etc/build.prop"}; do
     if [ -r "$f" ] && ! ty_is_recovery_propfile "$f"; then
       sys_props="$sys_props $f";
+    fi;
+  done;
+  for f in ${odm_mp:+"$odm_mp/etc/build.prop" "$odm_mp/build.prop"}; do
+    if [ -r "$f" ] && ! ty_is_recovery_propfile "$f"; then
+      odm_props="$odm_props $f";
     fi;
   done;
   for f in ${vnd_mp:+"$vnd_mp/build.prop" "$vnd_mp/etc/build.prop"}; do
@@ -528,18 +549,18 @@ ty_detect_rom() {
   done;
 
   # Metadata for info.txt
-  if [ -n "$sys_props" ] || [ -n "$vnd_props" ]; then
+  if [ -n "$sys_props" ] || [ -n "$odm_props" ] || [ -n "$vnd_props" ]; then
     # shellcheck disable=SC2086
-    TY_ROM_FPR=$(ty_prop_from_files ro.build.fingerprint $sys_props $vnd_props || \
+    TY_ROM_FPR=$(ty_prop_from_files ro.build.fingerprint $sys_props $odm_props $vnd_props || \
                  ty_prop_from_files ro.system.build.fingerprint $sys_props || \
                  ty_prop_from_files ro.vendor.build.fingerprint $vnd_props || true);
     # shellcheck disable=SC2086
-    TY_ROM_UTC=$(ty_prop_from_files ro.build.date.utc $sys_props $vnd_props || true);
+    TY_ROM_UTC=$(ty_prop_from_files ro.build.date.utc $sys_props $odm_props $vnd_props || true);
     [ -n "$TY_ROM_UTC" ] && TY_ROM_FROM="file";
     # shellcheck disable=SC2086
-    TY_ROM_DATE=$(ty_prop_from_files ro.build.date $sys_props $vnd_props || true);
+    TY_ROM_DATE=$(ty_prop_from_files ro.build.date $sys_props $odm_props $vnd_props || true);
     # shellcheck disable=SC2086
-    TY_ROM_INC=$(ty_prop_from_files ro.build.version.incremental $sys_props $vnd_props || true);
+    TY_ROM_INC=$(ty_prop_from_files ro.build.version.incremental $sys_props $odm_props $vnd_props || true);
   fi;
   if [ -z "$TY_ROM_FPR" ] && command -v getprop >/dev/null 2>&1 && [ -z "${TY_TEST_ROOT:-}" ]; then
     # Only fall back to ro.build.* getprop in booted Android, or orangefox.system.* in OrangeFox
@@ -569,8 +590,19 @@ ty_detect_rom() {
       im=$(ty_prop_from_files "$k" $sys_props || true);
       [ -n "$im" ] && break;
     done;
+    # Check ColorOS / OxygenOS / OPLUS ports FIRST so donor AOSP props cannot shadow them
     # shellcheck disable=SC2086
-    if v=$(ty_prop_from_files ro.evolution.build.version $sys_props || ty_prop_from_files ro.evolution.version $sys_props || true) && [ -n "$v" ]; then
+    if v=$(ty_prop_from_files ro.build.version.oplusrom $sys_props || \
+           ty_prop_from_files ro.oplus.version.my_stock $sys_props || \
+           ty_prop_from_files ro.oplus.version.my_product $sys_props || \
+           ty_prop_from_files ro.rom.different.tunes $sys_props || true) && [ -n "$v" ]; then
+      ic="ColorOS-$v"; TY_ROM_VER="$v";
+    # shellcheck disable=SC2086
+    elif v=$(ty_prop_from_files ro.product.system.brand $sys_props || true) && \
+         printf '%s\n' "$v" | grep -qiE '^(OnePlus|OPPO|realme)$'; then
+      ic="ColorOS";
+    # shellcheck disable=SC2086
+    elif v=$(ty_prop_from_files ro.evolution.build.version $sys_props || ty_prop_from_files ro.evolution.version $sys_props || true) && [ -n "$v" ]; then
       ic="EvolutionX-$v"; TY_ROM_VER="$v";
     elif v=$(ty_prop_from_files ro.crdroid.build.version $sys_props || ty_prop_from_files ro.crdroid.version $sys_props || true) && [ -n "$v" ]; then
       ic="crDroid-$v"; TY_ROM_VER="$v";
@@ -585,20 +617,12 @@ ty_detect_rom() {
     elif v=$(ty_prop_from_files ro.derpfest.version $sys_props || ty_prop_from_files ro.matrixx.version $sys_props || ty_prop_from_files ro.rising.version $sys_props || ty_prop_from_files ro.cherish.version $sys_props || ty_prop_from_files ro.infinity.version $sys_props || true) && [ -n "$v" ]; then
       ic="AOSP-$v"; TY_ROM_VER="$v";
     fi;
-    if [ -z "$ic" ]; then
-      # ColorOS / OxygenOS / OPLUS port detection
-      # shellcheck disable=SC2086
-      if v=$(ty_prop_from_files ro.build.version.oplusrom $sys_props || \
-             ty_prop_from_files ro.oplus.version.my_stock $sys_props || \
-             ty_prop_from_files ro.oplus.version.my_product $sys_props || \
-             ty_prop_from_files ro.rom.different.tunes $sys_props || true) && [ -n "$v" ]; then
-        ic="ColorOS-$v"; TY_ROM_VER="$v";
-      # shellcheck disable=SC2086
-      elif v=$(ty_prop_from_files ro.product.system.brand $sys_props || \
-               ty_prop_from_files ro.product.odm.brand $sys_props || true) && \
-           printf '%s\n' "$v" | grep -qiE '^(OnePlus|OPPO|realme)$'; then
-        ic="ColorOS";
-      fi;
+  fi;
+  if [ -z "$ic" ] && [ -n "$odm_props" ]; then
+    # shellcheck disable=SC2086
+    if v=$(ty_prop_from_files ro.product.odm.brand $odm_props || true) && \
+       printf '%s\n' "$v" | grep -qiE '^(OnePlus|OPPO|realme)$'; then
+      ic="ColorOS";
     fi;
   fi;
   if [ -z "$ic" ] && [ -n "${TY_ROM_FPR:-}" ] && \
@@ -670,8 +694,16 @@ ty_detect_rom() {
   elif [ -n "$ic" ]; then
     TY_ROM_STATE="custom";
     TY_ROM_LABEL="$ic";
-    TY_IPA_STOCK="0";
-    TY_IPA_REASON="0: custom, $ic, vendor built with ROM (${iv:-unnumbered})";
+    case "$ic" in
+      ColorOS*)
+        TY_IPA_STOCK="-1";
+        TY_IPA_REASON="auto: $ic, vendor ${iv:-custom} (kernel auto-detect)";
+        ;;
+      *)
+        TY_IPA_STOCK="0";
+        TY_IPA_REASON="0: custom, $ic, vendor built with ROM (${iv:-unnumbered})";
+        ;;
+    esac;
   elif [ "$is_xiaomi_sys" -eq 1 ] || [ -n "$im" ]; then
     local x_ipa="-1" x_ipa_lbl="auto" x_ipa_tag="vendor unmounted, kernel auto-detect";
     if printf '%s\n' "${im:-$iv}" | grep -qE '^V13\.'; then
@@ -806,9 +838,20 @@ ty_detect_rom() {
   fi;
 }
 
+ty_is_hybrid_recovery_rd() {
+  local vrd="$1";
+  [ -d "$vrd/twres" ] || ls "$vrd/sbin/fox"* >/dev/null 2>&1 || \
+    grep -qE '^(ro\.)?orangefox\.|^ro\.twrp\.' \
+      "$vrd/prop.default" "$vrd/default.prop" "$vrd/first_stage_ramdisk/prop.default" 2>/dev/null;
+}
+
 # Cross-check unpacked vendor_boot ramdisk against super ROM to prevent two-way mixed-slot bricks
 ty_check_mixed_slot() {
   local vrd="$1" rd_kind="unknown" fstab="" pdef="" has_qcom_fstab=0;
+  if [ "${TY_IS_HYBRID_RD:-0}" -eq 1 ] || ty_is_hybrid_recovery_rd "$vrd"; then
+    TY_RD_KIND="hybrid";
+    return 0;
+  fi;
   for f in "$vrd/first_stage_ramdisk/fstab.qcom" "$vrd/fstab.qcom"; do
     [ -r "$f" ] && { fstab="$f"; has_qcom_fstab=1; break; };
   done;
@@ -851,7 +894,9 @@ ty_check_mixed_slot() {
 }
 
 ty_filter_cmdline() {
-  local mode="$1" old="$2" out="" tok keep_df=0 keep_aud=0 keep_ipa=0;
+  local mode="$1" old="$2" out="" tok keep_df=0 keep_aud=0 keep_ipa=0 noglob=0;
+  case "$-" in *f*) noglob=1;; esac;
+  set -f;
   for tok in $old; do
     case "$tok" in
       clk_ignore_unused|pd_ignore_unused|androidboot.init_fatal_reboot_target=*) continue;;
@@ -878,6 +923,7 @@ ty_filter_cmdline() {
     esac;
     out="${out:+$out }$tok";
   done;
+  [ "$noglob" -eq 0 ] && set +f;
   if [ "$mode" = "vboot" ]; then
     out="${out:+$out }sysctl.kernel.firmware_config.force_sysfs_fallback=1";
     if [ "$TY_DISPFEAT" = "1" ] && [ "$keep_df" -eq 0 ]; then
@@ -899,8 +945,8 @@ ty_write_header_cmdline() {
   if [ "$cl_len" -gt "$max_len" ]; then
     ty_abort_clean "!! $label command line would be $cl_len bytes (limit $max_len).";
   fi;
-  awk -v cl="$new_cl" '
-    BEGIN { set = 0 }
+  CL="$new_cl" awk '
+    BEGIN { cl = ENVIRON["CL"]; set = 0 }
     /^cmdline=/ { print "cmdline=" cl; set = 1; next }
     { print }
     END { if (!set && cl != "") print "cmdline=" cl }
@@ -947,30 +993,39 @@ ty_stage_images() {
   fi;
   [ -n "$cpio_target" ] || ty_abort_clean "!! vendor_boot$SLOT has no ramdisk cpio archive.";
 
+  local vb_was_comp=0;
   vb_comp=$(magiskboot decompress "$cpio_target" "$vb_dir/rd.raw" 2>&1 | sed -n 's/.*\[\(.*\)\].*/\1/p' | head -n 1);
   if [ -s "$vb_dir/rd.raw" ]; then
     mv -f "$vb_dir/rd.raw" "$cpio_target";
+    vb_was_comp=1;
     [ -n "$vb_comp" ] || vb_comp=$(ty_detect_comp "$vb_dir/unpack.info" RAMDISK_FMT);
   else
     rm -f "$vb_dir/rd.raw";
-    vb_comp="raw";
+    vb_comp=$(ty_detect_comp "$vb_dir/unpack.info" RAMDISK_FMT);
+    [ -n "$vb_comp" ] || vb_comp="raw";
   fi;
 
   rd_dir="$vb_dir/rd_tree";
   mkdir -p "$rd_dir";
-  (cd "$rd_dir" && EXTRACT_UNSAFE_SYMLINKS=1 cpio -idm < "$cpio_target" >/dev/null 2>&1) || \
+  (cd "$rd_dir" && EXTRACT_UNSAFE_SYMLINKS=1 cpio -idmu < "$cpio_target" >/dev/null 2>&1) || \
     ty_abort_clean "!! Failed to extract vendor_boot$SLOT ramdisk cpio.";
+  rm -f "$cpio_target";
 
   old_cl=$(sed -n 's/^cmdline=//p' "$vb_dir/header" | head -n 1);
-  ty_check_mixed_slot "$rd_dir";
-  if [ -d "$rd_dir/twres" ] || ls "$rd_dir/sbin/fox"* >/dev/null 2>&1 || \
-     grep -q '^ro\.orangefox\.' "$rd_dir/prop.default" "$rd_dir/default.prop" 2>/dev/null; then
+  TY_IS_HYBRID_RD=0;
+  if ty_is_hybrid_recovery_rd "$rd_dir"; then
+    TY_IS_HYBRID_RD=1;
     ty_print "- Hybrid recovery vendor_boot detected: preserving recovery ramdisk & updating 6.12 modules/DTB";
   fi;
-  if [ "$TY_IPA_STOCK" = "-1" ] && ! printf '%s' "$old_cl" | grep -qE '(^|[[:space:]])ipam\.uapi_stock=[01]([[:space:]]|$)'; then
+  ty_check_mixed_slot "$rd_dir";
+  if [ "$TY_ROM_STATE" = "unknown" ] && [ "$TY_IPA_STOCK" = "-1" ] && ! printf '%s' "$old_cl" | grep -qE '(^|[[:space:]])ipam\.uapi_stock=[01]([[:space:]]|$)'; then
     if [ "$TY_RD_KIND" = "stock" ]; then
       TY_IPA_STOCK="-1";
       TY_IPA_REASON="auto: stock vendor_boot ramdisk (kernel auto-detect)";
+      ty_print "- ROM & IPA UAPI: $TY_IPA_REASON";
+    elif [ "$TY_RD_KIND" = "hybrid" ]; then
+      TY_IPA_STOCK="-1";
+      TY_IPA_REASON="auto: hybrid recovery ramdisk (kernel auto-detect)";
       ty_print "- ROM & IPA UAPI: $TY_IPA_REASON";
     elif [ "$TY_RD_KIND" = "custom" ]; then
       TY_IPA_STOCK="0";
@@ -1023,6 +1078,7 @@ ty_stage_images() {
   [ -s "$rd_dir/lib/modules/$TY_KREL/modules.options" ] || rm -f "$rd_dir/lib/modules/$TY_KREL/modules.options";
   chmod 0755 "$rd_dir/lib" "$rd_dir/lib/modules" "$rd_dir/lib/modules/$TY_KREL" 2>/dev/null || true;
   chmod 0644 "$rd_dir/lib/modules/$TY_KREL/"* 2>/dev/null || true;
+  chown -R 0:0 "$rd_dir/lib/modules/$TY_KREL" 2>/dev/null || true;
 
   n_ko=$(ls -1 "$rd_dir/lib/modules/$TY_KREL/"*.ko 2>/dev/null | wc -l | tr -d ' ');
   n_load=$(grep -c '\.ko$' "$rd_dir/lib/modules/$TY_KREL/modules.load" 2>/dev/null || echo 0);
@@ -1032,14 +1088,22 @@ ty_stage_images() {
   local touch_fw_copied=0;
   if [ -n "${TY_VENDOR_MP:-}" ] && [ -d "$TY_VENDOR_MP/firmware" ]; then
     mkdir -p "$rd_dir/lib/firmware";
-    [ -d "$rd_dir/first_stage_ramdisk" ] && mkdir -p "$rd_dir/first_stage_ramdisk/lib/firmware";
+    chmod 0755 "$rd_dir/lib" "$rd_dir/lib/firmware" 2>/dev/null || true;
+    chown 0:0 "$rd_dir/lib/firmware" 2>/dev/null || true;
+    if [ -d "$rd_dir/first_stage_ramdisk" ]; then
+      mkdir -p "$rd_dir/first_stage_ramdisk/lib/firmware";
+      chmod 0755 "$rd_dir/first_stage_ramdisk/lib" "$rd_dir/first_stage_ramdisk/lib/firmware" 2>/dev/null || true;
+      chown 0:0 "$rd_dir/first_stage_ramdisk/lib/firmware" 2>/dev/null || true;
+    fi;
     for fw in goodix_firmware_l9.bin goodix_cfg_group_l9.bin focaltech_ts_fw.bin tfa98xx.cnt aw8622x_haptic.bin; do
       if [ -r "$TY_VENDOR_MP/firmware/$fw" ]; then
         cp -f "$TY_VENDOR_MP/firmware/$fw" "$rd_dir/lib/firmware/$fw";
         chmod 0644 "$rd_dir/lib/firmware/$fw" 2>/dev/null || true;
+        chown 0:0 "$rd_dir/lib/firmware/$fw" 2>/dev/null || true;
         if [ -d "$rd_dir/first_stage_ramdisk/lib/firmware" ]; then
           cp -f "$TY_VENDOR_MP/firmware/$fw" "$rd_dir/first_stage_ramdisk/lib/firmware/$fw";
           chmod 0644 "$rd_dir/first_stage_ramdisk/lib/firmware/$fw" 2>/dev/null || true;
+          chown 0:0 "$rd_dir/first_stage_ramdisk/lib/firmware/$fw" 2>/dev/null || true;
         fi;
         fw_copied=$((fw_copied + 1));
         case "$fw" in
@@ -1053,18 +1117,24 @@ ty_stage_images() {
   fi;
 
   new_cl=$(ty_filter_cmdline vboot "$old_cl");
-  ty_write_header_cmdline "$vb_dir/header" "$new_cl" 2047 "vendor_boot";
+  ty_write_header_cmdline "$vb_dir/header" "$new_cl" 2047 "vendor_boot" || \
+    ty_abort_clean "!! Failed to write vendor_boot$SLOT header cmdline.";
   grep -q 'sysctl\.kernel\.firmware_config\.force_sysfs_fallback=1' "$vb_dir/header" || \
     ty_abort_clean "!! Failed to update vendor_boot$SLOT header cmdline.";
 
-  (cd "$rd_dir" && find . ! -name '.' | LC_ALL=C sort | cpio -o -H newc -R 0:0 > "$vb_dir/rd.new.cpio" 2>/dev/null) || \
+  local cpio_owner="";
+  [ "$(id -u 2>/dev/null || echo 1)" -eq 0 ] || cpio_owner="-R 0:0";
+  # shellcheck disable=SC2086
+  (cd "$rd_dir" && find . ! -name '.' | LC_ALL=C sort | cpio -o -H newc $cpio_owner > "$vb_dir/rd.new.cpio" 2>/dev/null) || \
     ty_abort_clean "!! Failed to repack vendor_boot$SLOT cpio archive.";
   rm -rf "$rd_dir";
 
   cp -f "$AKHOME/dtb" "$vb_dir/dtb" || ty_abort_clean "!! Failed to stage dtb for vendor_boot$SLOT.";
-  if [ -n "$vb_comp" ] && [ "$vb_comp" != "raw" ]; then
+  if [ "$vb_was_comp" -eq 1 ] && [ -n "$vb_comp" ] && [ "$vb_comp" != "raw" ]; then
     magiskboot compress="$vb_comp" "$vb_dir/rd.new.cpio" "$cpio_target" >/dev/null 2>&1 || \
       ty_abort_clean "!! Failed to compress vendor_boot$SLOT ramdisk ($vb_comp).";
+  elif [ "$vb_comp" = "gzip" ]; then
+    mv -f "$vb_dir/rd.new.cpio" "$cpio_target" || ty_abort_clean "!! Failed to stage vendor_boot$SLOT ramdisk.";
   else
     cp -f "$vb_dir/rd.new.cpio" "$cpio_target" || ty_abort_clean "!! Failed to stage vendor_boot$SLOT ramdisk.";
   fi;
@@ -1124,7 +1194,8 @@ ty_stage_images() {
 
   old_cl=$(sed -n 's/^cmdline=//p' "$b_dir/header" | head -n 1);
   new_cl=$(ty_filter_cmdline boot "$old_cl");
-  ty_write_header_cmdline "$b_dir/header" "$new_cl" 1535 "boot";
+  ty_write_header_cmdline "$b_dir/header" "$new_cl" 1535 "boot" || \
+    ty_abort_clean "!! Failed to write boot$SLOT header cmdline.";
 
   (
     cd "$b_dir" || exit 1;
