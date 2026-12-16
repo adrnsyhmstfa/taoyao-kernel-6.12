@@ -16,7 +16,7 @@ Linux `6.12.96` LTS (`android16-6.12`) kernel for **Xiaomi 12 Lite (`taoyao` / S
 ## Summary of Changes
 
 - **ColorOS 17 / Android 17:** Early-boot SELinux and Zygote seccomp gates.
-- **Root & Protection:** [BakaSU](https://github.com/Baka-SU/BakaSU) + SuSFS v2.4.0 inline hooks + Baseband Guard.
+- **Root & Protection:** [BakaSU](https://github.com/Baka-SU/BakaSU) + SuSFS v2.4.0 inline hooks + Baseband Guard + built-in [NoMount](https://github.com/maxsteeel/nomount) v2.3.1 + [fgetpriority](https://github.com/aerath-stuff/fgetpriority).
 - **Stealth & Hardening:** Restricted `/proc/version`, `/proc/config.gz`, and supercall access, with debug options disabled in `taoyao_defconfig`.
 - **Networking & Installer:** `CAKE` / `TTL` / `HL` support and ColorOS 17 + Hybrid OrangeFox R12.9 detection in [`anykernel/`](anykernel/).
 

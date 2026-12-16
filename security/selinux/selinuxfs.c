@@ -202,6 +202,13 @@ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
 			avc_ss_reset(0);
 		selnl_notify_setenforce(new_value);
 		selinux_status_update_setenforce(new_value);
+#ifdef CONFIG_KSU_SUSFS
+		/* COS17_ENFORCE_GATE: initialize BakaSU fake_status once userspace flips enforce=1 */
+		if (new_value && !fake_status) {
+			selinux_kernel_status_page();
+			initialize_fake_status();
+		}
+#endif
 		if (!new_value)
 			call_blocking_lsm_notifier(LSM_POLICY_CHANGE, NULL);
 

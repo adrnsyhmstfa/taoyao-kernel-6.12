@@ -62,7 +62,8 @@ ty_sync_bdir_log() {
 
 ty_cleanup() {
   local m;
-  for m in $TY_MOUNTS; do
+  for m in $TY_MOUNTS "$AKHOME"/stage/mnt_*; do
+    [ -d "$m" ] || continue;
     umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true;
     rmdir "$m" 2>/dev/null || true;
   done;
@@ -829,8 +830,13 @@ ty_check_mixed_slot() {
       "!! Flash the matching stock vendor_boot$SLOT first.";
   fi;
   if [ "$TY_ROM_STATE" = "custom" ] && [ "$rd_kind" = "stock" ]; then
-    ty_abort_clean "!! Mixed slot detected on slot $SLOT: system/vendor is $TY_ROM_LABEL, but vendor_boot$SLOT has a stock Xiaomi ramdisk." \
-      "!! Flash your ROM's vendor_boot$SLOT first.";
+    case "$TY_ROM_LABEL" in
+      ColorOS*) ;;
+      *)
+        ty_abort_clean "!! Mixed slot detected on slot $SLOT: system/vendor is $TY_ROM_LABEL, but vendor_boot$SLOT has a stock Xiaomi ramdisk." \
+          "!! Flash your ROM's vendor_boot$SLOT first.";
+        ;;
+    esac;
   fi;
 }
 

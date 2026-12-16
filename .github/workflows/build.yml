@@ -602,6 +602,8 @@ jobs:
               ! grep -qx 'CONFIG_KPROBES=y' out/.config || { echo "Unexpected CONFIG_KPROBES=y in release build" >&2; exit 1; }
             fi
           fi
+          grep -qx 'CONFIG_NOMOUNT=y' out/.config || { echo "Missing CONFIG_NOMOUNT=y" >&2; exit 1; }
+          grep -qx 'CONFIG_FGETPRIORITY=y' out/.config || { echo "Missing CONFIG_FGETPRIORITY=y" >&2; exit 1; }
 
           NJOBS="$(nproc)"
           make -j"$NJOBS" "${MAKE_ARGS[@]}" headers
@@ -778,11 +780,11 @@ jobs:
           printf '%s\n' "$REL" > "$STAGE/ak3/vmods/kernel.release"
 
           if [ "$KSU_VARIANT" = "none" ]; then
-            KSU_DESC="noksu"
+            KSU_DESC="noksu + NoMount v2.3.1 + fgetpriority"
             KSU_SUFFIX="-noksu"
             DBG_TAG="noksu"
           else
-            KSU_DESC="BakaSU ${KSU_SHA} + SuSFS v2.4.0 + Baseband Guard"
+            KSU_DESC="BakaSU ${KSU_SHA} + SuSFS v2.4.0 + Baseband Guard + NoMount v2.3.1 + fgetpriority"
             KSU_SUFFIX="-bakasu-full"
             DBG_TAG="bakasu-full"
           fi
