@@ -22,8 +22,7 @@
 #include "internal.h"
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-extern struct static_key_false susfs_is_hide_sus_mnts_for_non_su_procs_enabled;
-extern bool susfs_is_current_ksu_domain(void);
+extern int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt);
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 
 static __poll_t mounts_poll(struct file *file, poll_table *wait)
@@ -106,6 +105,7 @@ static void show_type(struct seq_file *m, struct super_block *sb)
 	}
 }
 
+#ifndef CONFIG_KSU_SUSFS_SUS_MOUNT
 static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)
 {
 	struct proc_mounts *p = m->private;
@@ -242,8 +242,7 @@ static int show_vfsstat(struct seq_file *m, struct vfsmount *mnt)
 out:
 	return err;
 }
-
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+#else
 static int susfs_show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)
 {
 	struct proc_mounts *p = m->private;
@@ -252,7 +251,7 @@ static int susfs_show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)
 	struct super_block *sb = mnt_path.dentry->d_sb;
 	int err;
 
-	if (r->mnt_id >= DEFAULT_KSU_MNT_ID)
+	if (r->mnt_id >= DEFAULT_KSU_MNT_ID && susfs_should_hide_sus_mnts())
 		return 0;
 
 	if (sb->s_op->show_devname) {
@@ -287,12 +286,18 @@ static int susfs_show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	struct mount *r = real_mount(mnt);
 	struct super_block *sb = mnt->mnt_sb;
 	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
+	bool hide_sus = susfs_should_hide_sus_mnts();
+	int parent_id;
 	int err;
 
-	if (r->mnt_id >= DEFAULT_KSU_MNT_ID)
+	if (r->mnt_id >= DEFAULT_KSU_MNT_ID && hide_sus)
 		return 0;
 
-	seq_printf(m, "%i %i %u:%u ", r->mnt_id, r->mnt_parent->mnt_id,
+	parent_id = (hide_sus && r->mnt_parent->mnt_id >= DEFAULT_KSU_MNT_ID)
+		? susfs_get_non_sus_mnt_id_from_mnt(r->mnt_parent)
+		: r->mnt_parent->mnt_id;
+
+	seq_printf(m, "%i %i %u:%u ", r->mnt_id, parent_id,
 		   MAJOR(sb->s_dev), MINOR(sb->s_dev));
 	err = show_path(m, mnt->mnt_root);
 	if (err)
@@ -308,14 +313,16 @@ static int susfs_show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	show_vfsmnt_opts(m, mnt);
 
 	/* Tagged fields ("foo:X" or "bar") */
-	if (IS_MNT_SHARED(r))
+	if (IS_MNT_SHARED(r) && (!hide_sus || r->mnt_group_id < DEFAULT_KSU_MNT_GROUP_ID))
 		seq_printf(m, " shared:%i", r->mnt_group_id);
 	if (IS_MNT_SLAVE(r)) {
 		int master = r->mnt_master->mnt_group_id;
 		int dom = get_dominating_id(r, &p->root);
-		seq_printf(m, " master:%i", master);
-		if (dom && dom != master)
-			seq_printf(m, " propagate_from:%i", dom);
+		if (!hide_sus || master < DEFAULT_KSU_MNT_GROUP_ID) {
+			seq_printf(m, " master:%i", master);
+			if (dom && dom != master && (!hide_sus || dom < DEFAULT_KSU_MNT_GROUP_ID))
+				seq_printf(m, " propagate_from:%i", dom);
+		}
 	}
 	if (IS_MNT_UNBINDABLE(r))
 		seq_puts(m, " unbindable");
@@ -350,7 +357,7 @@ static int susfs_show_vfsstat(struct seq_file *m, struct vfsmount *mnt)
 	struct super_block *sb = mnt_path.dentry->d_sb;
 	int err;
 
-	if (r->mnt_id >= DEFAULT_KSU_MNT_ID)
+	if (r->mnt_id >= DEFAULT_KSU_MNT_ID && susfs_should_hide_sus_mnts())
 		return 0;
 
 	/* device */
@@ -458,34 +465,28 @@ static int mounts_release(struct inode *inode, struct file *file)
 static int mounts_open(struct inode *inode, struct file *file)
 {
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (static_branch_likely(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled)) {
-		if (likely(!susfs_is_current_ksu_domain()))
-			return mounts_open_common(inode, file, susfs_show_vfsmnt);
-	}
-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	return mounts_open_common(inode, file, susfs_show_vfsmnt);
+#else
 	return mounts_open_common(inode, file, show_vfsmnt);
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 }
 
 static int mountinfo_open(struct inode *inode, struct file *file)
 {
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (static_branch_likely(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled)) {
-		if (likely(!susfs_is_current_ksu_domain()))
-			return mounts_open_common(inode, file, susfs_show_mountinfo);
-	}
-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	return mounts_open_common(inode, file, susfs_show_mountinfo);
+#else
 	return mounts_open_common(inode, file, show_mountinfo);
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 }
 
 static int mountstats_open(struct inode *inode, struct file *file)
 {
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (static_branch_likely(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled)) {
-		if (likely(!susfs_is_current_ksu_domain()))
-			return mounts_open_common(inode, file, susfs_show_vfsstat);
-	}
-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	return mounts_open_common(inode, file, susfs_show_vfsstat);
+#else
 	return mounts_open_common(inode, file, show_vfsstat);
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 }
 
 const struct file_operations proc_mounts_operations = {

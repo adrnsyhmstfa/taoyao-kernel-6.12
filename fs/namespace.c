@@ -42,8 +42,9 @@
 #include <trace/hooks/blk.h>
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-extern bool susfs_is_current_ksu_domain(void);
 extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;
+int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt);
+u64 susfs_get_non_sus_mnt_id_unique_from_mnt(struct mount *orig_mnt);
 
 #define CL_COPY_MNT_NS BIT(25) /* used by copy_mnt_ns() */
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
@@ -352,6 +353,9 @@ int mnt_get_count(struct mount *mnt)
 }
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+/* Disjoint high range so hidden/unshared mounts can never collide with legit mnt_id_unique in the rbtree */
+#define SUS_MNT_UNIQUE_ID_OFFSET (1ULL << 62)
+
 /* A copy of alloc_vfsmnt() but allocates the fake mnt_id for mounts
  * that are unshared by ksu process
  */
@@ -361,11 +365,8 @@ static struct mount *susfs_alloc_unshare_ksu_vfsmnt(const char *name, int old_mn
 
 	if (mnt) {
 		mnt->mnt_id = old_mnt_id;
-		// - Do not inc the original mnt_id_ctr, instead, we do
-		//   "atomic64_read(&mnt_id_ctr) + atomic64_inc_return(&sus_mnt_id_ctr);"
-		// - It will not do any harm for now even if the next few legit mounts
-		//   collide with the same mnt_id_unique as the previous sus mounts.
-		mnt->mnt_id_unique = atomic64_read(&mnt_id_ctr) + atomic64_inc_return(&sus_mnt_id_ctr);
+		mnt->mnt_id_unique = SUS_MNT_UNIQUE_ID_OFFSET + atomic64_inc_return(&sus_mnt_id_ctr);
+		mnt->mnt.mnt_flags |= VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT;
 
 		if (name) {
 			mnt->mnt_devname = kstrdup_const(name,
@@ -424,11 +425,7 @@ static struct mount *susfs_alloc_non_unshare_ksu_vfsmnt(const char *name)
 			goto out_free_cache;
 
 		mnt->mnt_id = res;
-		// - Do not inc the original mnt_id_ctr, instead, we do
-		//   "atomic64_read(&mnt_id_ctr) + atomic64_inc_return(&sus_mnt_id_ctr);"
-		// - It will not do any harm for now even if the next few legit mounts
-		//   collide with the same mnt_id_unique as the previous sus mounts.
-		mnt->mnt_id_unique = atomic64_read(&mnt_id_ctr) + atomic64_inc_return(&sus_mnt_id_ctr);
+		mnt->mnt_id_unique = SUS_MNT_UNIQUE_ID_OFFSET + atomic64_inc_return(&sus_mnt_id_ctr);
 
 		if (name) {
 			mnt->mnt_devname = kstrdup_const(name,
@@ -1537,6 +1534,7 @@ bypass_orig_flow:
 	mnt->mnt.mnt_flags &= ~(MNT_WRITE_HOLD|MNT_MARKED|MNT_INTERNAL);
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	mnt->mnt.mnt_flags &= ~VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT;
 	if (unlikely(is_mnt_ksu_unshared))
 		mnt->mnt.mnt_flags |= VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT;
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
@@ -1786,9 +1784,10 @@ static struct mount *mnt_find_id_at(struct mnt_namespace *ns, u64 mnt_id)
 		}
 	}
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (ret && ret->mnt_id >= DEFAULT_KSU_MNT_ID &&
-		susfs_is_current_proc_umounted())
-		return NULL;
+	if (ret && ret->mnt_id >= DEFAULT_KSU_MNT_ID && susfs_should_hide_sus_mnts()) {
+		while (ret && ret->mnt_id >= DEFAULT_KSU_MNT_ID)
+			ret = node_to_mount(rb_next(&ret->mnt_node));
+	}
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 
 	return ret;
@@ -1815,6 +1814,12 @@ static struct mount *mnt_find_id_at_reverse(struct mnt_namespace *ns, u64 mnt_id
 			node = node->rb_left;
 		}
 	}
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	if (ret && ret->mnt_id >= DEFAULT_KSU_MNT_ID && susfs_should_hide_sus_mnts()) {
+		while (ret && ret->mnt_id >= DEFAULT_KSU_MNT_ID)
+			ret = node_to_mount(rb_prev(&ret->mnt_node));
+	}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 	return ret;
 }
 
@@ -5241,16 +5246,37 @@ static void statmount_sb_basic(struct kstatmount *s)
 static void statmount_mnt_basic(struct kstatmount *s)
 {
 	struct mount *m = real_mount(s->mnt);
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	bool hide_sus = susfs_should_hide_sus_mnts();
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 
 	s->sm.mask |= STATMOUNT_MNT_BASIC;
 	s->sm.mnt_id = m->mnt_id_unique;
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	if (hide_sus && m->mnt_parent->mnt_id >= DEFAULT_KSU_MNT_ID) {
+		s->sm.mnt_parent_id = susfs_get_non_sus_mnt_id_unique_from_mnt(m->mnt_parent);
+		s->sm.mnt_parent_id_old = susfs_get_non_sus_mnt_id_from_mnt(m->mnt_parent);
+	} else {
+		s->sm.mnt_parent_id = m->mnt_parent->mnt_id_unique;
+		s->sm.mnt_parent_id_old = m->mnt_parent->mnt_id;
+	}
+#else
 	s->sm.mnt_parent_id = m->mnt_parent->mnt_id_unique;
-	s->sm.mnt_id_old = m->mnt_id;
 	s->sm.mnt_parent_id_old = m->mnt_parent->mnt_id;
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	s->sm.mnt_id_old = m->mnt_id;
 	s->sm.mnt_attr = mnt_to_attr_flags(&m->mnt);
 	s->sm.mnt_propagation = mnt_to_propagation_flags(m);
 	s->sm.mnt_peer_group = IS_MNT_SHARED(m) ? m->mnt_group_id : 0;
 	s->sm.mnt_master = IS_MNT_SLAVE(m) ? m->mnt_master->mnt_group_id : 0;
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	if (hide_sus) {
+		if (s->sm.mnt_peer_group >= DEFAULT_KSU_MNT_GROUP_ID)
+			s->sm.mnt_peer_group = 0;
+		if (s->sm.mnt_master >= DEFAULT_KSU_MNT_GROUP_ID)
+			s->sm.mnt_master = 0;
+	}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 }
 
 static void statmount_propagate_from(struct kstatmount *s)
@@ -5258,8 +5284,14 @@ static void statmount_propagate_from(struct kstatmount *s)
 	struct mount *m = real_mount(s->mnt);
 
 	s->sm.mask |= STATMOUNT_PROPAGATE_FROM;
-	if (IS_MNT_SLAVE(m))
+	if (IS_MNT_SLAVE(m)) {
 		s->sm.propagate_from = get_dominating_id(m, &current->fs->root);
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+		if (s->sm.propagate_from >= DEFAULT_KSU_MNT_GROUP_ID &&
+		    susfs_should_hide_sus_mnts())
+			s->sm.propagate_from = 0;
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	}
 }
 
 static int statmount_mnt_root(struct kstatmount *s, struct seq_file *seq)
@@ -5480,7 +5512,7 @@ static int do_statmount(struct kstatmount *s, u64 mnt_id, u64 mnt_ns_id,
 	 */
 	m = real_mount(s->mnt);
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (m->mnt_id >= DEFAULT_KSU_MNT_ID && susfs_is_current_proc_umounted())
+	if (m->mnt_id >= DEFAULT_KSU_MNT_ID && susfs_should_hide_sus_mnts())
 		return -ENOENT;
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 	if (!is_path_reachable(m, m->mnt.mnt_root, &s->root) &&
@@ -5703,6 +5735,11 @@ static ssize_t do_listmount(struct klistmount *kls, bool reverse)
 		orig.mnt = lookup_mnt_in_ns(mnt_parent_id, ns);
 		if (!orig.mnt)
 			return -ENOENT;
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+		if (real_mount(orig.mnt)->mnt_id >= DEFAULT_KSU_MNT_ID &&
+		    susfs_should_hide_sus_mnts())
+			return -ENOENT;
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 		orig.dentry = orig.mnt->mnt_root;
 	}
 
@@ -5737,7 +5774,7 @@ static ssize_t do_listmount(struct klistmount *kls, bool reverse)
 			continue;
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 		if (r && r->mnt_id >= DEFAULT_KSU_MNT_ID &&
-			susfs_is_current_proc_umounted())
+			susfs_should_hide_sus_mnts())
 			continue;
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 
@@ -6212,16 +6249,37 @@ struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt) {
 
 	lock_mount_hash();
 	for (; mnt && mnt->mnt_parent && mnt != mnt->mnt_parent && mnt->mnt_id >= DEFAULT_KSU_MNT_ID; mnt = mnt->mnt_parent) { }
-	mntget(&mnt->mnt);
-	if (!mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
-		mntput(&mnt->mnt);
+	if (!mnt || !mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
 		unlock_mount_hash();
 		mntget(vfsmnt);
 		dget(vfsmnt->mnt_root);
 		return vfsmnt;
 	}
+	mntget(&mnt->mnt);
 	dget(mnt->mnt.mnt_root);
 	unlock_mount_hash();
 	return &mnt->mnt;
+}
+
+/* - Returns true if path is a real (non-sus) mount root after unwinding sus mounts */
+bool susfs_is_non_sus_path_mounted(const struct path *path) {
+	struct mount *mnt = real_mount(path->mnt);
+	struct dentry *dentry = path->dentry;
+	bool mounted;
+
+	if (dentry != mnt->mnt.mnt_root)
+		return false;
+	if (mnt->mnt_id < DEFAULT_KSU_MNT_ID)
+		return true;
+
+	lock_mount_hash();
+	while (mnt && mnt->mnt_parent && mnt != mnt->mnt_parent &&
+	       mnt->mnt_id >= DEFAULT_KSU_MNT_ID) {
+		dentry = mnt->mnt_mountpoint;
+		mnt = mnt->mnt_parent;
+	}
+	mounted = (mnt && dentry == mnt->mnt.mnt_root);
+	unlock_mount_hash();
+	return mounted;
 }
 #endif // #ifdef CONFIG_KSU_SUSFS

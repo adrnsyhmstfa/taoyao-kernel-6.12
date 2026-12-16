@@ -19,6 +19,9 @@
 extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
 extern int susfs_sus_kstat_spoof_vfs_statfs(struct inode *inode, struct kstatfs *buf, bool *is_fuse);
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+extern int susfs_open_redirect_spoof_vfs_statfs(struct inode *inode, struct kstatfs *buf);
+#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 extern struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt);
 #endif //#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
@@ -91,10 +94,11 @@ int calculate_f_flags_wrapper(struct vfsmount *mnt)
 	return calculate_f_flags(mnt);
 }
 
-static int susfs_statfs_by_dentry(struct dentry *dentry, struct vfsmount *mnt, struct kstatfs *buf, bool *is_fuse)
+static int susfs_statfs_by_dentry(struct dentry *dentry, struct kstatfs *buf, bool *is_fuse, bool *spoofed)
 {
 	int retval;
 
+	*spoofed = false;
 	if (!dentry->d_sb->s_op->statfs)
 		return -ENOSYS;
 
@@ -105,15 +109,10 @@ static int susfs_statfs_by_dentry(struct dentry *dentry, struct vfsmount *mnt, s
 	if (!susfs_sus_kstat_spoof_vfs_statfs(d_backing_inode(dentry), buf, is_fuse)) {
 		if (buf->f_frsize == 0)
 			buf->f_frsize = buf->f_bsize;
-		return retval;
+		*spoofed = true;
+		return 0;
 	}
-	retval = dentry->d_sb->s_op->statfs(dentry, buf);
-	if (retval == 0) {
-		buf->f_flags = calculate_f_flags(mnt);
-		if (buf->f_frsize == 0)
-			buf->f_frsize = buf->f_bsize;
-	}
-	return retval;
+	return 0;
 }
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 
@@ -135,20 +134,40 @@ int vfs_statfs(const struct path *path, struct kstatfs *buf)
 {
 	int error;
 
+#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+	{
+		struct inode *inode = d_backing_inode(path->dentry);
+		if (SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode)) {
+			if (!path->dentry->d_sb->s_op->statfs)
+				return -ENOSYS;
+			memset(buf, 0, sizeof(*buf));
+			error = security_sb_statfs(path->dentry);
+			if (error)
+				return error;
+			if (!susfs_open_redirect_spoof_vfs_statfs(inode, buf)) {
+				if (buf->f_frsize == 0)
+					buf->f_frsize = buf->f_bsize;
+				return 0;
+			}
+		}
+	}
+#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 	if (susfs_is_current_app_uid()) {
 		struct inode *inode = d_backing_inode(path->dentry);
 		bool is_fuse = false;
 		if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
-			// - here we do not call calculate_f_flags() here as buf->f_flags on the
-			//   sus_kstat path will be handled by susfs_statfs_by_dentry().
-			return susfs_statfs_by_dentry(path->dentry, path->mnt, buf, &is_fuse);
+			bool spoofed = false;
+			error = susfs_statfs_by_dentry(path->dentry, buf, &is_fuse, &spoofed);
+			if (error || spoofed)
+				return error;
 		}
 	}
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (likely(susfs_is_current_proc_umounted())) {
+	if (susfs_should_hide_sus_mnts()) {
 		struct vfsmount *no_sus_vfsmnt = NULL;
 		no_sus_vfsmnt = susfs_get_non_sus_vfsmnt_from_vfsmnt(path->mnt);
 		if (path->mnt == no_sus_vfsmnt) {

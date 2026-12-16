@@ -39,8 +39,12 @@ extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
 extern void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode, struct kstat *stat, u32 result_mask);
-extern u64 susfs_get_non_sus_mnt_id_unique_from_mnt(struct mount *orig_mnt);
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MOUNT)
+extern int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt);
+extern u64 susfs_get_non_sus_mnt_id_unique_from_mnt(struct mount *orig_mnt);
+extern bool susfs_is_non_sus_path_mounted(const struct path *path);
+#endif // #if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MOUNT)
 
 /**
  * generic_fillattr - Fill in the basic attributes from the inode struct
@@ -154,6 +158,9 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
 {
 	struct mnt_idmap *idmap;
 	struct inode *inode = d_backing_inode(path->dentry);
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	u32 sus_kstat_flag = 0;
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 
 	memset(stat, 0, sizeof(*stat));
 	stat->result_mask |= STATX_BASIC_STATS;
@@ -181,52 +188,26 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 	if (susfs_is_current_app_uid()) {
 		bool is_fuse = false;
-		if (susfs_is_inode_sus_kstat(d_backing_inode(path->dentry), &is_fuse)) {
-			if (!is_fuse) {
-				stat->mnt_id = real_mount(path->mnt)->mnt_id;
-				stat->result_mask |= STATX_SUS_KSTAT;
-			} else {
-				stat->mnt_id = real_mount(path->mnt)->mnt_id;
-				stat->result_mask |= STATX_SUS_KSTAT_FUSE;
-			}
-		}
+		if (susfs_is_inode_sus_kstat(inode, &is_fuse))
+			sus_kstat_flag = is_fuse ? STATX_SUS_KSTAT_FUSE : STATX_SUS_KSTAT;
 	}
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-	if (inode->i_op->getattr)
-#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-	{
+	if (inode->i_op->getattr) {
 		int err = inode->i_op->getattr(idmap, path, stat,
-							request_mask,
-					   		query_flags | AT_GETATTR_NOSEC);
-		if (!err) {
-			if (stat->result_mask & STATX_SUS_KSTAT) {
-				susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT);
-				return err;
-			}
-			if (stat->result_mask & STATX_SUS_KSTAT_FUSE) {
-				susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT_FUSE);
-				return err;
-			}
-		}
+					       request_mask,
+					       query_flags | AT_GETATTR_NOSEC);
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+		if (!err && sus_kstat_flag)
+			susfs_sus_kstat_spoof_generic_fillattr(inode, stat, sus_kstat_flag);
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 		return err;
 	}
-	if (stat->result_mask & STATX_SUS_KSTAT) {
-		generic_fillattr(idmap, request_mask, inode, stat);
-		susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT);
-		return 0;
-	}
-	if (stat->result_mask & STATX_SUS_KSTAT_FUSE) {
-		generic_fillattr(idmap, request_mask, inode, stat);
-		susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT_FUSE);
-		return 0;
-	}
-#else
-		return inode->i_op->getattr(idmap, path, stat,
-					    request_mask,
-					    query_flags | AT_GETATTR_NOSEC);
-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 
 	generic_fillattr(idmap, request_mask, inode, stat);
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	if (sus_kstat_flag)
+		susfs_sus_kstat_spoof_generic_fillattr(inode, stat, sus_kstat_flag);
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 	return 0;
 }
 EXPORT_SYMBOL(vfs_getattr_nosec);
@@ -313,19 +294,38 @@ static int vfs_statx_path(struct path *path, int flags, struct kstat *stat,
 {
 	int error = vfs_getattr(path, stat, request_mask, flags);
 
-#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-	if (stat->result_mask & (STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT)) {
-		stat->result_mask &= ~(STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT);
+	if (error)
+		return error;
+
+#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MOUNT)
+	{
+		struct mount *mnt = real_mount(path->mnt);
+		bool hide_sus_mnt = false;
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+		hide_sus_mnt = susfs_should_hide_sus_mnts() &&
+			       mnt->mnt_id >= DEFAULT_KSU_MNT_ID;
+#endif
 		if (request_mask & STATX_MNT_ID_UNIQUE) {
-			stat->mnt_id = susfs_get_non_sus_mnt_id_unique_from_mnt(real_mount(path->mnt));
+			if (hide_sus_mnt || stat->mnt_id)
+				stat->mnt_id = susfs_get_non_sus_mnt_id_unique_from_mnt(mnt);
+			else
+				stat->mnt_id = mnt->mnt_id_unique;
 			stat->result_mask |= STATX_MNT_ID_UNIQUE;
 		} else {
+			if (!stat->mnt_id) {
+				stat->mnt_id = hide_sus_mnt
+					? susfs_get_non_sus_mnt_id_from_mnt(mnt)
+					: mnt->mnt_id;
+			}
 			stat->result_mask |= STATX_MNT_ID;
 		}
-		goto bypass_orig_flow;
-	}
-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 
+		if (path_mounted(path) &&
+		    (!hide_sus_mnt || susfs_is_non_sus_path_mounted(path)))
+			stat->attributes |= STATX_ATTR_MOUNT_ROOT;
+		stat->attributes_mask |= STATX_ATTR_MOUNT_ROOT;
+	}
+#else
 	if (request_mask & STATX_MNT_ID_UNIQUE) {
 		stat->mnt_id = real_mount(path->mnt)->mnt_id_unique;
 		stat->result_mask |= STATX_MNT_ID_UNIQUE;
@@ -334,12 +334,10 @@ static int vfs_statx_path(struct path *path, int flags, struct kstat *stat,
 		stat->result_mask |= STATX_MNT_ID;
 	}
 
-#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-bypass_orig_flow:
-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 	if (path_mounted(path))
 		stat->attributes |= STATX_ATTR_MOUNT_ROOT;
 	stat->attributes_mask |= STATX_ATTR_MOUNT_ROOT;
+#endif // #if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MOUNT)
 
 	/*
 	 * If this is a block device inode, override the filesystem
@@ -380,7 +378,7 @@ static int vfs_statx(int dfd, struct filename *filename, int flags,
 	      struct kstat *stat, u32 request_mask)
 {
 	struct path path;
-	unsigned int lookup_flags = getname_statx_lookup_flags(flags);
+	unsigned int lookup_flags;
 	int error;
 
 #ifdef CONFIG_KSU_SUSFS
@@ -394,6 +392,7 @@ static int vfs_statx(int dfd, struct filename *filename, int flags,
 
 orig_flow:
 #endif
+	lookup_flags = getname_statx_lookup_flags(flags);
 	if (flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH |
 		      AT_STATX_SYNC_TYPE))
 		return -EINVAL;
