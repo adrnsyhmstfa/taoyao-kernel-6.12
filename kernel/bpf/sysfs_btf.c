@@ -7,6 +7,7 @@
 #include <linux/kobject.h>
 #include <linux/init.h>
 #include <linux/sysfs.h>
+#include <linux/cred.h>
 
 /* See scripts/link-vmlinux.sh, gen_btf() func for details */
 extern char __start_BTF[];
@@ -17,6 +18,10 @@ btf_vmlinux_read(struct file *file, struct kobject *kobj,
 		 struct bin_attribute *bin_attr,
 		 char *buf, loff_t off, size_t len)
 {
+	/* COS17_STEALTH_BTF */
+	if ((current_uid().val % 100000) >= 10000)
+		return -EACCES;
+
 	memcpy(buf, __start_BTF + off, len);
 	return len;
 }

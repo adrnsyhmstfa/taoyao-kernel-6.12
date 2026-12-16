@@ -27,6 +27,7 @@
 #include <linux/bsearch.h>
 #include <linux/kobject.h>
 #include <linux/sysfs.h>
+#include <linux/cred.h>
 
 #include <net/netfilter/nf_bpf_link.h>
 
@@ -8116,6 +8117,10 @@ btf_module_read(struct file *file, struct kobject *kobj,
 		char *buf, loff_t off, size_t len)
 {
 	const struct btf *btf = bin_attr->private;
+
+	/* COS17_STEALTH_BTF */
+	if ((current_uid().val % 100000) >= 10000)
+		return -EACCES;
 
 	memcpy(buf, btf->data + off, len);
 	return len;

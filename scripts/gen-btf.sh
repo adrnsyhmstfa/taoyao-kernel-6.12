@@ -74,6 +74,19 @@ gen_btf_data()
 		--btf_encode_detached=${btf1}		\
 		"${ELF_FILE}"
 
+	if [ "${BTFGEN_MODE}" = "vmlinux" ]; then
+		btf_sanitize_flags=""
+		if is_enabled CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS; then
+			btf_sanitize_flags="--ksu-susfs --cos17"
+		elif is_enabled CONFIG_NOMOUNT || is_enabled CONFIG_FGETPRIORITY || is_enabled CONFIG_BBG; then
+			btf_sanitize_flags="--cos17"
+		fi
+		if [ -n "${btf_sanitize_flags}" ]; then
+			${PYTHON3:-python3} "$(dirname "$0")/sanitize-btf.py" \
+				${btf_sanitize_flags} "${btf1}"
+		fi
+	fi
+
 	${RESOLVE_BTFIDS} ${RESOLVE_BTFIDS_FLAGS}	\
 		${BTF_BASE:+--btf_base ${BTF_BASE}}	\
 		--btf ${btf1} "${ELF_FILE}"
