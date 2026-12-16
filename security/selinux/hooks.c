@@ -3503,7 +3503,7 @@ static int handle_selinux_inode_setxattr(struct mnt_idmap *idmap,
 				  struct dentry *dentry, const char *name,
 				  const void *value, size_t size, int flags)
 {
-	if ((likely(current_uid().val >= 10000 && ksu_selinux_hide_running)))
+	if (likely((current_uid().val % 100000) >= 10000 && ksu_selinux_hide_running))
 		return susfs_selinux_inode_setxattr(idmap, dentry, name, value, size, flags);
 	return selinux_inode_setxattr(idmap, dentry, name, value, size, flags);
 }
@@ -3512,7 +3512,7 @@ static void handle_selinux_inode_post_setxattr(struct dentry *dentry, const char
 					const void *value, size_t size,
 					int flags)
 {
-	if ((likely(current_uid().val >= 10000 && ksu_selinux_hide_running)))
+	if (likely((current_uid().val % 100000) >= 10000 && ksu_selinux_hide_running))
 		return susfs_selinux_inode_post_setxattr(dentry, name, value, size, flags);
 	return selinux_inode_post_setxattr(dentry, name, value, size, flags);
 }

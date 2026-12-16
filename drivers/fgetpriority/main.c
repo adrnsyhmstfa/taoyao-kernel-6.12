@@ -14,7 +14,6 @@
 #include <linux/seccomp.h>
 #include <linux/thread_info.h>
 #include <linux/uidgid.h>
-#include <linux/user_namespace.h>
 
 #define MIN_APP_PROCESS_UID	10000U
 #define AID_USER_OFFSET		100000U
@@ -43,14 +42,6 @@ static bool fgetpriority_should_hide(kuid_t target_kuid)
 
 	cuid = from_kuid_munged(&init_user_ns, cred->uid);
 	target_uid = from_kuid_munged(&init_user_ns, target_kuid);
-
-	/* Resolve caller host UID when running inside a nested user namespace */
-	if (unlikely(cred->user_ns && cred->user_ns != &init_user_ns)) {
-		kuid_t host_kuid = make_kuid(cred->user_ns, 0);
-
-		if (uid_valid(host_kuid))
-			cuid = from_kuid_munged(&init_user_ns, host_kuid);
-	}
 
 	caller_user = cuid / AID_USER_OFFSET;
 	caller_app = cuid % AID_USER_OFFSET;

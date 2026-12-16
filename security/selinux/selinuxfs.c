@@ -150,14 +150,24 @@ static ssize_t sel_read_enforce(struct file *filp, char __user *buf,
 
 	/* COS17_ZYGOTE_SECCOMP_GATE: Zygote caches security_getenforce() once at
 	 * zygote-start (before boot_completed setenforce 1) solely for Seccomp-BPF. */
-	if (!enforced && current &&
-	    ((current_uid().val == 0 &&
-	      (!strcmp(current->comm, "main") ||
-	       !strcmp(current->comm, "zygote64") ||
-	       !strcmp(current->comm, "zygote"))) ||
-	     (current_uid().val == 1053 &&
-	      !strcmp(current->comm, "webview_zygote"))))
-		enforced = 1;
+	if (!enforced && current) {
+		uid_t uid = current_uid().val;
+		uid_t app_id = uid % 100000U;
+
+		if ((uid == 0 &&
+		     (!strcmp(current->comm, "main") ||
+		      !strcmp(current->comm, "zygote64") ||
+		      !strcmp(current->comm, "zygote") ||
+		      !strcmp(current->comm, "zygote64_32") ||
+		      !strcmp(current->comm, "usap64") ||
+		      !strcmp(current->comm, "usap32") ||
+		      !strcmp(current->comm, "app_zygote"))) ||
+		    (uid == 1053 &&
+		     !strcmp(current->comm, "webview_zygote")) ||
+		    (app_id >= 90000U && app_id <= 98999U &&
+		     !strcmp(current->comm, "app_zygote")))
+			enforced = 1;
+	}
 
 	length = scnprintf(tmpbuf, TMPBUFLEN, "%d", enforced);
 	return simple_read_from_buffer(buf, count, ppos, tmpbuf, length);
@@ -757,7 +767,7 @@ out:
 }
 
 static ssize_t handle_sel_write_context(struct file *file, char *buf, size_t size) {
-	if ((likely(current_uid().val >= 10000 && ksu_selinux_hide_running)))
+	if (likely((current_uid().val % 100000) >= 10000 && ksu_selinux_hide_running))
 		return susfs_sel_write_context(file, buf, size);
 	return sel_write_context(file, buf, size);
 }
@@ -1062,7 +1072,7 @@ out:
 
 static ssize_t handle_sel_write_access(struct file *file, char *buf, size_t size)
 {
-	if ((likely(current_uid().val >= 10000 && ksu_selinux_hide_running)))
+	if (likely((current_uid().val % 100000) >= 10000 && ksu_selinux_hide_running))
 		return susfs_sel_write_access(file, buf, size);
 	return sel_write_access(file, buf, size);
 }
