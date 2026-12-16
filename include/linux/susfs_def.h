@@ -4,7 +4,11 @@
 #include <linux/bits.h>
 #include <linux/bitops.h>
 #include <linux/bitmap.h>
+#include <linux/compiler.h>
+#include <linux/cred.h>
+#include <linux/jump_label.h>
 #include <linux/string.h>
+#include <linux/thread_info.h>
 
 /********/
 /* ENUM */
@@ -141,7 +145,7 @@ static inline void susfs_clear_current_proc_umounted_for_zygote_next(void) {
 
 static inline bool susfs_is_current_proc_umounted_app(void) {
 	return (likely(test_thread_flag(TIF_PROC_UMOUNTED)) &&
-			current_uid().val >= 10000);
+			susfs_is_current_app_uid());
 }
 
 static inline bool susfs_is_current_proc_no_su(void) {
@@ -169,4 +173,18 @@ static inline void susfs_clear_current_proc_no_su(void) {
 		((inode) && (inode)->i_mapping && \
 		unlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &(inode)->i_mapping->flags)) && \
 		susfs_is_current_proc_umounted_app())
+
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+extern struct static_key_false susfs_is_hide_sus_mnts_for_non_su_procs_enabled;
+extern bool susfs_is_current_ksu_domain(void);
+
+static inline bool susfs_should_hide_sus_mnts(void) {
+	if (susfs_is_current_proc_umounted())
+		return true;
+	if (static_branch_likely(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled) &&
+	    likely(!susfs_is_current_ksu_domain()))
+		return true;
+	return false;
+}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 #endif // #ifndef KSU_SUSFS_DEF_H
