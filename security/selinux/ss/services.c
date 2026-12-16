@@ -72,7 +72,6 @@
 #include <trace/hooks/selinux.h>
 
 #ifdef CONFIG_KSU_SUSFS
-extern bool susfs_is_current_ksu_domain(void);
 extern bool susfs_is_sus_type_rcu(u32 sid);
 extern void susfs_spoof_avd_allowed_rcu(u32 s_type, u32 t_type, u32 c_type, u32 *avd_allowed);
 extern struct selinux_state selinux_state;
@@ -2241,23 +2240,11 @@ void selinux_policy_commit(struct selinux_load_state *load_state)
 			pr_info("SELinux: Enabling MLS support...\n");
 	}
 
-#ifdef CONFIG_KSU_SUSFS
-	if (susfs_is_current_ksu_domain()) {
-		if (oldpolicy) {
-			newpolicy->latest_granting = oldpolicy->latest_granting;
-			goto bypass_orig;
-		}
-	}
-#endif // #ifdef CONFIG_KSU_SUSFS
-
 	/* Set latest granting seqno for new policy. */
 	if (oldpolicy)
 		newpolicy->latest_granting = oldpolicy->latest_granting + 1;
 	else
 		newpolicy->latest_granting = 1;
-#ifdef CONFIG_KSU_SUSFS
-bypass_orig:
-#endif // #ifdef CONFIG_KSU_SUSFS
 	seqno = newpolicy->latest_granting;
 
 	/* Install the new policy. */
@@ -3141,18 +3128,8 @@ int security_set_bools(u32 len, int *values)
 	/* Re-evaluate the conditional rules in the copy */
 	evaluate_cond_nodes(&newpolicy->policydb);
 
-#ifdef CONFIG_KSU_SUSFS
-	if (susfs_is_current_ksu_domain()) {
-		newpolicy->latest_granting = oldpolicy->latest_granting;
-		goto bypass_orig;
-	}
-#endif // #ifdef CONFIG_KSU_SUSFS
-
 	/* Set latest granting seqno for new policy */
 	newpolicy->latest_granting = oldpolicy->latest_granting + 1;
-#ifdef CONFIG_KSU_SUSFS
-bypass_orig:
-#endif // #ifdef CONFIG_KSU_SUSFS
 	seqno = newpolicy->latest_granting;
 
 	/* Install the new policy */
@@ -4145,7 +4122,7 @@ static int susfs_string_to_context_struct(struct policydb *pol,
 
 	typdatum = symtab_search(&pol->p_types, scontextp);
 	if (typdatum && !typdatum->attribute) {
-		if (likely(susfs_is_sus_type_rcu(typdatum->value)))
+		if (unlikely(susfs_is_sus_type_rcu(typdatum->value)))
 			goto out;
 		goto orig_flow;
 	}

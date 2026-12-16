@@ -703,6 +703,8 @@ static void avc_audit_post_callback(struct audit_buffer *ab, void *a)
 	struct selinux_audit_data *sad = ad->selinux_audit_data;
 	char *scontext = NULL;
 	char *tcontext = NULL;
+	char *trace_scontext = NULL;
+	char *trace_tcontext = NULL;
 	const char *tclass = NULL;
 	u32 scontext_len;
 	u32 tcontext_len;
@@ -710,6 +712,18 @@ static void avc_audit_post_callback(struct audit_buffer *ab, void *a)
 
 	rc = security_sid_to_context(sad->ssid, &scontext,
 				     &scontext_len);
+	trace_scontext = scontext;
+#ifdef CONFIG_KSU_SUSFS
+	if (static_branch_likely(&susfs_is_avc_log_spoofing_enabled) &&
+	    susfs_ksu_sid && unlikely(sad->ssid == susfs_ksu_sid)) {
+		if (rc) {
+			audit_log_format(ab, " ssid=%d", susfs_priv_app_sid);
+		} else {
+			trace_scontext = (char *)"u:r:priv_app:s0:c512,c768";
+			audit_log_format(ab, " scontext=%s", trace_scontext);
+		}
+	} else
+#endif
 	if (rc)
 		audit_log_format(ab, " ssid=%d", sad->ssid);
 	else
@@ -717,31 +731,30 @@ static void avc_audit_post_callback(struct audit_buffer *ab, void *a)
 
 	rc = security_sid_to_context(sad->tsid, &tcontext,
 				     &tcontext_len);
+	trace_tcontext = tcontext;
 #ifdef CONFIG_KSU_SUSFS
-	if (static_branch_likely(&susfs_is_avc_log_spoofing_enabled)) {
-		if (unlikely(sad->tsid == susfs_ksu_sid)) {
-			if (rc)
-				audit_log_format(ab, " tsid=%d", susfs_priv_app_sid);
-			else
-				audit_log_format(ab, " tcontext=%s", "u:r:priv_app:s0:c512,c768");
-			goto bypass_orig_flow;
+	if (static_branch_likely(&susfs_is_avc_log_spoofing_enabled) &&
+	    susfs_ksu_sid && unlikely(sad->tsid == susfs_ksu_sid)) {
+		if (rc) {
+			audit_log_format(ab, " tsid=%d", susfs_priv_app_sid);
+		} else {
+			trace_tcontext = (char *)"u:r:priv_app:s0:c512,c768";
+			audit_log_format(ab, " tcontext=%s", trace_tcontext);
 		}
-	}
+	} else
 #endif
 	if (rc)
 		audit_log_format(ab, " tsid=%d", sad->tsid);
 	else
 		audit_log_format(ab, " tcontext=%s", tcontext);
-#ifdef CONFIG_KSU_SUSFS
-bypass_orig_flow:
-#endif
+
 	tclass = secclass_map[sad->tclass-1].name;
 	audit_log_format(ab, " tclass=%s", tclass);
 
 	if (sad->denied)
 		audit_log_format(ab, " permissive=%u", sad->result ? 0 : 1);
 
-	trace_selinux_audited(sad, scontext, tcontext, tclass);
+	trace_selinux_audited(sad, trace_scontext, trace_tcontext, tclass);
 	kfree(tcontext);
 	kfree(scontext);
 

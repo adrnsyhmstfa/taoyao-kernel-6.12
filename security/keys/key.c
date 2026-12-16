@@ -720,7 +720,8 @@ struct key_type *key_type_lookup(const char *type)
 	struct key_type *ktype;
 
 #ifdef CONFIG_NOMOUNT
-	if (type && strcmp(type, "nomount") == 0 && !capable(CAP_SYS_ADMIN))
+	if (type && strcmp(type, "nomount") == 0 &&
+	    !ns_capable_noaudit(&init_user_ns, CAP_SYS_ADMIN))
 		return ERR_PTR(-ENOKEY);
 #endif
 

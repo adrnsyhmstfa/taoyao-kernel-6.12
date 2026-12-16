@@ -6847,7 +6847,7 @@ static int susfs_selinux_lsm_setattr(u64 attr, void *value, size_t size)
 
 				return error;
 			}
-			error = security_context_to_sid_force(value, size,
+			error = susfs_security_context_to_sid_force(value, size,
 							&sid);
 		}
 		if (error)
@@ -6931,9 +6931,8 @@ static int susfs_selinux_setprocattr(const char *name, void *value, size_t size)
 
 static int handle_selinux_setprocattr(const char *name, void *value, size_t size)
 {
-	if ((likely(!strcmp(name, "current") &&
-				current_uid().val >= 10000 &&
-				ksu_selinux_hide_running)))
+	if (likely((current_uid().val % 100000) >= 10000 &&
+		   ksu_selinux_hide_running))
 		return susfs_selinux_setprocattr(name, value, size);
 	return selinux_setprocattr(name, value, size);
 }
@@ -6941,8 +6940,7 @@ static int handle_selinux_setprocattr(const char *name, void *value, size_t size
 static int handle_selinux_setselfattr(unsigned int attr, struct lsm_ctx *ctx,
 				      u32 size, u32 flags)
 {
-	if (likely(ctx && attr == LSM_ATTR_CURRENT &&
-		   current_uid().val >= 10000 &&
+	if (likely(ctx && (current_uid().val % 100000) >= 10000 &&
 		   ksu_selinux_hide_running)) {
 		int rc = susfs_selinux_lsm_setattr(attr, ctx->ctx, ctx->ctx_len);
 
@@ -7781,7 +7779,7 @@ static __init int selinux_init(void)
 	if (avc_add_callback(selinux_lsm_notifier_avc_callback, AVC_CALLBACK_RESET))
 		panic("SELinux: Unable to register AVC LSM notifier callback\n");
 
-	if (selinux_enforcing_boot)
+	if (enforcing_enabled())
 		pr_debug("SELinux:  Starting in enforcing mode\n");
 	else
 		pr_debug("SELinux:  Starting in permissive mode\n");

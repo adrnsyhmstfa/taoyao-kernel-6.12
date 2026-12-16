@@ -55,6 +55,15 @@ extern int susfs_security_context_str_to_sid(const char *scontext, u32 *sid, gfp
 extern void susfs_security_compute_av_user(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd);
 #endif // #ifdef CONFIG_KSU_SUSFS
 
+static inline int sel_context_str_to_sid(const char *scontext, u32 *sid, gfp_t gfp)
+{
+#ifdef CONFIG_KSU_SUSFS
+	if (likely((current_uid().val % 100000) >= 10000 && ksu_selinux_hide_running))
+		return susfs_security_context_str_to_sid(scontext, sid, gfp);
+#endif
+	return security_context_str_to_sid(scontext, sid, gfp);
+}
+
 enum sel_inos {
 	SEL_ROOT_INO = 2,
 	SEL_LOAD,	/* load policy */
@@ -146,7 +155,8 @@ static ssize_t sel_read_enforce(struct file *filp, char __user *buf,
 	      (!strcmp(current->comm, "main") ||
 	       !strcmp(current->comm, "zygote64") ||
 	       !strcmp(current->comm, "zygote"))) ||
-	     !strcmp(current->comm, "webview_zygote")))
+	     (current_uid().val == 1053 &&
+	      !strcmp(current->comm, "webview_zygote"))))
 		enforced = 1;
 
 	length = scnprintf(tmpbuf, TMPBUFLEN, "%d", enforced);
@@ -154,6 +164,8 @@ static ssize_t sel_read_enforce(struct file *filp, char __user *buf,
 }
 
 #ifdef CONFIG_SECURITY_SELINUX_DEVELOP
+static atomic_t cos17_init_enforce_skipped = ATOMIC_INIT(0);
+
 static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
 				 size_t count, loff_t *ppos)
 
@@ -179,12 +191,13 @@ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
 		goto out;
 
 	new_value = !!scan_value;
+	old_value = enforcing_enabled();
 
-	/* COS17_ENFORCE_GATE: keep second_stage init permissive; userspace setenforce 1 enforces */
-	if (new_value && current && !strcmp(current->comm, "init"))
+	/* COS17_ENFORCE_GATE: keep second_stage init permissive once; subsequent setenforce 1 enforces */
+	if (new_value && !old_value && is_global_init(current) &&
+	    !atomic_xchg(&cos17_init_enforce_skipped, 1))
 		new_value = false;
 
-	old_value = enforcing_enabled();
 	if (new_value != old_value) {
 		length = avc_has_perm(current_sid(), SECINITSID_SECURITY,
 				      SECCLASS_SECURITY, SECURITY__SETENFORCE,
@@ -204,17 +217,25 @@ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
 		selinux_status_update_setenforce(new_value);
 #ifdef CONFIG_KSU_SUSFS
 		/* COS17_ENFORCE_GATE: initialize and normalize BakaSU fake_status once userspace flips enforce=1 */
-		if (new_value && !fake_status) {
-			selinux_kernel_status_page();
-			initialize_fake_status();
-			mutex_lock(&selinux_state.status_lock);
-			if (fake_status) {
-				struct selinux_kernel_status *fs = page_address(fake_status);
+		if (new_value) {
+			struct page *fs_page = smp_load_acquire(&fake_status);
 
-				fs->sequence = 4;
+			if (!fs_page) {
+				selinux_kernel_status_page();
+				initialize_fake_status();
+				fs_page = smp_load_acquire(&fake_status);
+			}
+			mutex_lock(&selinux_state.status_lock);
+			fs_page = smp_load_acquire(&fake_status);
+			if (fs_page) {
+				struct selinux_kernel_status *fs = page_address(fs_page);
+
+				fs->sequence |= 1U;
+				smp_wmb();
 				fs->policyload = 1;
 				fs->enforcing = 1;
 				smp_wmb();
+				fs->sequence = 4;
 			}
 			mutex_unlock(&selinux_state.status_lock);
 		}
@@ -263,8 +284,8 @@ static int sel_open_handle_status(struct inode *inode, struct file *filp)
 	struct page    *status = selinux_kernel_status_page();
 
 #ifdef CONFIG_KSU_SUSFS
-	if (likely(current_uid().val >= 10000 && ksu_selinux_hide_running)) {
-		void *data = fake_status;
+	if (likely((current_uid().val % 100000) >= 10000 && ksu_selinux_hide_running)) {
+		void *data = smp_load_acquire(&fake_status);
 		if (data) {
 			filp->private_data = data;
 			return 0;
@@ -279,7 +300,7 @@ static int sel_open_handle_status(struct inode *inode, struct file *filp)
 
 #ifdef CONFIG_KSU_SUSFS
 	if (static_branch_unlikely(&fake_status_initialize_key)) {
-		if (!fake_status)
+		if (!smp_load_acquire(&fake_status))
 			initialize_fake_status();
 	}
 #endif // #ifdef CONFIG_KSU_SUSFS
@@ -851,15 +872,15 @@ static ssize_t sel_write_validatetrans(struct file *file,
 	if (sscanf(req, "%s %s %hu %s", oldcon, newcon, &tclass, taskcon) != 4)
 		goto out;
 
-	rc = security_context_str_to_sid(oldcon, &osid, GFP_KERNEL);
+	rc = sel_context_str_to_sid(oldcon, &osid, GFP_KERNEL);
 	if (rc)
 		goto out;
 
-	rc = security_context_str_to_sid(newcon, &nsid, GFP_KERNEL);
+	rc = sel_context_str_to_sid(newcon, &nsid, GFP_KERNEL);
 	if (rc)
 		goto out;
 
-	rc = security_context_str_to_sid(taskcon, &tsid, GFP_KERNEL);
+	rc = sel_context_str_to_sid(taskcon, &tsid, GFP_KERNEL);
 	if (rc)
 		goto out;
 
@@ -1114,11 +1135,11 @@ static ssize_t sel_write_create(struct file *file, char *buf, size_t size)
 		objname = namebuf;
 	}
 
-	length = security_context_str_to_sid(scon, &ssid, GFP_KERNEL);
+	length = sel_context_str_to_sid(scon, &ssid, GFP_KERNEL);
 	if (length)
 		goto out;
 
-	length = security_context_str_to_sid(tcon, &tsid, GFP_KERNEL);
+	length = sel_context_str_to_sid(tcon, &tsid, GFP_KERNEL);
 	if (length)
 		goto out;
 
@@ -1177,11 +1198,11 @@ static ssize_t sel_write_relabel(struct file *file, char *buf, size_t size)
 	if (sscanf(buf, "%s %s %hu", scon, tcon, &tclass) != 3)
 		goto out;
 
-	length = security_context_str_to_sid(scon, &ssid, GFP_KERNEL);
+	length = sel_context_str_to_sid(scon, &ssid, GFP_KERNEL);
 	if (length)
 		goto out;
 
-	length = security_context_str_to_sid(tcon, &tsid, GFP_KERNEL);
+	length = sel_context_str_to_sid(tcon, &tsid, GFP_KERNEL);
 	if (length)
 		goto out;
 
@@ -1235,7 +1256,7 @@ static ssize_t sel_write_user(struct file *file, char *buf, size_t size)
 	if (sscanf(buf, "%s %s", con, user) != 2)
 		goto out;
 
-	length = security_context_str_to_sid(con, &sid, GFP_KERNEL);
+	length = sel_context_str_to_sid(con, &sid, GFP_KERNEL);
 	if (length)
 		goto out;
 
@@ -1297,11 +1318,11 @@ static ssize_t sel_write_member(struct file *file, char *buf, size_t size)
 	if (sscanf(buf, "%s %s %hu", scon, tcon, &tclass) != 3)
 		goto out;
 
-	length = security_context_str_to_sid(scon, &ssid, GFP_KERNEL);
+	length = sel_context_str_to_sid(scon, &ssid, GFP_KERNEL);
 	if (length)
 		goto out;
 
-	length = security_context_str_to_sid(tcon, &tsid, GFP_KERNEL);
+	length = sel_context_str_to_sid(tcon, &tsid, GFP_KERNEL);
 	if (length)
 		goto out;
 
