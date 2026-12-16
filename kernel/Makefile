@@ -151,10 +151,10 @@ targets += config_data config_data.gz
 $(obj)/config_data.gz: $(obj)/config_data FORCE
 	$(call if_changed,gzip)
 
-filechk_cat = cat $<
+filechk_ikconfig = $(PYTHON3) $(srctree)/scripts/sanitize-ikconfig.py $<
 
-$(obj)/config_data: $(KCONFIG_CONFIG) FORCE
-	$(call filechk,cat)
+$(obj)/config_data: $(KCONFIG_CONFIG) $(srctree)/scripts/sanitize-ikconfig.py FORCE
+	$(call filechk,ikconfig)
 
 $(obj)/kheaders.o: $(obj)/kheaders_data.tar.xz
 
