@@ -41,11 +41,12 @@ def sanitize_config_lines(lines: list) -> list:
             i += 1
             continue
 
-        # Detect Kconfig 3-line menu header block:
+        # Detect Kconfig 3-line menu/comment header block:
         #   #
         #   # <Menu Title>
         #   #
-        # and skip everything inside it up to "# end of <Menu Title>".
+        # and skip through "# end of <Menu Title>" only when a matching end marker exists
+        # (Kconfig comments emit the 3-line header without an end marker).
         if (
             stripped == "#"
             and i + 2 < n
@@ -56,7 +57,9 @@ def sanitize_config_lines(lines: list) -> list:
             if HIDDEN_MENU_TITLE_RE.match(title):
                 if out and out[-1].strip() == "":
                     out.pop()
-                skip_until = f"# end of {title}"
+                end_marker = f"# end of {title}"
+                if any(l.rstrip("\r\n") == end_marker for l in lines[i + 3 :]):
+                    skip_until = end_marker
                 i += 3
                 continue
 
