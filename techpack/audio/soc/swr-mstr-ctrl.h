@@ -12,13 +12,15 @@
 #include <linux/pm.h>
 #include <soc/swr-common.h>
 
+#include <linux/uaccess.h>
+
+#define SWR_MSTR_MAX_BUF_LEN     32
+
 #ifdef CONFIG_DEBUG_FS
 #include <linux/debugfs.h>
-#include <linux/uaccess.h>
 
 #define SWR_MSTR_MAX_REG_ADDR	0x60A8
 #define SWR_MSTR_START_REG_ADDR	0x00
-#define SWR_MSTR_MAX_BUF_LEN     32
 #define BYTES_PER_LINE          12
 #define SWR_MSTR_RD_BUF_LEN      8
 #define SWR_MSTR_WR_BUF_LEN      32
