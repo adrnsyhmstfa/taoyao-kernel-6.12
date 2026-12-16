@@ -23,7 +23,7 @@ Linux `6.12.96` LTS (`android16-6.12`) kernel for **Xiaomi 12 Lite (`taoyao` / S
 ## Build & Flashing
 
 - **Manual CI:** Trigger **Build Kernel (taoyao 6.12 ColorOS 17)** ([`build.yml`](.github/workflows/build.yml)) via **Actions → Run workflow** (`BakaSU-Full`, `none`, or `both`).
-- **Flashing:** Modifies `boot`, `vendor_boot`, and `dtbo` (automatic backup and rollback ZIP saved to `/sdcard/taoyao-6.12-backup/`). Always perform a **Full Reboot** after flashing (never Soft Reboot).
+- **Flashing:** Modifies `boot`, `vendor_boot`, and `dtbo` (automatic backup and rollback ZIP saved to `/sdcard/taoyao-6.12-backup/`).
 
 ## Upstream & License
 
