@@ -1,10 +1,10 @@
 menu "fgetpriority"
 
 config FGETPRIORITY
-	tristate "uid filter"
-	depends on ARM64 && KALLSYMS
-	default m
+	bool "Android app UID isolation for priority syscalls"
+	default n
 	help
-	  uid filter.
+	  Built-in inline filter for getpriority/setpriority/ioprio_get/ioprio_set
+	  that isolates Android app UID queries against other app and isolated UIDs.
 
 endmenu

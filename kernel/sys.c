@@ -65,6 +65,10 @@
 #include <linux/rcupdate.h>
 #include <linux/uidgid.h>
 #include <linux/cred.h>
+#include <linux/fgetpriority.h>
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+#include <linux/susfs_def.h>
+#endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
 
 #include <linux/nospec.h>
 
@@ -278,10 +282,10 @@ SYSCALL_DEFINE3(setpriority, int, which, int, who, int, niceval)
 			uid = cred->uid;
 		else if (!uid_eq(uid, cred->uid)) {
 #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
-			if (cred->uid.val >= 10000 && susfs_is_priority_uid_filtered(uid.val))
+			if (susfs_is_current_app_uid() && susfs_is_priority_uid_filtered(uid.val))
 				goto out_unlock;
 #endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
-			user = find_user(uid);
+			user = fgetpriority_find_user(uid);
 			if (!user)
 				goto out_unlock;	/* No processes for this user */
 		}
@@ -350,10 +354,10 @@ SYSCALL_DEFINE2(getpriority, int, which, int, who)
 			uid = cred->uid;
 		else if (!uid_eq(uid, cred->uid)) {
 #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
-			if (cred->uid.val >= 10000 && susfs_is_priority_uid_filtered(uid.val))
+			if (susfs_is_current_app_uid() && susfs_is_priority_uid_filtered(uid.val))
 				goto out_unlock;
 #endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
-			user = find_user(uid);
+			user = fgetpriority_find_user(uid);
 			if (!user)
 				goto out_unlock;	/* No processes for this user */
 		}
