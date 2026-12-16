@@ -6,6 +6,10 @@
 #include <linux/seq_file.h>
 #include <linux/utsname.h>
 #include <linux/cred.h>
+#ifdef CONFIG_UTS_QGKI_NETMGRD_COMPAT
+#include <linux/sched.h>
+#include <linux/version.h>
+#endif
 #include "internal.h"
 
 #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
@@ -17,25 +21,40 @@ extern void susfs_spoof_uname(struct new_utsname *tmp);
 
 static int version_proc_show(struct seq_file *m, void *v)
 {
-#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
-	if (static_branch_unlikely(&susfs_is_uname_spoof_buffer_set)) {
-		struct new_utsname tmp;
+	struct new_utsname tmp;
+#ifdef CONFIG_UTS_QGKI_NETMGRD_COMPAT
+	kuid_t euid = current_euid();
+	char comm[TASK_COMM_LEN];
+#endif
 
-		down_read(&uts_sem);
-		memcpy(&tmp, utsname(), sizeof(tmp));
+	/* COS17_STEALTH_PROC_VERSION */
+	if ((current_uid().val % 100000) >= 10000)
+		return -EACCES;
+
+	down_read(&uts_sem);
+	memcpy(&tmp, utsname(), sizeof(tmp));
+#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+	if (static_branch_unlikely(&susfs_is_uname_spoof_buffer_set))
 		susfs_spoof_uname(&tmp);
-		up_read(&uts_sem);
-		seq_printf(m, linux_proc_banner,
-			tmp.sysname,
-			tmp.release,
-			tmp.version);
-		return 0;
+#endif
+	up_read(&uts_sem);
+
+#ifdef CONFIG_UTS_QGKI_NETMGRD_COMPAT
+	if (uid_eq(euid, GLOBAL_ROOT_UID) || __kuid_val(euid) == 1001) {
+		get_task_comm(comm, current->group_leader);
+		if (!strcmp(comm, "netmgrd"))
+			snprintf(tmp.release, sizeof(tmp.release),
+				 "%u.%u.%u-qgki",
+				 LINUX_VERSION_MAJOR,
+				 LINUX_VERSION_PATCHLEVEL,
+				 LINUX_VERSION_SUBLEVEL);
 	}
 #endif
+
 	seq_printf(m, linux_proc_banner,
-		utsname()->sysname,
-		utsname()->release,
-		utsname()->version);
+		tmp.sysname,
+		tmp.release,
+		tmp.version);
 	return 0;
 }
 

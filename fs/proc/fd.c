@@ -30,6 +30,9 @@ extern int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt);
 extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
 extern void susfs_sus_kstat_spoof_proc_fd_seq_show(int *out_target_mnt_id, unsigned long *out_target_ino, dev_t target_dev);
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+extern int susfs_open_redirect_spoof_proc_fd_seq_show(struct inode *inode, int *out_mnt_id, unsigned long *out_ino);
+#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 
 static int seq_show(struct seq_file *m, void *v)
 {
@@ -65,14 +68,33 @@ static int seq_show(struct seq_file *m, void *v)
 	if (ret)
 		return ret;
 
+#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+	{
+		const struct inode *inode = file_user_inode(file);
+		if (SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode)) {
+			int mnt_id = real_mount(file->f_path.mnt)->mnt_id;
+			unsigned long ino = inode->i_ino;
+			if (!susfs_open_redirect_spoof_proc_fd_seq_show((struct inode *)inode, &mnt_id, &ino)) {
+				seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\nino:\t%lu\n",
+					   (long long)file->f_pos, f_flags, mnt_id, ino);
+				goto bypass_orig_flow;
+			}
+		}
+	}
+#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 	if (susfs_is_current_app_uid()) {
-		struct inode *inode = file_inode(file);
+		const struct inode *inode = file_user_inode(file);
 		bool is_fuse = false;
-		if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
+		if (susfs_is_inode_sus_kstat((struct inode *)inode, &is_fuse)) {
 			int mnt_id = real_mount(file->f_path.mnt)->mnt_id;
 			unsigned long ino = inode->i_ino;
 			susfs_sus_kstat_spoof_proc_fd_seq_show(&mnt_id, &ino, inode->i_sb->s_dev);
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+			if (mnt_id >= DEFAULT_KSU_MNT_ID && susfs_should_hide_sus_mnts())
+				mnt_id = susfs_get_non_sus_mnt_id_from_mnt(real_mount(file->f_path.mnt));
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 			seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\nino:\t%lu\n",
 					(long long)file->f_pos, f_flags,
 					mnt_id,
@@ -83,52 +105,42 @@ static int seq_show(struct seq_file *m, void *v)
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (likely(susfs_is_current_proc_umounted())) {
+	if (susfs_should_hide_sus_mnts()) {
 		struct mount *mnt = real_mount(file->f_path.mnt);
 		if (mnt->mnt_id >= DEFAULT_KSU_MNT_ID) {
-			struct path path;
+			int spoofed_mnt_id = susfs_get_non_sus_mnt_id_from_mnt(mnt);
+			unsigned long spoofed_ino = file_user_inode(file)->i_ino;
 			char *pathname = kmalloc(PAGE_SIZE, GFP_KERNEL);
-			char *dpath;
 
-			if (!pathname) {
-				goto orig_flow;
-			}
-			dpath = d_path(&file->f_path, pathname, PAGE_SIZE);
-			if (IS_ERR(dpath)) {
-				goto out_kfree;
-			}
-			if (kern_path(dpath, 0, &path)) {
-				goto out_kfree;
-			}
-			if (!d_backing_inode(path.dentry)) {
-				goto out_path_put;
+			if (pathname) {
+				char *dpath = d_path(&file->f_path, pathname, PAGE_SIZE);
+				if (!IS_ERR(dpath)) {
+					struct path path;
+					if (!kern_path(dpath, 0, &path)) {
+						if (d_backing_inode(path.dentry))
+							spoofed_ino = d_backing_inode(path.dentry)->i_ino;
+						path_put(&path);
+					}
+				}
+				kfree(pathname);
 			}
 
 			seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\nino:\t%lu\n",
 					(long long)file->f_pos, f_flags,
-					susfs_get_non_sus_mnt_id_from_mnt(mnt),
-					d_backing_inode(path.dentry)->i_ino);
-			path_put(&path);
-			kfree(pathname);
+					spoofed_mnt_id,
+					spoofed_ino);
 			goto bypass_orig_flow;
-out_path_put:
-			path_put(&path);
-out_kfree:
-			kfree(pathname);
-			goto orig_flow;
 		}
 	}
-
-orig_flow:
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 	seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\nino:\t%lu\n",
 		   (long long)file->f_pos, f_flags,
 		   real_mount(file->f_path.mnt)->mnt_id,
 		   file_inode(file)->i_ino);
 
-#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)
 bypass_orig_flow:
-#endif // #if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+#endif // #if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)
 	/* show_fd_locks() never dereferences files, so a stale value is safe */
 	show_fd_locks(m, file, files);
 	if (seq_has_overflowed(m))

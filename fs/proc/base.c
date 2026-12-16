@@ -1854,9 +1854,11 @@ static int do_proc_readlink(const struct path *path, char __user *buffer, int bu
 		return -ENOMEM;
 
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
-	if (SUSFS_IS_INODE_OPEN_REDIRECT(path->dentry->d_inode)) {
-		if (!susfs_open_redirect_spoof_do_proc_readlink(path->dentry->d_inode, tmp, buflen)) {
+	if (SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(path->dentry->d_inode)) {
+		if (!susfs_open_redirect_spoof_do_proc_readlink(path->dentry->d_inode, tmp, PATH_MAX)) {
 			len = strlen(tmp);
+			if (len > buflen)
+				len = buflen;
 			if (copy_to_user(buffer, tmp, len))
 				len = -EFAULT;
 			kfree(tmp);
@@ -2413,9 +2415,17 @@ static struct dentry *proc_map_files_lookup(struct inode *dir,
 	if (!vma)
 		goto out_no_vma;
 
-	if (vma->vm_file)
+	if (vma->vm_file) {
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+		const struct inode *user_inode = file_user_inode(vma->vm_file);
+		const struct inode *real_inode = file_inode(vma->vm_file);
+		if (SUSFS_IS_INODE_SUS_MAP(user_inode) ||
+		    (real_inode != user_inode && SUSFS_IS_INODE_SUS_MAP(real_inode)))
+			goto out_no_vma;
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
 		result = proc_map_files_instantiate(dentry, task,
 				(void *)(unsigned long)vma->vm_file->f_mode);
+	}
 
 out_no_vma:
 	mmap_read_unlock(mm);
@@ -2488,8 +2498,13 @@ proc_map_files_readdir(struct file *file, struct dir_context *ctx)
 		if (!vma->vm_file)
 			continue;
 #ifdef CONFIG_KSU_SUSFS_SUS_MAP
-		if (SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
-			continue;
+		{
+			const struct inode *user_inode = file_user_inode(vma->vm_file);
+			const struct inode *real_inode = file_inode(vma->vm_file);
+			if (SUSFS_IS_INODE_SUS_MAP(user_inode) ||
+			    (real_inode != user_inode && SUSFS_IS_INODE_SUS_MAP(real_inode)))
+				continue;
+		}
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MAP
 		if (++pos <= ctx->pos)
 			continue;

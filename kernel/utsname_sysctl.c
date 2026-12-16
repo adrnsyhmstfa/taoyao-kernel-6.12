@@ -12,6 +12,11 @@
 #include <linux/sysctl.h>
 #include <linux/wait.h>
 #include <linux/rwsem.h>
+#ifdef CONFIG_UTS_QGKI_NETMGRD_COMPAT
+#include <linux/cred.h>
+#include <linux/sched.h>
+#include <linux/version.h>
+#endif
 
 #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
 #include <linux/jump_label.h>
@@ -69,6 +74,21 @@ static int proc_do_uts_string(const struct ctl_table *table, int write,
 	}
 #endif
 	up_read(&uts_sem);
+#ifdef CONFIG_UTS_QGKI_NETMGRD_COMPAT
+	if (!write && table->data == init_uts_ns.name.release) {
+		kuid_t euid = current_euid();
+		if (uid_eq(euid, GLOBAL_ROOT_UID) || __kuid_val(euid) == 1001) {
+			char comm[TASK_COMM_LEN];
+			get_task_comm(comm, current->group_leader);
+			if (!strcmp(comm, "netmgrd"))
+				snprintf(tmp_data, sizeof(tmp_data),
+					 "%u.%u.%u-qgki",
+					 LINUX_VERSION_MAJOR,
+					 LINUX_VERSION_PATCHLEVEL,
+					 LINUX_VERSION_SUBLEVEL);
+		}
+	}
+#endif
 	r = proc_dostring(&uts_table, write, buffer, lenp, ppos);
 
 	if (write) {

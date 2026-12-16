@@ -6955,8 +6955,13 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
 		struct page *page = NULL;
 
 		vma = vma_lookup(mm, addr);
-		if (vma && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
-			break;
+		if (vma && vma->vm_file) {
+			const struct inode *user_inode = file_user_inode(vma->vm_file);
+			const struct inode *real_inode = file_inode(vma->vm_file);
+			if (SUSFS_IS_INODE_SUS_MAP(user_inode) ||
+			    (real_inode != user_inode && SUSFS_IS_INODE_SUS_MAP(real_inode)))
+				break;
+		}
 		vma = NULL;
 
 		page = get_user_page_vma_remote(mm, addr,
