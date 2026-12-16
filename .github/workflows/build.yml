@@ -4,11 +4,6 @@ name: Build Kernel (taoyao 6.12 ColorOS 17)
 on:
   workflow_dispatch:
     inputs:
-      release_version:
-        description: 'Release version X.Y[.Z] (e.g. 0.34)'
-        required: true
-        default: '0.34'
-        type: string
       ksu_variant:
         description: 'Build target'
         required: true
@@ -44,7 +39,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-612-cos17-${{ github.ref }}-${{ inputs.release_version || '0.34' }}-${{ inputs.ksu_variant || 'BakaSU-Full' }}-${{ inputs.build_profile || 'release' }}
+  group: build-612-cos17-${{ github.ref }}-${{ inputs.ksu_variant || 'BakaSU-Full' }}-${{ inputs.build_profile || 'release' }}
   cancel-in-progress: true
 
 env:
@@ -59,7 +54,7 @@ env:
 
 jobs:
   build:
-    name: taoyao COS17 ${{ (inputs.release_version && format('v{0}', inputs.release_version)) || 'v0.34' }} (${{ matrix.ksu_variant }}${{ inputs.build_profile == 'debug' && ', debug' || '' }})
+    name: taoyao COS17 (${{ matrix.ksu_variant }}${{ inputs.build_profile == 'debug' && ', debug' || '' }})
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'adrnsyhmstfa' && inputs.runner == 'self-hosted') && 'self-hosted' || 'ubuntu-24.04' }}
     timeout-minutes: 180
     strategy:
@@ -144,7 +139,6 @@ jobs:
         env:
           IN_KSU: ${{ matrix.ksu_variant }}
           IN_KSU_REF: ${{ inputs.ksu_ref }}
-          IN_REL_VER: ${{ inputs.release_version }}
           IN_PROFILE: ${{ inputs.build_profile }}
         run: |
           set -euo pipefail
@@ -168,17 +162,6 @@ jobs:
             echo "Invalid ksu_ref (must not start with '-' or contain unsafe chars): $KSU_REF" >&2
             exit 1
           fi
-          if [ -n "${IN_REL_VER:-}" ]; then
-            REL_VER="$IN_REL_VER"
-          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "${GITHUB_REF_NAME}" ]; then
-            REL_VER="${GITHUB_REF_NAME#v}"
-          else
-            REL_VER="0.34"
-          fi
-          if ! printf '%s' "$REL_VER" | grep -Eq '^[0-9]{1,6}\.[0-9]{1,6}(\.[0-9]{1,6})?$'; then
-            echo "Invalid release_version (expected X.Y or X.Y.Z): $REL_VER" >&2
-            exit 1
-          fi
           if [ "${RUNNER_ENVIRONMENT:-self-hosted}" = "github-hosted" ]; then
             TC_ROOT="${RUNNER_TEMP}/tc"
           else
@@ -196,7 +179,6 @@ jobs:
           echo "RUSTC_VER=$RUSTC_VERSION" >> "$GITHUB_ENV"
           echo "KSU_VARIANT=$IN_KSU" >> "$GITHUB_ENV"
           echo "KSU_REF=$KSU_REF" >> "$GITHUB_ENV"
-          echo "REL_VER=$REL_VER" >> "$GITHUB_ENV"
           echo "BUILD_PROFILE=$BUILD_PROFILE" >> "$GITHUB_ENV"
           echo "PROF_SUFFIX=$PROF_SUFFIX" >> "$GITHUB_ENV"
           echo "VER_SUFFIX=${PROF_SUFFIX}" >> "$GITHUB_ENV"
@@ -815,10 +797,10 @@ jobs:
 
           {
             printf 'Linux %s, KernelSU: %s, profile: %s, built %s\n' "$REL" "$KSU_DESC" "$BUILD_PROFILE" "$BUILD_UTC"
-            printf 'version %s, commit %s\n' "$REL_VER" "$GIT_SHA12"
+            printf 'commit %s\n' "$GIT_SHA12"
           } > "$STAGE/ak3/version"
 
-          ZIPNAME="taoyao-6.12-COS17-v${REL_VER}${PROF_SUFFIX}${KSU_SUFFIX}.zip"
+          ZIPNAME="taoyao-6.12-COS17${PROF_SUFFIX}${KSU_SUFFIX}.zip"
           (cd "$STAGE/ak3" && zip -r9q "$GITHUB_WORKSPACE/$ZIPNAME" .)
           unzip -tq "$ZIPNAME"
 
@@ -832,7 +814,7 @@ jobs:
 
           echo "ZIPNAME=$ZIPNAME" >> "$GITHUB_ENV"
           echo "ARTNAME=kernel-${ZIPNAME%.zip}" >> "$GITHUB_ENV"
-          echo "DBGNAME=kernel-debug-COS17-v${REL_VER}${PROF_SUFFIX}-${DBG_TAG}" >> "$GITHUB_ENV"
+          echo "DBGNAME=kernel-debug-COS17${PROF_SUFFIX}-${DBG_TAG}" >> "$GITHUB_ENV"
           rm -rf out "$STAGE"
 
       - name: Upload flashable zip
