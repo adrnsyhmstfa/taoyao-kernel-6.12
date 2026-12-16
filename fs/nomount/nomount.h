@@ -10,10 +10,13 @@
 #include <linux/rwsem.h>
 #include <linux/atomic.h>
 #include <linux/file.h>
+#include <linux/backing-file.h>
 #include <linux/magic.h>
 #include <linux/exportfs.h>
 #include <linux/key-type.h>
-#include <linux/highmem.h>
+#include <linux/reboot.h>
+#include <linux/uaccess.h>
+#include <linux/spinlock.h>
 #include <linux/version.h>
 #include <linux/compat.h>
 
@@ -38,8 +41,8 @@
 /* logs */
 #define nm_debug(fmt, ...) pr_debug("NoMount: [DEBUG] " fmt, ##__VA_ARGS__)
 #define nm_info(fmt, ...) pr_debug("NoMount: " fmt, ##__VA_ARGS__)
-#define nm_warn(fmt, ...) printk(KERN_WARNING "NoMount: [WARN] " fmt, ##__VA_ARGS__)
-#define nm_err(fmt, ...)  printk(KERN_ERR "NoMount: [ERROR] " fmt, ##__VA_ARGS__)
+#define nm_warn(fmt, ...) pr_debug("NoMount: [WARN] " fmt, ##__VA_ARGS__)
+#define nm_err(fmt, ...)  pr_debug("NoMount: [ERROR] " fmt, ##__VA_ARGS__)
 
 #define NM_LEAF_HT_BITS 10
 static struct nm_uid_array __rcu *nm_uids = NULL;
@@ -48,6 +51,8 @@ static DEFINE_MUTEX(nm_mutex);
 static LIST_HEAD(nm_sb_list);
 static struct nm_rule_array *nm_retired_arrays;
 static struct nm_leaf *nm_retired_leaves;
+static DEFINE_SPINLOCK(nm_reclaim_lock);
+static struct nm_dir_node *nm_retired_dirs;
 
 /* * Helpers to dynamically calculate the memory address of the strings / structs */
 #define nm_get_child_name(leaf) ((leaf)->paths + (leaf)->v_len - (leaf)->child_len)
@@ -71,6 +76,8 @@ struct nm_sop {
     const struct xattr_handler **fake_xattr;
     struct export_operations fake_export_op;
     const struct export_operations *orig_export_op;
+    const struct dentry_operations *orig_dops;
+    struct dentry_operations fake_dops;
     struct super_block *sb;
     struct rcu_head rcu;
     struct list_head list;
@@ -79,7 +86,6 @@ struct nm_sop {
 struct nm_inode_info {
     struct path r_path;
     union { struct nm_dir_node *dir_node; struct nm_leaf *leaf; const void *node; };
-    struct file *r_file;
     bool opaque;
     bool backing_child;
     struct rcu_head rcu;
@@ -99,6 +105,7 @@ struct nm_child_array {
 
 struct nm_dir_node {
     struct rcu_head rcu;
+    struct nm_dir_node *next_reclaim;
     struct nm_child_array __rcu *children;
     int readdir_count;
     atomic_t refs;
@@ -467,10 +474,21 @@ static inline const struct dentry_operations *nm_get_orig_dops(struct nm_dir_ops
     return (dops == NM_DOP_INITIALIZING) ? NULL : dops;
 }
 
-static inline int nm_call_orig_revalidate(const struct dentry_operations *dops, struct inode *parent_inode,
-                                          const struct qstr *name, struct dentry *dentry, unsigned int flags)
+static inline const struct dentry_operations *nm_get_sop_orig_dops(struct nm_sop *nm_sop)
 {
-    if (!dops || !dops->d_revalidate) return 1;
+    const struct dentry_operations *dops;
+    if (!nm_sop) return NULL;
+    dops = smp_load_acquire(&nm_sop->orig_dops);
+    return (dops == NM_DOP_INITIALIZING) ? NULL : dops;
+}
+
+static inline int nm_call_orig_revalidate(const struct dentry_operations *dops, struct inode *parent_inode,
+                                          const struct qstr *name, struct dentry *dentry, unsigned int flags, bool weak)
+{
+    if (!dops) return 1;
+    if (weak)
+        return dops->d_weak_revalidate ? dops->d_weak_revalidate(dentry, flags) : 1;
+    if (!dops->d_revalidate) return 1;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
     return dops->d_revalidate(parent_inode, name, dentry, flags);
 #else
@@ -515,21 +533,6 @@ static bool nm_is_kernfs(struct super_block *sb)
     case SECURITYFS_MAGIC:
     case BPF_FS_MAGIC:
     case DEBUGFS_MAGIC:
-        return true;
-    default:
-        return false;
-    }
-}
-
-static bool nm_dir_lookup_tolerates_cross_sb(struct super_block *sb)
-{
-    switch (sb->s_magic) {
-    case F2FS_SUPER_MAGIC:
-    case EXT4_SUPER_MAGIC:
-#if defined(EROFS_SUPER_MAGIC_V1) && BITS_PER_LONG == 64
-    case EROFS_SUPER_MAGIC_V1:
-#endif
-    case SQUASHFS_MAGIC:
         return true;
     default:
         return false;
