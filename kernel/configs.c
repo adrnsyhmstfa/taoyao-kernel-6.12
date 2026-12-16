@@ -38,6 +38,14 @@ asm (
 extern char kernel_config_data;
 extern char kernel_config_data_end;
 
+static int ikconfig_open(struct inode *inode, struct file *file)
+{
+	/* COS17_STEALTH_IKCONFIG */
+	if ((current_uid().val % 100000) >= 10000)
+		return -EACCES;
+	return 0;
+}
+
 static ssize_t
 ikconfig_read_current(struct file *file, char __user *buf,
 		      size_t len, loff_t * offset)
@@ -53,6 +61,7 @@ ikconfig_read_current(struct file *file, char __user *buf,
 }
 
 static const struct proc_ops config_gz_proc_ops = {
+	.proc_open	= ikconfig_open,
 	.proc_read	= ikconfig_read_current,
 	.proc_lseek	= default_llseek,
 };

@@ -294,7 +294,7 @@ __weak long copy_from_kernel_nofault(void *dst, const void *src, size_t size)
 
 static int __init fgetpriority_init(void)
 {
-	pr_info("init: Hello World!\n");
+	pr_debug("init: Hello World!\n");
 
 #ifdef MODULE
 	int err = bootstrap_module();
@@ -302,16 +302,16 @@ static int __init fgetpriority_init(void)
 		return err;
 #endif
 	int ret = getpriority_hook_init();
-	pr_info("init: ret: %d\n", ret);
+	pr_debug("init: ret: %d\n", ret);
 	if (!ret)
 		goto done;
 
-	pr_info("init: raw branch patching fail! falling back to kprobes!\n");
+	pr_warn("init: raw branch patching fail! falling back to kprobes!\n");
 	ret = getpriority_kp_init();
 	if (!ret)
 		goto done;
 
-	pr_info("init: kp fallback failed! ret: %d\n", ret);
+	pr_err("init: kp fallback failed! ret: %d\n", ret);
 	return ret;
 
 done:;
@@ -319,7 +319,7 @@ done:;
 	mod_kobj_parent_backup = THIS_MODULE->mkobj.kobj.parent;
 	kobject_del(&THIS_MODULE->mkobj.kobj);
 #endif
-	pr_info("init: ok!\n");
+	pr_debug("init: ok!\n");
 	return ret;
 }
 

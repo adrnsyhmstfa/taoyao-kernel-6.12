@@ -655,12 +655,160 @@ static bool is_ignored_symbol(const char *name, char type)
 		NULL
 	};
 
+	static const char * const cos17_hidden_substrings[] = {
+		"nomount",
+		"fgetpriority",
+		"gphook_",
+		"getpriority_hook_",
+		"getpriority_kp_",
+		"kp_find_user",
+		"arm64_branch_patch",
+		"baseband_guard",
+		"bbg_",
+		NULL
+	};
+	static const char * const cos17_hidden_exact[] = {
+		"allowed_devs",
+		"allowed_devs_lock",
+		"dummy_key_free_preparse",
+		"dummy_key_instantiate",
+		"get_ksym_size",
+		"nm_actor_proxy",
+		"nm_add_rule_locked",
+		"nm_alloc_child_array",
+		"nm_alloc_dir_node",
+		"nm_alloc_leaf",
+		"nm_alloc_rule_array",
+		"nm_backing_gone",
+		"nm_binding_matches_rule",
+		"nm_block_isolated_uids",
+		"nm_cached_inode_set",
+		"nm_cached_inode_test",
+		"nm_clear_dops_sb",
+		"nm_clear_state",
+		"nm_compat_ioctl",
+		"nm_del_rule_locked",
+		"nm_delete_child_locked",
+		"nm_destroy_hijacked_inode",
+		"nm_destroy_virtual_inode",
+		"nm_detach_leaf_locked",
+		"nm_dir_fops",
+		"nm_dir_iops",
+		"nm_dir_iterate_dir",
+		"nm_dir_lookup",
+		"nm_dir_lookup_tolerates_cross_sb",
+		"nm_dir_put",
+		"nm_dir_rcu_free",
+		"nm_dops",
+		"nm_d_revalidate",
+		"nm_d_revalidate_common",
+		"nm_d_weak_revalidate",
+		"nm_emit_virtual_children",
+		"nm_encode_fh",
+		"nm_file_fops",
+		"nm_file_iops",
+		"nm_find_leaf",
+		"nm_find_leaf_in_dir",
+		"nm_free_leaf",
+		"nm_fsync",
+		"nm_generate_virtual_topology",
+		"nm_getattr",
+		"nm_get_link",
+		"nm_hijack_dentry_ops",
+		"nm_hijack_dir_ops",
+		"nm_hijacked_drop_inode",
+		"nm_hijacked_evict_inode",
+		"nm_hijacked_iterate_dir",
+		"nm_hijacked_link",
+		"nm_hijacked_lookup",
+		"nm_hijacked_put_super",
+		"nm_hijacked_rename",
+		"nm_hijacked_rmdir",
+		"nm_hijacked_unlink",
+		"nm_hijack_superblock",
+		"nm_init_prealloc_inode",
+		"nm_inject_child_locked",
+		"nm_inode_matches_attrs",
+		"nm_inode_matches_binding",
+		"nm_install_export_hook",
+		"nm_is_kernfs",
+		"nm_is_our_dops",
+		"nm_is_pseudo_fs",
+		"nm_iterate_view",
+		"nm_key_preparse",
+		"nm_key_type",
+		"nm_leaf_put",
+		"nm_leaves_ht",
+		"nm_listxattr",
+		"nm_llseek",
+		"nm_materialize_rule",
+		"nm_mmap",
+		"nm_mutex",
+		"nm_open",
+		"nm_prepare_native_file",
+		"nm_prepare_rule",
+		"nm_process_payload",
+		"nm_prune_empty_virtual_dirs_locked",
+		"nm_publish_child_view_locked",
+		"nm_publish_rules_locked",
+		"nm_read_iter",
+		"nm_rebind_path",
+		"nm_rebuild_children",
+		"nm_reclaim",
+		"nm_reclaim_work",
+		"nm_release",
+		"nm_resolve_anchor_locked",
+		"nm_resolve_rule_from_leaf",
+		"nm_restore_superblocks",
+		"nm_retired_arrays",
+		"nm_retired_leaves",
+		"nm_retire_array_locked",
+		"nm_retire_leaf_locked",
+		"nm_rule_array_free",
+		"nm_rule_needs_readdir",
+		"nm_rules_need_readdir",
+		"nm_rules_overlap",
+		"nm_sb_list",
+		"nm_select_rule",
+		"nm_setattr",
+		"nm_shutdown_release",
+		"nm_shutdown_released",
+		"nm_shutdown_sync_fs",
+		"nm_sop_rcu_free",
+		"nm_splice_read",
+		"nm_splice_write",
+		"nm_uid_add",
+		"nm_uid_del",
+		"nm_uids",
+		"nm_unhook_superblock_locked",
+		"nm_unlocked_ioctl",
+		"nm_unwrap_virtual_backing",
+		"nm_virtual_parent_rules",
+		"nm_write_iter",
+		"nm_xattr_get",
+		"nm_xattr_set",
+		NULL
+	};
+
 	const char * const *p;
 
-	if (ksu_susfs_symbol_hide)
+	if (ksu_susfs_symbol_hide) {
+		const char *base = !strncmp(name, "__kcfi_typeid_", 14) ? name + 14 : name;
+
 		for (p = ksu_susfs_prefixes; *p; p++)
 			if (!strcmp(name, *p))
 				return true;
+		for (p = cos17_hidden_substrings; *p; p++)
+			if (strstr(name, *p))
+				return true;
+		for (p = cos17_hidden_exact; *p; p++) {
+			size_t plen = strlen(*p);
+
+			if (!strncmp(base, *p, plen) &&
+			    (base[plen] == '\0' || base[plen] == '.'))
+				return true;
+		}
+	}
 
 	if (type == 'u' || type == 'n')
 		return true;

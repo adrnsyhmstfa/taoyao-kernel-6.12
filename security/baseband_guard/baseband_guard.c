@@ -604,7 +604,7 @@ static struct security_hook_list bbg_hooks[] __ro_after_init = {
 static int __init bbg_init(void)
 {
 	security_add_hooks(bbg_hooks, ARRAY_SIZE(bbg_hooks), &bbg_lsmid);
-	pr_info("initialized block partition write protection\n");
+	pr_debug("initialized block partition write protection\n");
 	return 0;
 }
 

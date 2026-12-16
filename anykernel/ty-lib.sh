@@ -471,7 +471,7 @@ ty_prop_from_files() {
 }
 
 ty_detect_rom() {
-  local sys_mp="" prd_mp="" miext_mp="" sysext_mp="" vnd_mp="" odm_mp="" myman_mp="" myprd_mp="";
+  local sys_mp="" prd_mp="" miext_mp="" sysext_mp="" vnd_mp="" odm_mp="" myman_mp="" myprd_mp="" mystock_mp="";
   local sys_props="" vnd_props="" iv="" im="" ic="" override="";
   local is_greeshan=0 is_xiaomieu=0 is_xiaomi_vnd=0 is_xiaomi_sys=0 of_inc="" of_fpr="";
 
@@ -484,6 +484,7 @@ ty_detect_rom() {
     [ -d "$TY_TEST_ROOT/odm" ] && odm_mp="$TY_TEST_ROOT/odm";
     [ -d "$TY_TEST_ROOT/my_manifest" ] && myman_mp="$TY_TEST_ROOT/my_manifest";
     [ -d "$TY_TEST_ROOT/my_product" ] && myprd_mp="$TY_TEST_ROOT/my_product";
+    [ -d "$TY_TEST_ROOT/my_stock" ] && mystock_mp="$TY_TEST_ROOT/my_stock";
   else
     sys_mp=$(ty_mount_ro_part system || true);
     prd_mp=$(ty_mount_ro_part product || true);
@@ -493,6 +494,7 @@ ty_detect_rom() {
     odm_mp=$(ty_mount_ro_part odm || true);
     myman_mp=$(ty_mount_ro_part my_manifest || true);
     myprd_mp=$(ty_mount_ro_part my_product || true);
+    mystock_mp=$(ty_mount_ro_part my_stock || true);
   fi;
 
   TY_VENDOR_MP="$vnd_mp";
@@ -505,6 +507,7 @@ ty_detect_rom() {
     "$sysext_mp/etc/build.prop" \
     ${myman_mp:+"$myman_mp/build.prop" "$myman_mp/etc/build.prop"} \
     ${myprd_mp:+"$myprd_mp/build.prop" "$myprd_mp/etc/build.prop"} \
+    ${mystock_mp:+"$mystock_mp/build.prop" "$mystock_mp/etc/build.prop"} \
     "$odm_mp/etc/build.prop" \
     "$miext_mp/etc/build.prop"; do
     if [ -r "$f" ] && ! ty_is_recovery_propfile "$f"; then

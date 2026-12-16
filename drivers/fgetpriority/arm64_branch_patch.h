@@ -62,7 +62,7 @@ __weak s32 aarch64_get_branch_offset(u32 insn)
 nodiscard static noinline int arm64_branch_patch(uintptr_t target_callsite, ptrdiff_t target_width, uintptr_t symbol_addr, uintptr_t hook_addr, uint8_t type)
 {
 	if (!target_callsite || !symbol_addr) {
-		pr_info("%s: no callsite or symbol addr specified!\n", __func__);
+		pr_warn("%s: no callsite or symbol addr specified!\n", __func__);
 		return -EINVAL;
 	}
 
@@ -75,7 +75,7 @@ nodiscard static noinline int arm64_branch_patch(uintptr_t target_callsite, ptrd
 	ptrdiff_t hook_to_start = (ptrdiff_t)hook_addr - (ptrdiff_t)start_addr;
 	ptrdiff_t hook_to_end = (ptrdiff_t)hook_addr - (ptrdiff_t)end_addr;
 	if (__builtin_labs(hook_to_start) >= bl_max_delta || __builtin_labs(hook_to_end) >= bl_max_delta) {
-		pr_info("%s: scan window start: 0x%lx end: 0x%lx out of range to hook: 0x%lx!\n", __func__, start_addr, end_addr, hook_addr);
+		pr_warn("%s: scan window start: 0x%lx end: 0x%lx out of range to hook: 0x%lx!\n", __func__, start_addr, end_addr, hook_addr);
 		return -ERANGE;
 	}
 //	pr_info("%s: scan window start: 0x%lx end: 0x%lx in range to hook: 0x%lx deltas: %ld / %ld \n", __func__, start_addr, end_addr, hook_addr, hook_to_start, hook_to_end);
@@ -116,16 +116,16 @@ start_scan:
 	if (calculated_destination != symbol_addr)
 		goto step_up;
 
-	pr_info("%s: found call site at 0x%lx w/ .inst 0x%x \n", __func__, curr_addr, raw_instruction);
+	pr_debug("%s: found call site at 0x%lx w/ .inst 0x%x \n", __func__, curr_addr, raw_instruction);
 
 	ptrdiff_t delta = hook_addr - curr_addr;
 	if (__builtin_labs(delta) >= bl_max_delta) {
 		__builtin_unreachable(); // see range check above
-		pr_info("%s: callsite 0x%lx to hook 0x%lx out of range! (delta: %ld bytes)\n",  __func__, curr_addr, hook_addr, delta);
+		pr_warn("%s: callsite 0x%lx to hook 0x%lx out of range! (delta: %ld bytes)\n",  __func__, curr_addr, hook_addr, delta);
 		return -ERANGE;
 	}
 
-	pr_info("%s: callsite 0x%lx to hook 0x%lx inside range! (delta: %ld bytes)\n",  __func__, curr_addr, hook_addr, delta);
+	pr_debug("%s: callsite 0x%lx to hook 0x%lx inside range! (delta: %ld bytes)\n",  __func__, curr_addr, hook_addr, delta);
 
 	uint32_t insn;
 	if (aarch64_insn_is_bl(raw_instruction))
@@ -137,7 +137,7 @@ start_scan:
 	uint32_t arr_insn[] = { insn };
 
 	int res = aarch64_insn_patch_text(arr_addr, arr_insn, 1);
-	pr_info("%s: patched callsite: 0x%lx ret: %d\n", __func__, curr_addr, res);
+	pr_debug("%s: patched callsite: 0x%lx ret: %d\n", __func__, curr_addr, res);
 	patched++;
 
 step_up:
@@ -146,12 +146,12 @@ step_up:
 
 bail:
 	if (!patched) {
-		pr_info("%s: callsite instruction not found!\n", __func__);
+		pr_warn("%s: callsite instruction not found!\n", __func__);
 		return -ENOENT;
 	}
 
 	if (patched > 1)
-		pr_info("%s: patch count: %d\n", __func__, patched);
+		pr_debug("%s: patch count: %d\n", __func__, patched);
 	return 0;
 }
 

@@ -137,7 +137,7 @@ static __init int getpriority_hook_init(void)
 	if (ret)
 		return ret;
 
-	pr_info("%s: ok! \n", __func__);
+	pr_debug("%s: ok! \n", __func__);
 	return ret;
 }
 

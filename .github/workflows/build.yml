@@ -461,22 +461,46 @@ jobs:
           echo "KSU_SHA=$KSU_SHA" >> "$GITHUB_ENV"
           echo "Integrated BakaSU commit $FULL_SHA"
 
-          # COS17 stealth gates on BakaSU: restrict KSU_INSTALL_MAGIC2 fd & remove -dirty suffix
+          # COS17 stealth gates on BakaSU: return -EINVAL on unauthorized/unhandled
+          # sys_reboot paths so kernel/reboot.c falls through to orig_flow (-EPERM)
           python3 - <<'PY'
           from pathlib import Path
 
           sc = Path("KernelSU/kernel/supercall/supercall.c")
           txt = sc.read_text(encoding="utf-8")
+
           target = "    if (magic2 == KSU_INSTALL_MAGIC2) {\n        int fd = ksu_install_fd();"
           assert target in txt, "Anchor KSU_INSTALL_MAGIC2 not found in supercall.c"
           rep = (
               "    if (magic2 == KSU_INSTALL_MAGIC2) {\n"
               "        /* COS17_STEALTH_SUPERCALL */\n"
               "        if (ksu_get_uid_t(current_uid()) != 0 && !allowed_for_su())\n"
-              "            return 0;\n"
+              "            return -EINVAL;\n"
               "        int fd = ksu_install_fd();"
           )
-          sc.write_text(txt.replace(target, rep, 1), encoding="utf-8")
+          txt = txt.replace(target, rep, 1)
+
+          target2 = "    if (ksu_get_uid_t(current_uid()) != 0)\n        return 0;"
+          assert target2 in txt, "Anchor uid != 0 return 0 not found in supercall.c"
+          rep2 = (
+              "    /* COS17_STEALTH_SUPERCALL: fall through to orig_flow (-EPERM) */\n"
+              "    if (ksu_get_uid_t(current_uid()) != 0)\n"
+              "        return -EINVAL;"
+          )
+          txt = txt.replace(target2, rep2, 1)
+
+          target3 = "    if (magic2 == SUSFS_MAGIC) {\n        return ksu_handle_susfs_cmd(cmd, arg);\n    }\n#endif\n    return 0;\n}"
+          assert target3 in txt, "Anchor SUSFS_MAGIC fallthrough not found in supercall.c"
+          rep3 = (
+              "    if (magic2 == SUSFS_MAGIC) {\n"
+              "        return ksu_handle_susfs_cmd(cmd, arg);\n"
+              "    }\n"
+              "#endif\n"
+              "    return -EINVAL;\n"
+              "}"
+          )
+          txt = txt.replace(target3, rep3, 1)
+          sc.write_text(txt, encoding="utf-8")
 
           kb = Path("KernelSU/kernel/Kbuild")
           ktxt = kb.read_text(encoding="utf-8")

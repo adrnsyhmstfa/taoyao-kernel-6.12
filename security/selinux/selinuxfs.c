@@ -203,10 +203,20 @@ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
 		selnl_notify_setenforce(new_value);
 		selinux_status_update_setenforce(new_value);
 #ifdef CONFIG_KSU_SUSFS
-		/* COS17_ENFORCE_GATE: initialize BakaSU fake_status once userspace flips enforce=1 */
+		/* COS17_ENFORCE_GATE: initialize and normalize BakaSU fake_status once userspace flips enforce=1 */
 		if (new_value && !fake_status) {
 			selinux_kernel_status_page();
 			initialize_fake_status();
+			mutex_lock(&selinux_state.status_lock);
+			if (fake_status) {
+				struct selinux_kernel_status *fs = page_address(fake_status);
+
+				fs->sequence = 4;
+				fs->policyload = 1;
+				fs->enforcing = 1;
+				smp_wmb();
+			}
+			mutex_unlock(&selinux_state.status_lock);
 		}
 #endif
 		if (!new_value)
