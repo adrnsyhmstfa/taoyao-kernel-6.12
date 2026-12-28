@@ -68,9 +68,9 @@ static const struct lsm_id bbg_lsmid = {
 	.id = LSM_ID_BASEBAND_GUARD,
 };
 
-static DEFINE_HASHTABLE(allowed_devs, 7);
-static DEFINE_SPINLOCK(allowed_devs_lock);
-static atomic_t allowed_devs_count = ATOMIC_INIT(0);
+static DEFINE_HASHTABLE(bbg_allowed_devs, 7);
+static DEFINE_SPINLOCK(bbg_allowed_devs_lock);
+static atomic_t bbg_allowed_devs_count = ATOMIC_INIT(0);
 
 static u32 bbg_kernel_sid __read_mostly;
 static u32 bbg_init_sid __read_mostly;
@@ -285,7 +285,7 @@ static bool bbg_allow_cache_has(dev_t dev)
 	bool found = false;
 
 	rcu_read_lock();
-	hash_for_each_possible_rcu(allowed_devs, entry, node, (u64)dev) {
+	hash_for_each_possible_rcu(bbg_allowed_devs, entry, node, (u64)dev) {
 		if (entry->dev == dev) {
 			found = true;
 			break;
@@ -301,7 +301,7 @@ static void bbg_allow_cache_add(dev_t dev)
 	struct bbg_dev_node *entry, *cur;
 	unsigned long flags;
 
-	if (!dev || atomic_read(&allowed_devs_count) >= BBG_MAX_CACHED_DEVS ||
+	if (!dev || atomic_read(&bbg_allowed_devs_count) >= BBG_MAX_CACHED_DEVS ||
 	    bbg_allow_cache_has(dev))
 		return;
 
@@ -310,22 +310,22 @@ static void bbg_allow_cache_add(dev_t dev)
 		return;
 	entry->dev = dev;
 
-	spin_lock_irqsave(&allowed_devs_lock, flags);
-	if (atomic_read(&allowed_devs_count) >= BBG_MAX_CACHED_DEVS) {
-		spin_unlock_irqrestore(&allowed_devs_lock, flags);
+	spin_lock_irqsave(&bbg_allowed_devs_lock, flags);
+	if (atomic_read(&bbg_allowed_devs_count) >= BBG_MAX_CACHED_DEVS) {
+		spin_unlock_irqrestore(&bbg_allowed_devs_lock, flags);
 		kfree(entry);
 		return;
 	}
-	hash_for_each_possible(allowed_devs, cur, node, (u64)dev) {
+	hash_for_each_possible(bbg_allowed_devs, cur, node, (u64)dev) {
 		if (cur->dev == dev) {
-			spin_unlock_irqrestore(&allowed_devs_lock, flags);
+			spin_unlock_irqrestore(&bbg_allowed_devs_lock, flags);
 			kfree(entry);
 			return;
 		}
 	}
-	atomic_inc(&allowed_devs_count);
-	hash_add_rcu(allowed_devs, &entry->node, (u64)dev);
-	spin_unlock_irqrestore(&allowed_devs_lock, flags);
+	atomic_inc(&bbg_allowed_devs_count);
+	hash_add_rcu(bbg_allowed_devs, &entry->node, (u64)dev);
+	spin_unlock_irqrestore(&bbg_allowed_devs_lock, flags);
 }
 
 static const char * __init bbg_parse_slot_suffix_val(const char *val)
@@ -787,7 +787,7 @@ static int __init bbg_init(void)
 	bbg_detect_slot_suffix();
 	register_blocking_lsm_notifier(&bbg_lsm_nb);
 	security_add_hooks(bbg_hooks, ARRAY_SIZE(bbg_hooks), &bbg_lsmid);
-	pr_info("initialized block partition write protection\n");
+	pr_debug("initialized block partition write protection\n");
 	return 0;
 }
 
