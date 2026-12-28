@@ -10,9 +10,8 @@
 #include <soc/swr-wcd.h>
 #include <linux/pm_qos.h>
 #include <linux/pm.h>
-#include <soc/swr-common.h>
-
 #include <linux/uaccess.h>
+#include <soc/swr-common.h>
 
 #define SWR_MSTR_MAX_BUF_LEN     32
 

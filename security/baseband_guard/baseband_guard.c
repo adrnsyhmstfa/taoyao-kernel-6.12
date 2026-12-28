@@ -9,6 +9,7 @@
 #define pr_fmt(fmt) "baseband_guard: " fmt
 
 #include <asm/barrier.h>
+#include <linux/atomic.h>
 #include <linux/binfmts.h>
 #include <linux/blk_types.h>
 #include <linux/blkdev.h>
@@ -19,6 +20,8 @@
 #include <linux/dcache.h>
 #include <linux/errno.h>
 #include <linux/fs.h>
+#include <linux/gfp.h>
+#include <linux/hashtable.h>
 #include <linux/init.h>
 #include <linux/lsm_hooks.h>
 #include <linux/mm.h>
@@ -28,9 +31,11 @@
 #include <linux/pid.h>
 #include <linux/preempt.h>
 #include <linux/ratelimit.h>
+#include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/security.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/uidgid.h>
 #include <scsi/scsi_ioctl.h>
@@ -42,9 +47,16 @@
 
 /* Internal LSM ID outside UAPI LSM_ID_* range (include/uapi/linux/lsm.h) */
 #define LSM_ID_BASEBAND_GUARD	995
+#define BBG_MAX_CACHED_DEVS	128
 
 struct bbg_cred_security {
 	u8 untrusted;
+};
+
+struct bbg_dev_node {
+	dev_t dev;
+	struct hlist_node node;
+	struct rcu_head rcu;
 };
 
 static struct lsm_blob_sizes bbg_blob_sizes __ro_after_init = {
@@ -55,6 +67,10 @@ static const struct lsm_id bbg_lsmid = {
 	.name = "baseband_guard",
 	.id = LSM_ID_BASEBAND_GUARD,
 };
+
+static DEFINE_HASHTABLE(allowed_devs, 7);
+static DEFINE_SPINLOCK(allowed_devs_lock);
+static atomic_t allowed_devs_count = ATOMIC_INIT(0);
 
 static u32 bbg_kernel_sid __read_mostly;
 static u32 bbg_init_sid __read_mostly;
@@ -113,9 +129,10 @@ static void bbg_resolve_single_sid(const char *ctx, u32 ksid, u32 isid,
 }
 
 /*
- * Resolve SELinux SIDs from the blocking LSM policy-change notifier so
- * runtime hooks (including mprotect under mmap_write_lock and cred_prepare
- * under atomic/GFP_ATOMIC contexts) never call security_secctx_to_secid().
+ * Refresh cached SELinux SIDs whenever userspace loads or reloads /sepolicy.
+ * KernelSU / SukiSU-Nova may also inject u:r:ksu:s0 directly into policydb
+ * after /sepolicy load without firing LSM_POLICY_CHANGE, so sleepable task
+ * hooks retain a lazy fallback in bbg_try_resolve_sid() for unresolved SIDs.
  */
 static int bbg_lsm_policy_notifier(struct notifier_block *nb,
 				   unsigned long event, void *data)
@@ -150,11 +167,62 @@ static struct notifier_block bbg_lsm_nb = {
 	.notifier_call = bbg_lsm_policy_notifier,
 };
 
-static bool bbg_sid_is_untrusted(u32 sid)
+/*
+ * Before SELinux loads /sepolicy (!selinux_initialized()),
+ * security_secctx_to_secid() returns 0 with *sid = SECINITSID_KERNEL (1)
+ * for every non-initial context string.  Probe two distinct mandatory
+ * domains ("u:r:kernel:s0" and "u:r:init:s0") and treat policy as ready
+ * only once both resolve to non-zero, distinct SIDs.
+ */
+static bool bbg_selinux_policy_ready(bool may_resolve)
+{
+	u32 ksid = 0, isid = 0;
+
+	if (likely(smp_load_acquire(&bbg_policy_ready)))
+		return true;
+
+	if (!may_resolve || !in_task())
+		return false;
+
+	if (security_secctx_to_secid("u:r:kernel:s0",
+				     strlen("u:r:kernel:s0"), &ksid) || !ksid)
+		return false;
+
+	if (security_secctx_to_secid("u:r:init:s0",
+				     strlen("u:r:init:s0"), &isid) || !isid)
+		return false;
+
+	if (ksid == isid)
+		return false;
+
+	WRITE_ONCE(bbg_kernel_sid, ksid);
+	WRITE_ONCE(bbg_init_sid, isid);
+	smp_store_release(&bbg_policy_ready, true);
+	return true;
+}
+
+static void bbg_try_resolve_sid(const char *ctx, u32 *cached_sid)
+{
+	u32 sid = 0;
+
+	if (likely(READ_ONCE(*cached_sid)))
+		return;
+
+	if (!in_task())
+		return;
+
+	if (!security_secctx_to_secid(ctx, strlen(ctx), &sid) &&
+	    sid &&
+	    sid != READ_ONCE(bbg_kernel_sid) &&
+	    sid != READ_ONCE(bbg_init_sid))
+		WRITE_ONCE(*cached_sid, sid);
+}
+
+static bool bbg_sid_is_untrusted(u32 sid, bool may_resolve)
 {
 	u32 su_sid, ksu_sid, magisk_sid;
 
-	if (!sid || !smp_load_acquire(&bbg_policy_ready))
+	if (!sid || !bbg_selinux_policy_ready(may_resolve))
 		return false;
 
 	if (sid == READ_ONCE(bbg_kernel_sid) ||
@@ -165,12 +233,31 @@ static bool bbg_sid_is_untrusted(u32 sid)
 	ksu_sid = READ_ONCE(bbg_ksu_sid);
 	magisk_sid = READ_ONCE(bbg_magisk_sid);
 
+	if ((su_sid && sid == su_sid) ||
+	    (ksu_sid && sid == ksu_sid) ||
+	    (magisk_sid && sid == magisk_sid))
+		return true;
+
+	if (!may_resolve || !in_task())
+		return false;
+
+	if (!su_sid)
+		bbg_try_resolve_sid("u:r:su:s0", &bbg_su_sid);
+	if (!ksu_sid)
+		bbg_try_resolve_sid("u:r:ksu:s0", &bbg_ksu_sid);
+	if (!magisk_sid)
+		bbg_try_resolve_sid("u:r:magisk:s0", &bbg_magisk_sid);
+
+	su_sid = READ_ONCE(bbg_su_sid);
+	ksu_sid = READ_ONCE(bbg_ksu_sid);
+	magisk_sid = READ_ONCE(bbg_magisk_sid);
+
 	return (su_sid && sid == su_sid) ||
 	       (ksu_sid && sid == ksu_sid) ||
 	       (magisk_sid && sid == magisk_sid);
 }
 
-static bool bbg_current_is_untrusted(void)
+static bool bbg_current_is_untrusted(bool may_resolve)
 {
 	const struct cred *cred;
 	const struct bbg_cred_security *tsec;
@@ -189,7 +276,56 @@ static bool bbg_current_is_untrusted(void)
 		return false;
 
 	security_cred_getsecid(cred, &sid);
-	return bbg_sid_is_untrusted(sid);
+	return bbg_sid_is_untrusted(sid, may_resolve);
+}
+
+static bool bbg_allow_cache_has(dev_t dev)
+{
+	struct bbg_dev_node *entry;
+	bool found = false;
+
+	rcu_read_lock();
+	hash_for_each_possible_rcu(allowed_devs, entry, node, (u64)dev) {
+		if (entry->dev == dev) {
+			found = true;
+			break;
+		}
+	}
+	rcu_read_unlock();
+
+	return found;
+}
+
+static void bbg_allow_cache_add(dev_t dev)
+{
+	struct bbg_dev_node *entry, *cur;
+	unsigned long flags;
+
+	if (!dev || atomic_read(&allowed_devs_count) >= BBG_MAX_CACHED_DEVS ||
+	    bbg_allow_cache_has(dev))
+		return;
+
+	entry = kmalloc(sizeof(*entry), GFP_ATOMIC);
+	if (!entry)
+		return;
+	entry->dev = dev;
+
+	spin_lock_irqsave(&allowed_devs_lock, flags);
+	if (atomic_read(&allowed_devs_count) >= BBG_MAX_CACHED_DEVS) {
+		spin_unlock_irqrestore(&allowed_devs_lock, flags);
+		kfree(entry);
+		return;
+	}
+	hash_for_each_possible(allowed_devs, cur, node, (u64)dev) {
+		if (cur->dev == dev) {
+			spin_unlock_irqrestore(&allowed_devs_lock, flags);
+			kfree(entry);
+			return;
+		}
+	}
+	atomic_inc(&allowed_devs_count);
+	hash_add_rcu(allowed_devs, &entry->node, (u64)dev);
+	spin_unlock_irqrestore(&allowed_devs_lock, flags);
 }
 
 static const char * __init bbg_parse_slot_suffix_val(const char *val)
@@ -197,7 +333,7 @@ static const char * __init bbg_parse_slot_suffix_val(const char *val)
 	if (!val)
 		return NULL;
 	if (val[0] == '_' && (val[1] == 'a' || val[1] == 'b') &&
-	    (val[2] == '\0' || val[2] == ' '))
+	    (val[2] == '\0' || val[2] == ' ' || val[2] == '\n'))
 		return (val[1] == 'a') ? "_a" : "_b";
 	return NULL;
 }
@@ -289,6 +425,9 @@ static bool bbg_dev_is_allowed(dev_t dev)
 	if (!dev)
 		return false;
 
+	if (bbg_allow_cache_has(dev))
+		return true;
+
 	bdev = blkdev_get_no_open(dev);
 	if (IS_ERR_OR_NULL(bdev))
 		return false;
@@ -315,9 +454,17 @@ static bool bbg_dev_is_allowed(dev_t dev)
 
 	blkdev_put_no_open(bdev);
 
+	if (allowed)
+		bbg_allow_cache_add(dev);
+
 	return allowed;
 }
 
+/*
+ * Never call get_cmdline() here: bbg_file_mprotect() runs with current->mm's
+ * mmap_write_lock held, where get_cmdline()'s mmap_read_lock_killable() would
+ * self-deadlock on the RWSEM.
+ */
 static int bbg_deny(const char *why, struct file *file, dev_t dev,
 		    unsigned int cmd)
 {
@@ -334,12 +481,12 @@ static int bbg_deny(const char *why, struct file *file, dev_t dev,
 
 	if (cmd)
 		pr_debug_ratelimited("deny %s cmd=0x%x dev=%u:%u path=%s pid=%d comm=%s\n",
-				     why, cmd, MAJOR(dev), MINOR(dev), path,
-				     current->pid, current->comm);
+				    why, cmd, MAJOR(dev), MINOR(dev), path,
+				    current->pid, current->comm);
 	else
 		pr_debug_ratelimited("deny %s dev=%u:%u path=%s pid=%d comm=%s\n",
-				     why, MAJOR(dev), MINOR(dev), path,
-				     current->pid, current->comm);
+				    why, MAJOR(dev), MINOR(dev), path,
+				    current->pid, current->comm);
 
 	kfree(pathbuf);
 	return -EPERM;
@@ -356,7 +503,7 @@ static int bbg_file_open(struct file *file)
 	if (likely(!inode || !S_ISBLK(inode->i_mode)))
 		return 0;
 
-	if (likely(!bbg_current_is_untrusted()))
+	if (likely(!bbg_current_is_untrusted(true)))
 		return 0;
 
 	if (bbg_dev_is_allowed(inode->i_rdev))
@@ -377,13 +524,14 @@ static int bbg_file_permission(struct file *file, int mask)
 	if (likely(!S_ISBLK(inode->i_mode)))
 		return 0;
 
-	if (likely(!bbg_current_is_untrusted()))
+	if (likely(!bbg_current_is_untrusted(true)))
 		return 0;
 
 	if (bbg_dev_is_allowed(inode->i_rdev))
 		return 0;
 
-	return bbg_deny("write to protected partition", file, inode->i_rdev, 0);
+	return bbg_deny("write to protected partition", file,
+			inode->i_rdev, 0);
 }
 
 static int bbg_inode_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
@@ -394,7 +542,7 @@ static int bbg_inode_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 	if (likely(!inode || !S_ISBLK(inode->i_mode)))
 		return 0;
 
-	if (likely(!bbg_current_is_untrusted()))
+	if (likely(!bbg_current_is_untrusted(true)))
 		return 0;
 
 	if (bbg_dev_is_allowed(inode->i_rdev))
@@ -437,7 +585,7 @@ static int bbg_file_ioctl(struct file *file, unsigned int cmd,
 	if (!bbg_is_destructive_ioctl(cmd))
 		return 0;
 
-	if (likely(!bbg_current_is_untrusted()))
+	if (likely(!bbg_current_is_untrusted(true)))
 		return 0;
 
 	if (bbg_dev_is_allowed(inode->i_rdev))
@@ -469,7 +617,7 @@ static int bbg_mmap_file(struct file *file, unsigned long reqprot,
 	if (likely(!S_ISBLK(inode->i_mode)))
 		return 0;
 
-	if (likely(!bbg_current_is_untrusted()))
+	if (likely(!bbg_current_is_untrusted(true)))
 		return 0;
 
 	if (bbg_dev_is_allowed(inode->i_rdev))
@@ -492,7 +640,7 @@ static int bbg_file_mprotect(struct vm_area_struct *vma,
 	if (likely(!S_ISBLK(inode->i_mode)))
 		return 0;
 
-	if (likely(!bbg_current_is_untrusted()))
+	if (likely(!bbg_current_is_untrusted(false)))
 		return 0;
 
 	if (bbg_dev_is_allowed(inode->i_rdev))
@@ -524,7 +672,7 @@ static int bbg_sb_mount(const char *dev_name, const struct path *path,
 		sb = path->mnt->mnt_sb;
 		if (!sb->s_bdev)
 			return 0;
-		if (likely(!bbg_current_is_untrusted()))
+		if (likely(!bbg_current_is_untrusted(true)))
 			return 0;
 		if (bbg_dev_is_allowed(sb->s_bdev->bd_dev))
 			return 0;
@@ -532,10 +680,10 @@ static int bbg_sb_mount(const char *dev_name, const struct path *path,
 				sb->s_bdev->bd_dev, 0);
 	}
 
-	if (!dev_name || dev_name[0] != '/')
+	if (!dev_name || !*dev_name)
 		return 0;
 
-	if (likely(!bbg_current_is_untrusted()))
+	if (likely(!bbg_current_is_untrusted(true)))
 		return 0;
 
 	if (kern_path(dev_name, LOOKUP_FOLLOW, &dev_path))
@@ -558,11 +706,14 @@ static int bbg_cred_prepare(struct cred *new, const struct cred *old,
 
 	if (likely(new_tsec && old_tsec)) {
 		*new_tsec = *old_tsec;
-		if (!new_tsec->untrusted && !is_global_init(current)) {
+		if (!new_tsec->untrusted && !is_global_init(current) &&
+		    (uid_eq(old->uid, GLOBAL_ROOT_UID) ||
+		     uid_eq(old->euid, GLOBAL_ROOT_UID))) {
+			bool may_resolve = gfpflags_allow_blocking(gfp) && in_task();
 			u32 old_sid = 0;
 
 			security_cred_getsecid(old, &old_sid);
-			if (unlikely(bbg_sid_is_untrusted(old_sid)))
+			if (unlikely(bbg_sid_is_untrusted(old_sid, may_resolve)))
 				new_tsec->untrusted = 1;
 		}
 	}
@@ -604,14 +755,14 @@ static int bbg_bprm_creds_for_exec(struct linux_binprm *bprm)
 	    !uid_eq(bprm->cred->euid, GLOBAL_ROOT_UID))
 		return 0;
 
-	if (!smp_load_acquire(&bbg_policy_ready))
+	if (!bbg_selinux_policy_ready(true))
 		return 0;
 
 	security_cred_getsecid(old_cred, &old_sid);
 	security_cred_getsecid(bprm->cred, &new_sid);
 
-	if (unlikely(bbg_sid_is_untrusted(old_sid) ||
-		     bbg_sid_is_untrusted(new_sid)))
+	if (unlikely(bbg_sid_is_untrusted(old_sid, true) ||
+		     bbg_sid_is_untrusted(new_sid, true)))
 		new_tsec->untrusted = 1;
 
 	return 0;
@@ -636,7 +787,7 @@ static int __init bbg_init(void)
 	bbg_detect_slot_suffix();
 	register_blocking_lsm_notifier(&bbg_lsm_nb);
 	security_add_hooks(bbg_hooks, ARRAY_SIZE(bbg_hooks), &bbg_lsmid);
-	pr_debug("initialized block partition write protection\n");
+	pr_info("initialized block partition write protection\n");
 	return 0;
 }
 
