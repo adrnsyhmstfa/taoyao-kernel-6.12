@@ -24,7 +24,7 @@ on:
       ksu_ref:
         description: 'Pinned BakaSU commit SHA or branch/tag'
         required: false
-        default: '963810b7a14406599ced98b8d64107921b01a951'
+        default: '177b01445693d697d8d0bfb03b9a07debbdd9053'
         type: string
       runner:
         description: 'Runner target (self-hosted is restricted to repository owner)'
@@ -47,7 +47,7 @@ env:
   AK3_COMMIT: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
   MKDTBOIMG_TAG: android-14.0.0_r1
   KSU_REPO: https://github.com/Baka-SU/BakaSU.git
-  DEFAULT_KSU_SHA: 963810b7a14406599ced98b8d64107921b01a951
+  DEFAULT_KSU_SHA: 177b01445693d697d8d0bfb03b9a07debbdd9053
   BINDGEN_VERSION: 0.69.5
   PAHOLE_TAG: v1.30
   RUST_FALLBACK: 1.82.0
@@ -462,26 +462,18 @@ jobs:
           )
           txt = txt.replace(target, rep, 1)
 
-          target2 = "    if (ksu_get_uid_t(current_uid()) != 0)\n        return 0;"
-          assert target2 in txt, "Anchor uid != 0 return 0 not found in supercall.c"
+          target2 = "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n        return ksu_handle_susfs_cmd(cmd, arg);\n    }\n#endif\n    return 0;\n}"
+          assert target2 in txt, "Anchor SUSFS_MAGIC fallthrough not found in supercall.c"
           rep2 = (
-              "    /* COS17_STEALTH_SUPERCALL: fall through to orig_flow (-EPERM) */\n"
-              "    if (ksu_get_uid_t(current_uid()) != 0)\n"
-              "        return -EINVAL;"
-          )
-          txt = txt.replace(target2, rep2, 1)
-
-          target3 = "    if (magic2 == SUSFS_MAGIC) {\n        return ksu_handle_susfs_cmd(cmd, arg);\n    }\n#endif\n    return 0;\n}"
-          assert target3 in txt, "Anchor SUSFS_MAGIC fallthrough not found in supercall.c"
-          rep3 = (
-              "    if (magic2 == SUSFS_MAGIC) {\n"
+              "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n"
               "        return ksu_handle_susfs_cmd(cmd, arg);\n"
               "    }\n"
               "#endif\n"
+              "    /* COS17_STEALTH_SUPERCALL: fall through to orig_flow (-EPERM) */\n"
               "    return -EINVAL;\n"
               "}"
           )
-          txt = txt.replace(target3, rep3, 1)
+          txt = txt.replace(target2, rep2, 1)
           sc.write_text(txt, encoding="utf-8")
 
           kb = Path("KernelSU/kernel/Kbuild")
