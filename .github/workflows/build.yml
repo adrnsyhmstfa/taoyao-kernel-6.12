@@ -531,6 +531,12 @@ jobs:
             KBUILD_BUILD_USER=build-user
             KBUILD_BUILD_HOST=build-host
           )
+          if [ "$KSU_VARIANT" != "none" ]; then
+            MAKE_ARGS+=(
+              "KSU_EXPECTED_SIZE=0x368"
+              "KSU_EXPECTED_HASH=b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42"
+            )
+          fi
           if [ "$BUILD_PROFILE" = "debug" ]; then
             MAKE_ARGS+=(
               "WLAN_EXTRA_CFG=CONFIG_WLAN_DEBUG_VERSION=y CONFIG_WLAN_LOG_INFO=y CONFIG_TRACE_RECORD_FEATURE=y"
