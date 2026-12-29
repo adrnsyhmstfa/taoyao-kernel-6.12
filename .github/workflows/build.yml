@@ -22,9 +22,9 @@ on:
           - release
           - debug
       ksu_ref:
-        description: 'Pinned BakaSU commit SHA or branch/tag'
+        description: 'Pinned MidoriSU-BK commit SHA or branch/tag'
         required: false
-        default: '177b01445693d697d8d0bfb03b9a07debbdd9053'
+        default: 'b2647f58b4d785f61bd5e0a86b8beff0c41f1274'
         type: string
       runner:
         description: 'Runner target (self-hosted is restricted to repository owner)'
@@ -46,8 +46,8 @@ env:
   DEFCONFIG: taoyao_defconfig
   AK3_COMMIT: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
   MKDTBOIMG_TAG: android-14.0.0_r1
-  KSU_REPO: https://github.com/Baka-SU/BakaSU.git
-  DEFAULT_KSU_SHA: 177b01445693d697d8d0bfb03b9a07debbdd9053
+  KSU_REPO: https://github.com/midori01/KernelSU.git
+  DEFAULT_KSU_SHA: b2647f58b4d785f61bd5e0a86b8beff0c41f1274
   BINDGEN_VERSION: 0.69.5
   PAHOLE_TAG: v1.30
   RUST_FALLBACK: 1.82.0
@@ -462,9 +462,18 @@ jobs:
           )
           txt = txt.replace(target, rep, 1)
 
-          target2 = "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n        return ksu_handle_susfs_cmd(cmd, arg);\n    }\n#endif\n    return 0;\n}"
-          assert target2 in txt, "Anchor SUSFS_MAGIC fallthrough not found in supercall.c"
+          target2 = "    if (ksu_get_uid_t(current_uid()) != 0)\n        return 0;"
+          assert target2 in txt, "Anchor uid != 0 return 0 not found in supercall.c"
           rep2 = (
+              "    /* COS17_STEALTH_SUPERCALL: fall through to orig_flow (-EPERM) */\n"
+              "    if (ksu_get_uid_t(current_uid()) != 0)\n"
+              "        return -EINVAL;"
+          )
+          txt = txt.replace(target2, rep2, 1)
+
+          target3 = "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n        return ksu_handle_susfs_cmd(cmd, arg);\n    }\n#endif\n    return 0;\n}"
+          assert target3 in txt, "Anchor SUSFS_MAGIC fallthrough not found in supercall.c"
+          rep3 = (
               "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n"
               "        return ksu_handle_susfs_cmd(cmd, arg);\n"
               "    }\n"
@@ -473,7 +482,7 @@ jobs:
               "    return -EINVAL;\n"
               "}"
           )
-          txt = txt.replace(target2, rep2, 1)
+          txt = txt.replace(target3, rep3, 1)
           sc.write_text(txt, encoding="utf-8")
 
           kb = Path("KernelSU/kernel/Kbuild")
@@ -534,7 +543,7 @@ jobs:
           scripts/config --file out/.config -d LOCALVERSION_AUTO
           if [ "$KSU_VARIANT" = "BakaSU-Full" ]; then
             scripts/config --file out/.config \
-              -e KSU -e KSU_MULTI_MANAGER_SUPPORT -e KSU_SUSFS \
+              -e KSU -e KSU_MULTI_MANAGER_SUPPORT -e KSU_TOOLKIT_SUPPORT -e KSU_SUSFS \
               -e KSU_SUSFS_SUS_PATH -e KSU_SUSFS_SUS_MOUNT -e KSU_SUSFS_SUS_KSTAT \
               -e KSU_SUSFS_SUS_MAP -e KSU_SUSFS_SPOOF_UNAME \
               -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS -e KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
@@ -560,7 +569,7 @@ jobs:
 
           CFG_IGNORE=(
             CONFIG_LOCALVERSION CONFIG_LOCALVERSION_AUTO
-            CONFIG_KSU CONFIG_KSU_MULTI_MANAGER_SUPPORT CONFIG_KSU_SUSFS
+            CONFIG_KSU CONFIG_KSU_MULTI_MANAGER_SUPPORT CONFIG_KSU_TOOLKIT_SUPPORT CONFIG_KSU_SUSFS
             CONFIG_KSU_SUSFS_SUS_PATH CONFIG_KSU_SUSFS_SUS_MOUNT CONFIG_KSU_SUSFS_SUS_KSTAT
             CONFIG_KSU_SUSFS_SUS_MAP CONFIG_KSU_SUSFS_SPOOF_UNAME
             CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
@@ -587,6 +596,7 @@ jobs:
             ! grep -qx 'CONFIG_BBG=y' out/.config || { echo "Unexpected CONFIG_BBG=y in clean build" >&2; exit 1; }
           else
             grep -qx 'CONFIG_KSU=y' out/.config || { echo "Missing CONFIG_KSU=y" >&2; exit 1; }
+            grep -qx 'CONFIG_KSU_TOOLKIT_SUPPORT=y' out/.config || { echo "Missing CONFIG_KSU_TOOLKIT_SUPPORT=y" >&2; exit 1; }
             grep -qx 'CONFIG_KSU_SUSFS=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS=y" >&2; exit 1; }
             grep -qx 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >&2; exit 1; }
             grep -qx 'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y" >&2; exit 1; }
@@ -782,9 +792,9 @@ jobs:
             KSU_SUFFIX="-noksu"
             DBG_TAG="noksu"
           else
-            KSU_DESC="BakaSU ${KSU_SHA} + SuSFS v2.4.0 + Baseband Guard + NoMount v2.3.1 + fgetpriority"
-            KSU_SUFFIX="-bakasu-full"
-            DBG_TAG="bakasu-full"
+            KSU_DESC="MidoriSU-BK ${KSU_SHA} + Toolkit + SuSFS v2.4.0 + Baseband Guard + NoMount v2.3.1 + fgetpriority"
+            KSU_SUFFIX="-midorisu-bk-susfs"
+            DBG_TAG="midorisu-bk-susfs"
           fi
 
           {
