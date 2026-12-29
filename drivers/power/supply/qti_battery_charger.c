@@ -5,6 +5,7 @@
 
 #define pr_fmt(fmt)	"BATTERY_CHG: %s: " fmt, __func__
 
+#include <linux/bitmap.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/device.h>
@@ -474,6 +475,8 @@ struct xm_ss_auth_resp_msg {
 };
 #endif
 
+#define PSY_MAX_PROPS		128
+
 struct psy_state {
 	struct power_supply	*psy;
 	char			*model;
@@ -483,6 +486,7 @@ struct psy_state {
 	const int		*map;
 	u32			*prop;
 	unsigned long		*prop_jiffies;
+	DECLARE_BITMAP(prop_dirty, PSY_MAX_PROPS);
 	u32			prop_count;
 	u32			opcode_get;
 	u32			opcode_set;
@@ -869,13 +873,18 @@ static int read_property_id_cached(struct battery_chg_dev *bcdev,
 
 	if (pst->prop_jiffies && prop_id < pst->prop_count) {
 		ts = READ_ONCE(pst->prop_jiffies[prop_id]);
-		if (ts && time_before(now, ts + msecs_to_jiffies(200)))
+		if (prop_id < PSY_MAX_PROPS &&
+		    !test_bit(prop_id, pst->prop_dirty) &&
+		    ts && time_before(now, ts + msecs_to_jiffies(200)))
 			return 0;
 	}
 
 	rc = read_property_id(bcdev, pst, prop_id);
-	if (!rc && pst->prop_jiffies && prop_id < pst->prop_count)
+	if (!rc && pst->prop_jiffies && prop_id < pst->prop_count) {
+		if (prop_id < PSY_MAX_PROPS)
+			clear_bit(prop_id, pst->prop_dirty);
 		WRITE_ONCE(pst->prop_jiffies[prop_id], jiffies ? jiffies : 1);
+	}
 
 #ifdef CONFIG_XM_BATT_LAYOUT_TAOYAO
 	if (rc < 0 && ts && time_before(now, ts + msecs_to_jiffies(5000))) {
@@ -895,13 +904,17 @@ static void battery_chg_invalidate_usb_xm_cache(struct battery_chg_dev *bcdev)
 	struct psy_state *xm_pst = &bcdev->psy_list[PSY_TYPE_XM];
 #endif
 
-	if (usb_pst->prop_jiffies)
-		memset(usb_pst->prop_jiffies, 0,
-		       usb_pst->prop_count * sizeof(*usb_pst->prop_jiffies));
+	BUILD_BUG_ON(USB_PROP_MAX > PSY_MAX_PROPS);
 #ifdef CONFIG_MACH_XIAOMI
-	if (xm_pst->prop_jiffies)
-		memset(xm_pst->prop_jiffies, 0,
-		       xm_pst->prop_count * sizeof(*xm_pst->prop_jiffies));
+	BUILD_BUG_ON(XM_PROP_MAX > PSY_MAX_PROPS);
+#endif
+	if (usb_pst->prop_count)
+		bitmap_fill(usb_pst->prop_dirty,
+			    min_t(u32, usb_pst->prop_count, PSY_MAX_PROPS));
+#ifdef CONFIG_MACH_XIAOMI
+	if (xm_pst->prop_count)
+		bitmap_fill(xm_pst->prop_dirty,
+			    min_t(u32, xm_pst->prop_count, PSY_MAX_PROPS));
 #endif
 }
 
@@ -1236,7 +1249,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		}
 
 		/* Other response should be of same type as they've u32 value */
-		if (validate_message(resp_msg, len, match, &err_prop) &&
+		if (match && validate_message(resp_msg, len, match, &err_prop) &&
 		    resp_msg->property_id < pst->prop_count) {
 			pst->prop[resp_msg->property_id] = resp_msg->value;
 			ack_set = true;
@@ -1245,7 +1258,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		break;
 	case BC_USB_STATUS_GET:
 		pst = &bcdev->psy_list[PSY_TYPE_USB];
-		if (validate_message(resp_msg, len, match, &err_prop) &&
+		if (match && validate_message(resp_msg, len, match, &err_prop) &&
 		    resp_msg->property_id < pst->prop_count) {
 			pst->prop[resp_msg->property_id] = resp_msg->value;
 #ifdef CONFIG_MACH_XIAOMI
@@ -1286,7 +1299,7 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		}
 #endif
 
-		if (validate_message(resp_msg, len, match, &err_prop) &&
+		if (match && validate_message(resp_msg, len, match, &err_prop) &&
 		    resp_msg->property_id < pst->prop_count) {
 			pst->prop[resp_msg->property_id] = resp_msg->value;
 			ack_set = true;
@@ -4357,24 +4370,33 @@ static ssize_t pd_verifed_store(const struct class *c,
 {
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
 						battery_class);
-	int rc;
+	struct psy_state *xm_pst = &bcdev->psy_list[PSY_TYPE_XM];
+	bool prev_valid;
+	bool prev_val = false;
 	bool val;
+	int rc;
 
 	if (kstrtobool(buf, &val))
 		return -EINVAL;
 
-	rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
-				XM_PROP_PD_VERIFED, val);
+	prev_valid = (read_property_id(bcdev, xm_pst, XM_PROP_PD_VERIFED) == 0);
+	if (prev_valid)
+		prev_val = !!xm_pst->prop[XM_PROP_PD_VERIFED];
+
+	rc = write_property_id(bcdev, xm_pst, XM_PROP_PD_VERIFED, val);
 	if (rc < 0)
 		return rc;
 
-	battery_chg_invalidate_usb_xm_cache(bcdev);
-	WRITE_ONCE(bcdev->xm_pps_recheck_done, false);
-	WRITE_ONCE(bcdev->xm_force_usb_uevent, true);
-	if (bcdev->psy_list[PSY_TYPE_USB].psy)
-		power_supply_changed(bcdev->psy_list[PSY_TYPE_USB].psy);
-	mod_delayed_work(system_wq, &bcdev->xm_prop_change_work,
-			 msecs_to_jiffies(150));
+	xm_pst->prop[XM_PROP_PD_VERIFED] = val;
+	if (!prev_valid || prev_val != val) {
+		battery_chg_invalidate_usb_xm_cache(bcdev);
+		WRITE_ONCE(bcdev->xm_pps_recheck_done, false);
+		WRITE_ONCE(bcdev->xm_force_usb_uevent, true);
+		if (bcdev->psy_list[PSY_TYPE_USB].psy)
+			power_supply_changed(bcdev->psy_list[PSY_TYPE_USB].psy);
+		mod_delayed_work(system_wq, &bcdev->xm_prop_change_work,
+				 msecs_to_jiffies(150));
+	}
 
 	return count;
 }
