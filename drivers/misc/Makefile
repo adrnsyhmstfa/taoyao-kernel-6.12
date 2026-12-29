@@ -79,3 +79,5 @@ obj-$(CONFIG_PERF_HELPER)	+= perf_helper.o
 obj-$(CONFIG_GPIO_TESTING_MODE)	+= gpio-testing-mode.o
 obj-$(CONFIG_MI_MEMORY_SYSFS)	+= mi_memory.o
 obj-$(CONFIG_DEBUG_POWER_MI)	+= mi_power_debug.o
+# COS17_RKPVB_BUILTIN
+obj-y += cos17_rkpvb.o
