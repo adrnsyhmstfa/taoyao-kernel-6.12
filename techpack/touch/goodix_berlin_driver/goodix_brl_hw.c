@@ -287,7 +287,8 @@ static int brl_resume(struct goodix_ts_core *cd)
 #define GOODIX_GESTURE_CMD		0xA6
 static int brl_gesture(struct goodix_ts_core *cd, int gesture_type)
 {
-	struct goodix_ts_cmd cmd;
+	struct goodix_ts_cmd cmd = {0};
+	int ret;
 
 	if (cd->bus->ic_type == IC_TYPE_BERLIN_A)
 		cmd.cmd = GOODIX_GESTURE_CMD_BA;
@@ -312,10 +313,11 @@ static int brl_gesture(struct goodix_ts_core *cd, int gesture_type)
 		cmd.data[0] = cd->double_wakeup ? 0x00 : 0x80;
 	}
 
-	if (cd->hw_ops->send_cmd(cd, &cmd))
-		ts_err("failed send gesture cmd");
+	ret = cd->hw_ops->send_cmd(cd, &cmd);
+	if (ret)
+		ts_err("failed send gesture cmd: %d", ret);
 
-	return 0;
+	return ret;
 }
 
 static int brl_reset(struct goodix_ts_core *cd, int delay)
@@ -389,7 +391,7 @@ static int brl_send_cmd(struct goodix_ts_core *cd,
 	struct goodix_ts_cmd *cmd)
 {
 	int ret, retry, i;
-	struct goodix_ts_cmd cmd_ack;
+	struct goodix_ts_cmd cmd_ack = {0};
 	struct goodix_ic_info_misc *misc = &cd->ic_info.misc;
 	struct goodix_ts_hw_ops *hw_ops = cd->hw_ops;
 
@@ -455,7 +457,7 @@ static int goodix_flash_cmd(struct goodix_ts_core *cd,
 						int retry_count)
 {
 	u32 cmd_addr = cd->ic_info.misc.cmd_addr;
-	struct goodix_ts_cmd temp_cmd;
+	struct goodix_ts_cmd temp_cmd = {0};
     int ret;
     int i;
     u8 rcv_buf[2];
@@ -491,7 +493,7 @@ static int brl_flash_read(struct goodix_ts_core *cd,
     int ret;
     u8 *tmp_buf;
     u32 buffer_addr = cd->ic_info.misc.fw_buffer_addr;
-    struct goodix_ts_cmd temp_cmd;
+    struct goodix_ts_cmd temp_cmd = {0};
     uint32_t checksum = 0;
     struct flash_head head_info;
     u8 *p = (u8 *)&head_info.address;
@@ -587,7 +589,7 @@ struct goodix_config_head {
 static int wait_cmd_status(struct goodix_ts_core *cd,
 	u8 target_status, int retry)
 {
-	struct goodix_ts_cmd cmd_ack;
+	struct goodix_ts_cmd cmd_ack = {0};
 	struct goodix_ic_info_misc *misc = &cd->ic_info.misc;
 	struct goodix_ts_hw_ops *hw_ops = cd->hw_ops;
 	int i, ret;
@@ -631,7 +633,7 @@ static int brl_send_config(struct goodix_ts_core *cd, u8 *cfg, int len)
 {
 	int ret;
 	u8 *tmp_buf;
-	struct goodix_ts_cmd cfg_cmd;
+	struct goodix_ts_cmd cfg_cmd = {0};
 	struct goodix_ic_info_misc *misc = &cd->ic_info.misc;
 	struct goodix_ts_hw_ops *hw_ops = cd->hw_ops;
 
@@ -702,7 +704,7 @@ exit:
 static int brl_read_config(struct goodix_ts_core *cd, u8 *cfg, int size)
 {
 	int ret;
-	struct goodix_ts_cmd cfg_cmd;
+	struct goodix_ts_cmd cfg_cmd = {0};
 	struct goodix_ic_info_misc *misc = &cd->ic_info.misc;
 	struct goodix_ts_hw_ops *hw_ops = cd->hw_ops;
 	struct goodix_config_head cfg_head;
@@ -1512,7 +1514,7 @@ out:
 static int brld_get_cap_data(struct goodix_ts_core *cd,
 		struct ts_rawdata_info *info)
 {
-	struct goodix_ts_cmd temp_cmd;
+	struct goodix_ts_cmd temp_cmd = {0};
 	int tx = cd->ic_info.parm.drv_num;
 	int rx = cd->ic_info.parm.sen_num;
 	int size = tx * rx;
@@ -1578,7 +1580,7 @@ static int brl_get_capacitance_data(struct goodix_ts_core *cd,
 {
 	int ret;
 	int retry = 20;
-	struct goodix_ts_cmd temp_cmd;
+	struct goodix_ts_cmd temp_cmd = {0};
 	u32 flag_addr = cd->ic_info.misc.touch_data_addr;
 	u32 raw_addr = cd->ic_info.misc.mutual_rawdata_addr;
 	u32 diff_addr = cd->ic_info.misc.mutual_diffdata_addr;
@@ -1674,7 +1676,7 @@ exit:
 static int brl_get_frame_data(struct goodix_ts_core *cd,
 		struct ts_framedata *info)
 {
-	struct goodix_ts_cmd temp_cmd;
+	struct goodix_ts_cmd temp_cmd = {0};
 	u32 flag_addr = cd->ic_info.misc.frame_data_addr;
 	struct frame_head *frame_head;
 	int retry = 20;
@@ -1760,7 +1762,7 @@ exit:
 #define GOODIX_CHARGER_CMD	0xAF
 static int brl_charger_on(struct goodix_ts_core *cd, bool on)
 {
-	struct goodix_ts_cmd cmd;
+	struct goodix_ts_cmd cmd = {0};
 
 	if (cd->work_status == TP_SLEEP) {
 		ts_info("Unsupported send charger cmd in sleep mode, ");
@@ -1783,7 +1785,7 @@ static int brl_charger_on(struct goodix_ts_core *cd, bool on)
 #define GOODIX_PALM_CMD		0x70
 static int brl_palm_on(struct goodix_ts_core *cd, bool on)
 {
-	struct goodix_ts_cmd cmd;
+	struct goodix_ts_cmd cmd = {0};
 
 	cmd.cmd = GOODIX_PALM_CMD;
 	cmd.len = 5;
@@ -1803,7 +1805,7 @@ static int brl_palm_on(struct goodix_ts_core *cd, bool on)
 #define GOODIX_NORMAL_CMD		0x18
 static int brl_game(struct goodix_ts_core *cd, u8 data0, u8 data1, bool on)
 {
-	struct goodix_ts_cmd cmd;
+	struct goodix_ts_cmd cmd = {0};
 
 	cmd.cmd = (on) ? GOODIX_GAME_CMD : GOODIX_NORMAL_CMD;
 	cmd.len = 6;
@@ -1823,7 +1825,7 @@ static int brl_game(struct goodix_ts_core *cd, u8 data0, u8 data1, bool on)
 #define GOODIX_HIGH_RATE_CMD		0xC0
 static int brl_switch_report_rate(struct goodix_ts_core *cd, bool on)
 {
-	struct goodix_ts_cmd cmd;
+	struct goodix_ts_cmd cmd = {0};
 
 	cmd.cmd = GOODIX_HIGH_RATE_CMD;
 	cmd.len = 5;

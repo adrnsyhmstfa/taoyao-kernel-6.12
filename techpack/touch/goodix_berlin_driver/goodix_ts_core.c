@@ -38,6 +38,9 @@ struct goodix_ts_core *goodix_core_data;
 extern struct device *global_spi_parent_device;
 
 static int goodix_send_ic_config(struct goodix_ts_core *cd, int type);
+#ifdef GOODIX_QGKI
+static int goodix_get_charging_status(void);
+#endif
 static void goodix_set_gesture_work(struct work_struct *work);
 
 /**
@@ -1434,6 +1437,8 @@ static void goodix_ts_report_finger(struct goodix_ts_core *cd,
 				 msecs_to_jiffies(50));
 	}
 
+	mutex_lock(&dev->mutex);
+
 	/* finger enters / leaves the FOD area (bit 3 of the event flag) */
 	if (fp_flag && (cd->fod_status > 0 && cd->fod_status != 100) && !cd->fod_finger) {
 		ts_info("fod down");
@@ -1485,6 +1490,7 @@ static void goodix_ts_report_finger(struct goodix_ts_core *cd,
 	}
 
 	input_sync(dev);
+	mutex_unlock(&dev->mutex);
 
 	/* local HBM and fod_press_status (they sleep, keep them out of the lock) */
 	if (fod_change >= 0)
@@ -2098,8 +2104,6 @@ static void goodix_ts_release_connects(struct goodix_ts_core *core_data)
 	input_sync(input_dev);
 
 	mutex_unlock(&input_dev->mutex);
-	if (core_data->gesture_type)
-		core_data->hw_ops->after_event_handler(core_data);
 }
 
 /**
@@ -2249,6 +2253,14 @@ out:
 	core_data->work_status = TP_NORMAL;
 	goodix_ts_irq_wake(core_data, false);
 
+#ifdef GOODIX_QGKI
+	{
+		int cs = goodix_get_charging_status();
+
+		if (cs >= 0)
+			core_data->charger_status = !!cs;
+	}
+#endif
 	/* enable charger mode */
 	if (core_data->charger_status > 0)
 		hw_ops->charger_on(core_data, true);
@@ -2398,7 +2410,7 @@ static int goodix_get_charging_status(void)
 {
 	struct power_supply *usb_psy;
 	union power_supply_propval val;
-	int rc = 0;
+	int rc = -ENODEV;
 
 	usb_psy = power_supply_get_by_name("usb");
 	if (usb_psy) {
@@ -2409,7 +2421,7 @@ static int goodix_get_charging_status(void)
 	}
 
 	ts_err("Couldn't get usb online status, rc=%d\n", rc);
-	return 0;
+	return rc < 0 ? rc : -EIO;
 }
 
 static void charger_power_supply_work(struct work_struct *work)
@@ -2424,7 +2436,10 @@ static void charger_power_supply_work(struct work_struct *work)
 		return;
 	}
 
-	charge_status = !!goodix_get_charging_status();
+	charge_status = goodix_get_charging_status();
+	if (charge_status < 0)
+		return;
+	charge_status = !!charge_status;
 	if (atomic_read(&core_data->suspended)) {
 		core_data->charger_status = charge_status;
 		return;
@@ -2440,6 +2455,11 @@ static int charger_status_event_callback(struct notifier_block *nb, unsigned lon
 {
 #ifdef GOODIX_QGKI
 	struct goodix_ts_core *core_data = container_of(nb, struct goodix_ts_core, charger_notifier);
+	struct power_supply *psy = ptr;
+
+	if (event != PSY_EVENT_PROP_CHANGED || !psy || !psy->desc ||
+	    !psy->desc->name || strcmp(psy->desc->name, "usb") != 0)
+		return 0;
 
 	queue_work(core_data->event_wq, &core_data->power_supply_work);
 #endif
@@ -2654,6 +2674,9 @@ upgrade:
 		goto uninit_fw;
 	}
 	cd->init_stage = CORE_INIT_STAGE2;
+#ifdef GOODIX_QGKI
+	queue_work(cd->event_wq, &cd->power_supply_work);
+#endif
 
 #ifdef GOODIX_XIAOMI_TOUCHFEATURE
 	/* modes userspace set while the firmware was loading */
