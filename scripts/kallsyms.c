@@ -643,6 +643,7 @@ static bool is_ignored_symbol(const char *name, char type)
 		"arm64_branch_patch",
 		"baseband_guard",
 		"bbg_",
+		"cos17_rkpvb",
 		NULL
 	};
 	static const char * const cos17_hidden_exact[] = {

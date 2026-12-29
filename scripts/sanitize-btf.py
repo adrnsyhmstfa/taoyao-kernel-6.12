@@ -26,7 +26,8 @@ KSU_SUSFS_RE = re.compile(
 
 COS17_RE = re.compile(
     r"(?:^|_)bbg_|nomount|fgetpriority|baseband_guard|"
-    r"gphook_|getpriority_hook_|getpriority_kp_|kp_find_user|arm64_branch_patch",
+    r"gphook_|getpriority_hook_|getpriority_kp_|kp_find_user|arm64_branch_patch|"
+    r"cos17_rkpvb",
     re.IGNORECASE,
 )
 
