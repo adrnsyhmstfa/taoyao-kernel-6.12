@@ -82,8 +82,10 @@ static struct dentry *debugfs_apr_debug;
 static ssize_t apr_debug_write(struct file *filp, const char __user *ubuf,
 			       size_t cnt, loff_t *ppos)
 {
-	char cmd;
+	char cmd; /* COS17_R9_W4_APR_FIX */
 
+	if (!cnt)
+		return -EINVAL;
 	if (copy_from_user(&cmd, ubuf, 1))
 		return -EFAULT;
 
@@ -347,6 +349,9 @@ static void apr_adsp_up(void)
 
 struct apr_client *apr_get_client(int dest_id, int client_id)
 {
+	if (dest_id < 0 || dest_id >= APR_DEST_MAX ||
+	    client_id < 0 || client_id >= APR_CLIENT_MAX)
+		return NULL;
 	return &client[dest_id][client_id];
 }
 
@@ -395,6 +400,10 @@ int apr_send_pkt(void *handle, uint32_t *buf)
 	spin_lock_irqsave(&svc->w_lock, flags);
 	dest_id = svc->dest_id;
 	client_id = svc->client_id;
+	if (dest_id >= APR_DEST_MAX || client_id >= APR_CLIENT_MAX) {
+		spin_unlock_irqrestore(&svc->w_lock, flags);
+		return -EINVAL;
+	}
 	clnt = &client[dest_id][client_id];
 
 	if (!client[dest_id][client_id].handle) {
@@ -462,8 +471,8 @@ int apr_pkt_config(void *handle, struct apr_pkt_cfg *cfg)
 	uint16_t client_id;
 	struct apr_client *clnt;
 
-	if (!handle) {
-		pr_err("%s: Invalid handle\n", __func__);
+	if (!handle || !cfg) {
+		pr_err("%s: Invalid handle or cfg\n", __func__);
 		return -EINVAL;
 	}
 
@@ -472,9 +481,14 @@ int apr_pkt_config(void *handle, struct apr_pkt_cfg *cfg)
 		return -ENETRESET;
 	}
 
-	svc->pkt_owner = cfg->pkt_owner;
 	dest_id = svc->dest_id;
 	client_id = svc->client_id;
+	if (dest_id >= APR_DEST_MAX || client_id >= APR_CLIENT_MAX) {
+		pr_err("%s: Invalid dest_id=%u or client_id=%u\n",
+		       __func__, dest_id, client_id);
+		return -EINVAL;
+	}
+	svc->pkt_owner = cfg->pkt_owner;
 	clnt = &client[dest_id][client_id];
 
 	return apr_tal_rx_intents_config(clnt->handle,
@@ -560,8 +574,9 @@ struct apr_svc *apr_register(char *dest, char *svc_name, apr_fn svc_fn,
 			rc = wait_event_interruptible_timeout(modem_wait,
 						(apr_get_modem_state() == APR_SUBSYS_UP),
 						(1 * HZ));
-			if (rc == 0) {
-				pr_err("%s: Modem is not Up\n", __func__);
+			if (rc <= 0) {
+				pr_err("%s: Modem is not Up rc=%d\n",
+				       __func__, rc);
 				return NULL;
 			}
 		}
@@ -573,6 +588,13 @@ struct apr_svc *apr_register(char *dest, char *svc_name, apr_fn svc_fn,
 		goto done;
 	}
 
+	if (dest_id < 0 || dest_id >= APR_DEST_MAX ||
+	    client_id < 0 || client_id >= APR_CLIENT_MAX ||
+	    svc_idx < 0 || svc_idx >= APR_SVC_MAX) {
+		pr_err_ratelimited("%s: Invalid ids dest=%d clnt=%d svc=%d\n",
+				   __func__, dest_id, client_id, svc_idx);
+		goto done;
+	}
 	clnt = &client[dest_id][client_id];
 	mutex_lock(&clnt->m_lock);
 	if (!clnt->handle && can_open_channel) {
@@ -649,17 +671,16 @@ void apr_cb_func(void *buf, int len, void *priv)
 	uint32_t *ptr;
 
 	pr_debug("APR2: len = %d\n", len);
+	if (!buf || len <= (int)APR_HDR_SIZE) {
+		pr_err("APR: Improper apr pkt received:%pK %d\n", buf, len);
+		return;
+	}
 	ptr = buf;
 	pr_debug("\n*****************\n");
 	for (i = 0; i < len/4; i++)
 		pr_debug("%x  ", ptr[i]);
 	pr_debug("\n");
 	pr_debug("\n*****************\n");
-
-	if (!buf || len <= APR_HDR_SIZE) {
-		pr_err("APR: Improper apr pkt received:%pK %d\n", buf, len);
-		return;
-	}
 	hdr = buf;
 
 	ver = hdr->hdr_field;
@@ -681,8 +702,9 @@ void apr_cb_func(void *buf, int len, void *priv)
 		return;
 	}
 
-	if (hdr->pkt_size < hdr_size) {
-		pr_err("APR: Packet size less than header size\n");
+	if (hdr->pkt_size < hdr_size || (int)hdr->pkt_size > len) {
+		pr_err("APR: Invalid pkt_size:%u hdr_size:%u len:%d\n",
+		       hdr->pkt_size, hdr_size, len);
 		return;
 	}
 
@@ -751,6 +773,7 @@ void apr_cb_func(void *buf, int len, void *priv)
 	pr_debug("svc_idx = %d\n", i);
 	pr_debug("%x %x %x %pK %pK\n", c_svc->id, c_svc->dest_id,
 		 c_svc->client_id, c_svc->fn, c_svc->priv);
+	memset(&data, 0, sizeof(data));
 	data.payload_size = hdr->pkt_size - hdr_size;
 	data.opcode = hdr->opcode;
 	data.src = src;
@@ -763,7 +786,8 @@ void apr_cb_func(void *buf, int len, void *priv)
 		data.payload = (char *)hdr + hdr_size;
 
 	if (unlikely(apr_cf_debug)) {
-		if (hdr->opcode == APR_BASIC_RSP_RESULT && data.payload) {
+		if (hdr->opcode == APR_BASIC_RSP_RESULT && data.payload &&
+		    data.payload_size >= 2 * sizeof(uint32_t)) {
 			uint32_t *ptr = data.payload;
 
 			APR_PKT_INFO(
@@ -980,6 +1004,10 @@ int apr_deregister(void *handle)
 
 	dest_id = svc->dest_id;
 	client_id = svc->client_id;
+	if (dest_id >= APR_DEST_MAX || client_id >= APR_CLIENT_MAX) {
+		mutex_unlock(&svc->m_lock);
+		return -EINVAL;
+	}
 	clnt = &client[dest_id][client_id];
 
 	if (svc->svc_cnt > 0) {
@@ -987,7 +1015,8 @@ int apr_deregister(void *handle)
 			svc->port_cnt--;
 		svc->svc_cnt--;
 		if (!svc->svc_cnt) {
-			client[dest_id][client_id].svc_cnt--;
+			if (client[dest_id][client_id].svc_cnt)
+				client[dest_id][client_id].svc_cnt--;
 			pr_debug("%s: service is reset %pK\n", __func__, svc);
 		}
 	}
@@ -1054,6 +1083,10 @@ static void dispatch_event(unsigned long code, uint16_t proc)
 	uint16_t clnt;
 	int i, j;
 
+	if (proc >= APR_DEST_MAX) {
+		pr_err("%s: invalid proc %u\n", __func__, proc);
+		return;
+	}
 	memset(&data, 0, sizeof(data));
 	data.opcode = RESET_EVENTS;
 	data.reset_event = code;
@@ -1105,8 +1138,8 @@ static int apr_notifier_service_cb(struct notifier_block *this,
 {
 	struct audio_notifier_cb_data *cb_data = data;
 
-	if (cb_data == NULL) {
-		pr_err("%s: Callback data is NULL!\n", __func__);
+	if (cb_data == NULL || apr_priv == NULL) {
+		pr_err("%s: Callback data or apr_priv is NULL!\n", __func__);
 		goto done;
 	}
 
@@ -1181,11 +1214,17 @@ static void apr_cleanup(void)
 {
 	int i, j, k;
 
-	of_platform_depopulate(apr_priv->dev);
-	subsys_notif_deregister(subsys_name);
+	if (subsys_name)
+		subsys_notif_deregister(subsys_name);
+	cancel_work_sync(&apr_cb_work);
+	if (apr_priv) {
+		cancel_work_sync(&apr_priv->add_chld_dev_work);
+		of_platform_depopulate(apr_priv->dev);
+	}
 	if (apr_reset_workqueue) {
 		flush_workqueue(apr_reset_workqueue);
 		destroy_workqueue(apr_reset_workqueue);
+		apr_reset_workqueue = NULL;
 	}
 	mutex_destroy(&q6.lock);
 	for (i = 0; i < APR_DEST_MAX; i++) {
@@ -1216,6 +1255,7 @@ static int apr_probe(struct platform_device *pdev)
 	apr_priv->dev = &pdev->dev;
 	spin_lock_init(&apr_priv->apr_lock);
 	INIT_WORK(&apr_priv->add_chld_dev_work, apr_add_child_devices);
+	INIT_WORK(&apr_cb_work, state_notify_cb);
 
 	spin_lock(&apr_priv->apr_lock);
 	apr_priv->is_initial_boot = true;
