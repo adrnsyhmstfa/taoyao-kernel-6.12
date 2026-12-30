@@ -1473,9 +1473,10 @@ int mi_dsi_panel_set_doze_brightness(struct dsi_panel *panel, u32 doze_brightnes
 		DISP_INFO("Skip! %s panel set doze brightness %u due to [hbm=%d, to_normal=%d, anim_on=%d]\n",
 				panel->type, doze_brightness, is_hbm_fod_on(panel),
 				mi_cfg->local_hbm_to_normal, mi_cfg->fod_anim_on);
-		mi_cfg->doze_brightness = doze_brightness;
-		if (doze_brightness != DOZE_TO_NORMAL)
+		if (doze_brightness != DOZE_TO_NORMAL) {
+			mi_cfg->doze_brightness = doze_brightness;
 			mi_cfg->doze_brightness_backup = doze_brightness;
+		}
 		goto exit;
 	}
 
