@@ -172,12 +172,17 @@ void cam_cdm_notify_clients(struct cam_hw_info *cdm_hw,
 		CAM_ERR(CAM_CDM, "CDM Notify called with NULL hw info");
 		return;
 	}
-	core = (struct cam_cdm *)cdm_hw->core_info;
+	core = (struct cam_cdm *)cdm_hw->core_info; /* COS17_R10_W1B_CAM_CDM_CORE_COMMON_FIX */
+	if (!core)
+		return;
 
 	if (status == CAM_CDM_CB_STATUS_BL_SUCCESS) {
 		int client_idx;
 		struct cam_cdm_bl_cb_request_entry *node =
 			(struct cam_cdm_bl_cb_request_entry *)data;
+
+		if (!node)
+			return;
 
 		client_idx = CAM_CDM_GET_CLIENT_IDX(node->client_hdl);
 		client = core->clients[client_idx];
@@ -211,6 +216,9 @@ void cam_cdm_notify_clients(struct cam_hw_info *cdm_hw,
 		int client_idx;
 		struct cam_cdm_bl_cb_request_entry *node =
 			(struct cam_cdm_bl_cb_request_entry *)data;
+
+		if (!node)
+			return;
 
 		client_idx = CAM_CDM_GET_CLIENT_IDX(node->client_hdl);
 		client = core->clients[client_idx];
@@ -316,10 +324,12 @@ int cam_cdm_stream_ops_internal(void *hw_priv,
 	struct cam_cdm_client *client;
 	uint32_t *handle = start_args;
 
-	if (!hw_priv)
+	if (!hw_priv || !start_args)
 		return -EINVAL;
 
 	core = (struct cam_cdm *)cdm_hw->core_info;
+	if (!core)
+		return -EINVAL;
 	mutex_lock(&cdm_hw->hw_mutex);
 	client_idx = CAM_CDM_GET_CLIENT_IDX(*handle);
 	client = core->clients[client_idx];
@@ -418,6 +428,8 @@ int cam_cdm_stream_ops_internal(void *hw_priv,
 					if (rc)
 						CAM_ERR(CAM_CDM,
 							"CPAS stop failed");
+				} else {
+					cdm_hw->open_count++;
 				}
 			} else {
 				client->stream_on = false;
@@ -478,6 +490,8 @@ int cam_cdm_process_cmd(void *hw_priv,
 
 	soc_data = &cdm_hw->soc_info;
 	core = (struct cam_cdm *)cdm_hw->core_info;
+	if (!core)
+		return -EINVAL;
 	switch (cmd) {
 	case CAM_CDM_HW_INTF_CMD_SUBMIT_BL: {
 		struct cam_cdm_hw_intf_cmd_submit_bl *req;
@@ -490,20 +504,23 @@ int cam_cdm_process_cmd(void *hw_priv,
 			break;
 		}
 		req = (struct cam_cdm_hw_intf_cmd_submit_bl *)cmd_args;
-		if ((req->data->type < 0) ||
+		if ((!req->data) || (req->data->type < 0) ||
 			(req->data->type > CAM_CDM_BL_CMD_TYPE_KERNEL_IOVA)) {
 			CAM_ERR(CAM_CDM, "Invalid req bl cmd addr type=%d",
-				req->data->type);
+				req->data ? req->data->type : -1);
 			break;
 		}
 		idx = CAM_CDM_GET_CLIENT_IDX(req->handle);
+		mutex_lock(&cdm_hw->hw_mutex);
 		client = core->clients[idx];
 		if ((!client) || (req->handle != client->handle)) {
+			mutex_unlock(&cdm_hw->hw_mutex);
 			CAM_ERR(CAM_CDM, "Invalid client %pK hdl=%x", client,
 				req->handle);
 			break;
 		}
 		cam_cdm_get_client_refcount(client);
+		mutex_unlock(&cdm_hw->hw_mutex);
 		if ((req->data->flag == true) &&
 			(!client->data.cam_cdm_callback)) {
 			CAM_ERR(CAM_CDM,
@@ -569,17 +586,13 @@ int cam_cdm_process_cmd(void *hw_priv,
 			data->identifier, core->index);
 			break;
 		}
-		core->clients[idx] = kzalloc(sizeof(struct cam_cdm_client),
-			GFP_KERNEL);
-		if (!core->clients[idx]) {
+		client = kzalloc(sizeof(struct cam_cdm_client), GFP_KERNEL);
+		if (!client) {
 			mutex_unlock(&cdm_hw->hw_mutex);
 			rc = -ENOMEM;
 			break;
 		}
 
-		mutex_unlock(&cdm_hw->hw_mutex);
-		client = core->clients[idx];
-		mutex_init(&client->lock);
 		data->ops = core->ops;
 		if (core->id == CAM_CDM_VIRTUAL) {
 			data->cdm_version.major = 1;
@@ -589,12 +602,8 @@ int cam_cdm_process_cmd(void *hw_priv,
 			data->ops = cam_cdm_get_ops(0,
 					&data->cdm_version, true);
 			if (!data->ops) {
-				mutex_destroy(&client->lock);
-				mutex_lock(&cdm_hw->hw_mutex);
-				kfree(core->clients[idx]);
-				core->clients[idx] = NULL;
-				mutex_unlock(
-					&cdm_hw->hw_mutex);
+				kfree(client);
+				mutex_unlock(&cdm_hw->hw_mutex);
 				rc = -EPERM;
 				CAM_ERR(CAM_CDM, "Invalid ops for virtual cdm");
 				break;
@@ -603,8 +612,8 @@ int cam_cdm_process_cmd(void *hw_priv,
 			data->cdm_version = core->version;
 		}
 
-		cam_cdm_get_client_refcount(client);
-		mutex_lock(&client->lock);
+		mutex_init(&client->lock);
+		client->refcount = 1;
 		memcpy(&client->data, data,
 			sizeof(struct cam_cdm_acquire_data));
 		client->handle = CAM_CDM_CREATE_CLIENT_HANDLE(
@@ -613,9 +622,10 @@ int cam_cdm_process_cmd(void *hw_priv,
 					idx);
 		client->stream_on = false;
 		data->handle = client->handle;
+		core->clients[idx] = client;
 		CAM_DBG(CAM_CDM, "Acquired client=%s in hwidx=%d",
 			data->identifier, core->index);
-		mutex_unlock(&client->lock);
+		mutex_unlock(&cdm_hw->hw_mutex);
 		rc = 0;
 		break;
 	}
@@ -626,8 +636,8 @@ int cam_cdm_process_cmd(void *hw_priv,
 
 		if (sizeof(uint32_t) != arg_size) {
 			CAM_ERR(CAM_CDM,
-				"Invalid CDM cmd %d size=%x for handle=%x",
-				cmd, arg_size, *handle);
+				"Invalid CDM cmd %d size=%x",
+				cmd, arg_size);
 			return -EINVAL;
 		}
 		idx = CAM_CDM_GET_CLIENT_IDX(*handle);
@@ -664,9 +674,9 @@ int cam_cdm_process_cmd(void *hw_priv,
 
 		if (sizeof(uint32_t) != arg_size) {
 			CAM_ERR(CAM_CDM,
-				"Invalid CDM cmd %d size=%x for handle=%x",
-				cmd, arg_size, *handle);
-				return -EINVAL;
+				"Invalid CDM cmd %d size=%x",
+				cmd, arg_size);
+			return -EINVAL;
 		}
 		idx = CAM_CDM_GET_CLIENT_IDX(*handle);
 		mutex_lock(&cdm_hw->hw_mutex);
@@ -706,9 +716,9 @@ int cam_cdm_process_cmd(void *hw_priv,
 
 		if (sizeof(uint32_t) != arg_size) {
 			CAM_ERR(CAM_CDM,
-				"Invalid CDM cmd %d size=%x for handle=%x",
-				cmd, arg_size, *handle);
-				return -EINVAL;
+				"Invalid CDM cmd %d size=%x",
+				cmd, arg_size);
+			return -EINVAL;
 		}
 		idx = CAM_CDM_GET_CLIENT_IDX(*handle);
 		mutex_lock(&cdm_hw->hw_mutex);
@@ -749,9 +759,9 @@ int cam_cdm_process_cmd(void *hw_priv,
 
 		if (sizeof(uint32_t) != arg_size) {
 			CAM_ERR(CAM_CDM,
-				"Invalid CDM cmd %d size=%x for handle=%x",
-				cmd, arg_size, *handle);
-				return -EINVAL;
+				"Invalid CDM cmd %d size=%x",
+				cmd, arg_size);
+			return -EINVAL;
 		}
 
 		idx = CAM_CDM_GET_CLIENT_IDX(*handle);
@@ -794,17 +804,19 @@ int cam_cdm_process_cmd(void *hw_priv,
 
 		if (sizeof(uint32_t) != arg_size) {
 			CAM_ERR(CAM_CDM,
-				"Invalid CDM cmd %d size=%x for handle=%x",
-				cmd, arg_size, *handle);
-				return -EINVAL;
+				"Invalid CDM cmd %d size=%x",
+				cmd, arg_size);
+			return -EINVAL;
 		}
 
 		idx = CAM_CDM_GET_CLIENT_IDX(*handle);
+		mutex_lock(&cdm_hw->hw_mutex);
 		client = core->clients[idx];
 		if (!client) {
 			CAM_ERR(CAM_CDM,
 				"Client not present for handle %d",
 				*handle);
+			mutex_unlock(&cdm_hw->hw_mutex);
 			break;
 		}
 
@@ -812,21 +824,21 @@ int cam_cdm_process_cmd(void *hw_priv,
 			CAM_ERR(CAM_CDM,
 				"handle mismatch, client handle %d index %d received handle %d",
 				client->handle, idx, *handle);
+			mutex_unlock(&cdm_hw->hw_mutex);
 			break;
 		}
 
 		rc = cam_hw_cdm_hang_detect(cdm_hw, *handle);
+		mutex_unlock(&cdm_hw->hw_mutex);
 		break;
 	}
 	case CAM_CDM_HW_INTF_DUMP_DBG_REGS:
 	{
-		uint32_t *handle = cmd_args;
-
 		if (sizeof(uint32_t) != arg_size) {
 			CAM_ERR(CAM_CDM,
-				"Invalid CDM cmd %d size=%x for handle=0x%x",
-				cmd, arg_size, *handle);
-				return -EINVAL;
+				"Invalid CDM cmd %d size=%x",
+				cmd, arg_size);
+			return -EINVAL;
 		}
 
 		mutex_lock(&cdm_hw->hw_mutex);
