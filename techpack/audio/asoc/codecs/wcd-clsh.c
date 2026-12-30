@@ -46,7 +46,7 @@ static const char *mode_to_str(int mode)
 static const char *state_to_str(u8 state, char *buf, size_t buflen)
 {
 	int i;
-	int cnt = 0;
+	size_t cnt = 0; /* COS17_R9_W1B_WCD_CLSH_FIX */
 	/*
 	 * This array of strings should match with enum wcd_clsh_state_bit.
 	 */
@@ -57,8 +57,11 @@ static const char *state_to_str(u8 state, char *buf, size_t buflen)
 		"STATE_AUX",
 	};
 
+	if (!buf || !buflen)
+		return "";
+
 	if (state == WCD_CLSH_STATE_IDLE) {
-		snprintf(buf, buflen, "[STATE_IDLE]");
+		scnprintf(buf, buflen, "[STATE_IDLE]");
 		goto done;
 	}
 
@@ -66,16 +69,16 @@ static const char *state_to_str(u8 state, char *buf, size_t buflen)
 	for (i = 0; i < ARRAY_SIZE(states); i++) {
 		if (!(state & (1 << i)))
 			continue;
-		cnt = snprintf(buf, buflen - cnt - 1, "%s%s%s", buf,
-			       buf[0] == '\0' ? "[" : "|",
-			       states[i]);
+		cnt += scnprintf(buf + cnt, buflen - cnt, "%s%s",
+				 cnt == 0 ? "[" : "|",
+				 states[i]);
 	}
-	if (cnt > 0)
-		strlcat(buf + cnt, "]", buflen);
+	if (cnt > 0 && cnt < buflen)
+		scnprintf(buf + cnt, buflen - cnt, "]");
 
 done:
 	if (buf[0] == '\0')
-		snprintf(buf, buflen, "[STATE_UNKNOWN]");
+		scnprintf(buf, buflen, "[STATE_UNKNOWN]");
 	return buf;
 }
 
@@ -188,6 +191,12 @@ static void wcd_clsh_buck_ctrl(struct snd_soc_component *component,
 			       bool enable)
 {
 	/* enable/disable buck */
+	if (!enable && clsh_d->buck_users <= 0) {
+		dev_warn(component->dev,
+			 "%s: buck_users underflow prevented (%d)\n",
+			 __func__, clsh_d->buck_users);
+		return;
+	}
 	if ((enable && (++clsh_d->buck_users == 1)) ||
 	   (!enable && (--clsh_d->buck_users == 0))) {
 		snd_soc_component_update_bits(component,
@@ -220,6 +229,12 @@ static void wcd_clsh_flyback_ctrl(struct snd_soc_component *component,
 				  bool enable)
 {
 	/* enable/disable flyback */
+	if (!enable && clsh_d->flyback_users <= 0) {
+		dev_warn(component->dev,
+			 "%s: flyback_users underflow prevented (%d)\n",
+			 __func__, clsh_d->flyback_users);
+		return;
+	}
 	if ((enable && (++clsh_d->flyback_users == 1)) ||
 	   (!enable && (--clsh_d->flyback_users == 0))) {
 		snd_soc_component_update_bits(component,
@@ -508,6 +523,9 @@ void wcd_cls_h_fsm(struct snd_soc_component *component,
 	u8 old_state, new_state;
 	char msg0[128], msg1[128];
 
+	if (!component || !cdc_clsh_d)
+		return;
+
 	switch (clsh_event) {
 	case WCD_CLSH_EVENT_PRE_DAC:
 		old_state = cdc_clsh_d->state;
@@ -580,6 +598,9 @@ EXPORT_SYMBOL(wcd_cls_h_fsm);
 void wcd_cls_h_init(struct wcd_clsh_cdc_info *clsh)
 {
 	int i;
+
+	if (!clsh)
+		return;
 
 	clsh->state = WCD_CLSH_STATE_IDLE;
 
