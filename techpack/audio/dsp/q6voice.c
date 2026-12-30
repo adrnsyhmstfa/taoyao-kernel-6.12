@@ -3479,6 +3479,10 @@ static int voice_send_cvp_deregister_cal_cmd(struct voice_data *v)
 		goto done;
 	}
 
+	if (!common.cal_data[cal_index]) {
+		ret = -EINVAL;
+		goto done;
+	}
 	cal_block = cal_utils_get_only_cal_block(
 			common.cal_data[cal_index]);
 	if (cal_block == NULL) {
@@ -3717,7 +3721,7 @@ static int voice_map_memory_physical_cmd(struct voice_data *v,
 		goto fail;
 	}
 
-	if (!table_info->data) {
+	if (!table_info || !table_info->data) {
 		pr_err("%s: memory table is NULL.\n", __func__);
 		ret = -EINVAL;
 		goto fail;
@@ -3787,7 +3791,7 @@ static int voice_map_memory_physical_cmd(struct voice_data *v,
 				 msecs_to_jiffies(TIMEOUT_MS));
 	if (!ret) {
 		pr_err("%s: Command timeout\n", __func__);
-
+		ret = -ETIMEDOUT;
 		goto fail;
 	}
 	if (v->async_err > 0) {
@@ -4631,13 +4635,15 @@ static void voice_mic_break_work_fn(struct work_struct *work)
 	struct voice_data *v = container_of(work, struct voice_data,
 						voice_mic_break_work);
 
-	snprintf(event, sizeof(event), "MIC_BREAK_STATUS=%s",
+	scnprintf(event, sizeof(event), "MIC_BREAK_STATUS=%s",
 			v->mic_break_status ? "TRUE" : "FALSE");
 
 	mutex_lock(&common.common_lock);
-	ret = q6core_send_uevent(common.uevent_data, event);
-	if (ret)
-		pr_err("%s: Send UEvent %s failed :%d\n", __func__, event, ret);
+	if (common.uevent_data) {
+		ret = q6core_send_uevent(common.uevent_data, event);
+		if (ret)
+			pr_err("%s: Send UEvent %s failed :%d\n", __func__, event, ret);
+	}
 	mutex_unlock(&common.common_lock);
 }
 
@@ -5566,6 +5572,7 @@ static int voice_send_mvm_unmap_memory_physical_cmd(struct voice_data *v,
 				 msecs_to_jiffies(TIMEOUT_MS));
 	if (!ret) {
 		pr_err("%s: wait_event timeout %d\n", __func__, ret);
+		ret = -ETIMEDOUT;
 		goto fail;
 	}
 	if (v->async_err > 0) {
@@ -6972,8 +6979,9 @@ int voc_set_device_config(uint32_t session_id, uint8_t path_dir,
 {
 	struct voice_data *v = voice_get_session(session_id);
 
-	if (v == NULL) {
-		pr_err("%s: Invalid session_id 0x%x\n", __func__, session_id);
+	if (v == NULL || finfo == NULL) {
+		pr_err("%s: Invalid session_id 0x%x or finfo\n",
+		       __func__, session_id);
 
 		return -EINVAL;
 	}
@@ -7021,6 +7029,8 @@ EXPORT_SYMBOL(voc_set_device_config);
  */
 int voc_set_ext_ec_ref_media_fmt_info(struct media_format_info *finfo)
 {
+	if (!finfo)
+		return -EINVAL;
 	mutex_lock(&common.common_lock);
 	if (common.ec_ref_ext) {
 		common.ec_media_fmt_info.num_channels = finfo->num_channels;
@@ -7312,9 +7322,11 @@ int voc_disable_device(uint32_t session_id)
 		}
 		rtac_remove_voice(voice_get_cvs_handle(v));
 		voice_send_cvp_deregister_vol_cal_cmd(v);
-		mutex_lock(&common.cal_data[CVP_VOCPROC_CAL]->lock);
-		voice_send_cvp_deregister_cal_cmd(v);
-		mutex_unlock(&common.cal_data[CVP_VOCPROC_CAL]->lock);
+		if (common.cal_data[CVP_VOCPROC_CAL]) {
+			mutex_lock(&common.cal_data[CVP_VOCPROC_CAL]->lock);
+			voice_send_cvp_deregister_cal_cmd(v);
+			mutex_unlock(&common.cal_data[CVP_VOCPROC_CAL]->lock);
+		}
 		voice_send_cvp_deregister_dev_cfg_cmd(v);
 
 		/* Unload topology modules */
@@ -7854,7 +7866,7 @@ static int32_t qdsp_mvm_callback(struct apr_client_data *data, void *priv)
 	}
 
 	if (data->opcode == APR_BASIC_RSP_RESULT) {
-		if (data->payload_size >= sizeof(ptr[0]) * 2) {
+		if (data->payload && data->payload_size >= sizeof(ptr[0]) * 2) {
 			ptr = data->payload;
 
 			pr_debug("%x %x\n", ptr[0], ptr[1]);
@@ -7924,7 +7936,7 @@ static int32_t qdsp_mvm_callback(struct apr_client_data *data, void *priv)
 	} else if (data->opcode == VSS_IMEMORY_RSP_MAP) {
 		pr_debug("%s, Revd VSS_IMEMORY_RSP_MAP response\n", __func__);
 
-		if (data->payload_size < sizeof(ptr[0])) {
+		if (!data->payload || data->payload_size < sizeof(ptr[0])) {
 			pr_err("%s: payload has invalid size[%d]\n", __func__,
 			       data->payload_size);
 			return -EINVAL;
@@ -7996,7 +8008,7 @@ static int32_t qdsp_mvm_callback(struct apr_client_data *data, void *priv)
 	} else if (data->opcode == VSS_IVERSION_RSP_GET) {
 		pr_debug("%s: Received VSS_IVERSION_RSP_GET\n", __func__);
 
-		if (data->payload_size) {
+		if (data->payload && data->payload_size) {
 			min_payload_size = min_t(u32, (int)data->payload_size,
 					       CVD_VERSION_STRING_MAX_SIZE);
 			version_rsp =
@@ -8011,7 +8023,8 @@ static int32_t qdsp_mvm_callback(struct apr_client_data *data, void *priv)
 			wake_up(&v->mvm_wait);
 		}
 	} else if (data->opcode == VSS_ICOMMON_EVT_VOICE_ACTIVITY_UPDATE) {
-		if (data->payload_size == sizeof(struct vss_evt_voice_activity)) {
+		if (data->payload &&
+		    data->payload_size == sizeof(struct vss_evt_voice_activity)) {
 			voice_act_update =
 				(struct vss_evt_voice_activity *)
 				data->payload;
@@ -8162,9 +8175,9 @@ static int32_t qdsp_cvs_callback(struct apr_client_data *data, void *priv)
 				/* response will be returned as */
 				/* VSS_ICOMMON_RSP_GET_PARAM */
 				if (ptr[1] != 0) {
-					pr_err("%s: CVP get param error = %d, resuming\n",
+					pr_err("%s: CVS get param error = %d, resuming\n",
 						__func__, ptr[1]);
-					rtac_make_voice_callback(RTAC_CVP,
+					rtac_make_voice_callback(RTAC_CVS,
 						data->payload,
 						data->payload_size);
 				}
@@ -8291,7 +8304,7 @@ static int32_t qdsp_cvs_callback(struct apr_client_data *data, void *priv)
 		pr_debug("Send dec buf resp\n");
 	} else if (data->opcode == APR_RSP_ACCEPTED) {
 		ptr = data->payload;
-		if (ptr[0])
+		if (ptr && data->payload_size >= sizeof(uint32_t) && ptr[0])
 			pr_debug("%s: APR_RSP_ACCEPTED for 0x%x:\n",
 				 __func__, ptr[0]);
 	} else if (data->opcode == VSS_ISTREAM_EVT_NOT_READY) {
@@ -8302,6 +8315,8 @@ static int32_t qdsp_cvs_callback(struct apr_client_data *data, void *priv)
 		   data->opcode == VSS_ICOMMON_RSP_GET_PARAM_V3) {
 		pr_debug("%s: VSS_ICOMMON_RSP_GET_PARAM\n", __func__);
 		ptr = data->payload;
+		if (!ptr || data->payload_size < sizeof(uint32_t))
+			return -EINVAL;
 		if (ptr[0] != 0) {
 			pr_err("%s: VSS_ICOMMON_RSP_GET_PARAM returned error = 0x%x\n",
 			       __func__, ptr[0]);
@@ -8505,7 +8520,8 @@ static int32_t qdsp_cvp_callback(struct apr_client_data *data, void *priv)
 				wake_up(&v->cvp_wait);
 				break;
 			case VSS_ISOURCETRACK_CMD_GET_ACTIVITY:
-				if (!ptr[1]) {
+				if (!ptr[1] &&
+				    common.source_tracking_sh_mem.sh_mem_block.data) {
 					/* Read data from shared memory */
 					memcpy(&common.sourceTrackingResponse,
 					       common.source_tracking_sh_mem.
@@ -8562,6 +8578,8 @@ static int32_t qdsp_cvp_callback(struct apr_client_data *data, void *priv)
 		   data->opcode == VSS_ICOMMON_RSP_GET_PARAM_V3) {
 		pr_debug("%s: VSS_ICOMMON_RSP_GET_PARAM\n", __func__);
 		ptr = data->payload;
+		if (!ptr || data->payload_size < sizeof(uint32_t))
+			return -EINVAL;
 		if (ptr[0] != 0) {
 			pr_err("%s: VSS_ICOMMON_RSP_GET_PARAM returned error = 0x%x\n",
 			       __func__, ptr[0]);
@@ -8747,8 +8765,9 @@ int voc_send_cvp_start_vocpcm(uint32_t session_id,
 	struct voice_data *v = voice_get_session(session_id);
 	int i = 0;
 
-	if (v == NULL) {
-		pr_err("%s: v is NULL\n", __func__);
+	if (v == NULL || !vpcm_tp || no_of_tp > MAX_TAP_POINTS_SUPPORTED) {
+		pr_err("%s: invalid args v=%pK vpcm_tp=%pK no_of_tp=%u\n",
+		       __func__, v, vpcm_tp, no_of_tp);
 		ret = -EINVAL;
 		goto done;
 	}
@@ -8800,6 +8819,7 @@ int voc_send_cvp_start_vocpcm(uint32_t session_id,
 			msecs_to_jiffies(TIMEOUT_MS));
 	if (!ret) {
 		pr_err("%s: wait_event timeout\n", __func__);
+		ret = -ETIMEDOUT;
 		goto done;
 	}
 	if (v->async_err > 0) {
@@ -8869,6 +8889,7 @@ int voc_send_cvp_stop_vocpcm(uint32_t session_id)
 			msecs_to_jiffies(TIMEOUT_MS));
 	if (!ret) {
 		pr_err("%s: wait_event timeout\n", __func__);
+		ret = -ETIMEDOUT;
 		goto done;
 	}
 
@@ -8948,7 +8969,7 @@ int voc_send_cvp_vocpcm_push_buf_evt(uint32_t session_id,
 	u16 cvp_handle;
 	struct voice_data *v = voice_get_session(session_id);
 
-	if (v == NULL) {
+	if (v == NULL || push_buff_evt == NULL) {
 		pr_err("%s: v is NULL\n", __func__);
 		ret = -EINVAL;
 		goto done;
@@ -9200,7 +9221,7 @@ uint32_t voice_get_topology(uint32_t topology_idx)
 	mutex_lock(&common.cal_data[topology_idx]->lock);
 	cal_block = cal_utils_get_only_cal_block(
 		common.cal_data[topology_idx]);
-	if (cal_block == NULL) {
+	if (cal_block == NULL || cal_block->cal_info == NULL) {
 		pr_debug("%s: cal_block not found for cal index %x\n",
 			__func__, topology_idx);
 
@@ -9224,6 +9245,13 @@ int voice_set_topology_specific_info(struct voice_data *v,
 	int ret = 0;
 	uint32_t topo_channels;
 
+	if (!v || (topology_idx != CVP_VOC_RX_TOPOLOGY_CAL &&
+		   topology_idx != CVP_VOC_TX_TOPOLOGY_CAL)) {
+		pr_err("%s: invalid v or topology_idx %x\n",
+		       __func__, topology_idx);
+		ret = -EINVAL;
+		goto done;
+	}
 	if (common.cal_data[topology_idx] == NULL) {
 		pr_err("%s: cal type is NULL for cal index %x\n",
 			__func__, topology_idx);
@@ -9234,7 +9262,7 @@ int voice_set_topology_specific_info(struct voice_data *v,
 	mutex_lock(&common.cal_data[topology_idx]->lock);
 	cal_block = cal_utils_get_only_cal_block(
 		common.cal_data[topology_idx]);
-	if (cal_block == NULL) {
+	if (cal_block == NULL || cal_block->cal_info == NULL) {
 		pr_debug("%s: cal_block not found for cal index %x\n",
 			__func__, topology_idx);
 		ret = -EINVAL;
@@ -9545,7 +9573,6 @@ static int voice_init_cal_data(void)
 	return ret;
 err:
 	voice_delete_cal_data();
-	memset(&common, 0, sizeof(struct common_data));
 	return ret;
 }
 
@@ -9700,8 +9727,8 @@ static int voice_send_get_sound_focus_cmd(struct voice_data *v,
 
 	pr_debug("%s: Enter\n", __func__);
 
-	if (!v) {
-		pr_err("%s: v is NULL\n", __func__);
+	if (!v || !soundFocusData) {
+		pr_err("%s: v or soundFocusData is NULL\n", __func__);
 
 		ret = -EINVAL;
 		goto done;
@@ -9928,7 +9955,19 @@ static int voice_alloc_and_map_source_tracking_shared_memory(
 	if (ret) {
 		pr_err("%s: memory mapping failed %d\n",
 			__func__, ret);
-
+		if (common.source_tracking_sh_mem.sh_mem_block.dma_buf) {
+			msm_audio_ion_free(
+				common.source_tracking_sh_mem.sh_mem_block.dma_buf);
+			common.source_tracking_sh_mem.sh_mem_block.dma_buf = NULL;
+			common.source_tracking_sh_mem.sh_mem_block.data = NULL;
+		}
+		if (common.source_tracking_sh_mem.sh_mem_table.dma_buf) {
+			msm_audio_ion_free(
+				common.source_tracking_sh_mem.sh_mem_table.dma_buf);
+			common.source_tracking_sh_mem.sh_mem_table.dma_buf = NULL;
+			common.source_tracking_sh_mem.sh_mem_table.data = NULL;
+		}
+		common.source_tracking_sh_mem.mem_handle = 0;
 		ret = -EINVAL;
 		goto done;
 	}
@@ -9989,7 +10028,7 @@ static int voice_send_get_source_tracking_cmd(struct voice_data *v,
 
 	pr_debug("%s: Enter\n", __func__);
 
-	if (!v) {
+	if (!v || !sourceTrackingData) {
 		pr_err("%s: v is NULL\n", __func__);
 		return -EINVAL;
 	}
@@ -10309,14 +10348,21 @@ static int voice_set_cvp_param(struct voice_data *v,
 	void *apr_cvp;
 	int ret = 0;
 
+	if (!v) {
+		pr_err("%s: v is NULL\n", __func__);
+		return -EINVAL;
+	}
 	apr_cvp = common.apr_q6_cvp;
 	if (!apr_cvp) {
 		pr_err("%s: apr_cvp is NULL\n", __func__);
 		return -EINVAL;
 	}
 
-	if (param_data != NULL)
+	if (param_data != NULL) {
+		if (param_size > U16_MAX - pkt_size)
+			return -EINVAL;
 		pkt_size += param_size;
+	}
 	set_param = kzalloc(pkt_size, GFP_KERNEL);
 	if (!set_param)
 		return -ENOMEM;
@@ -10389,6 +10435,8 @@ static int voice_pack_and_set_cvp_param(struct voice_data *v,
 	u32 total_size = 0;
 	int ret = 0;
 
+	if (!v || param_hdr.param_size > U16_MAX - sizeof(union param_hdrs))
+		return -EINVAL;
 	total_size = sizeof(union param_hdrs) + param_hdr.param_size;
 	packed_data = kzalloc(total_size, GFP_KERNEL);
 	if (!packed_data)
@@ -10424,6 +10472,10 @@ static int voice_pack_and_set_cvs_ui_property(struct voice_data *v,
 	void *apr_cvs;
 	int ret = 0;
 
+	if (!v) {
+		pr_err("%s: v is NULL\n", __func__);
+		return -EINVAL;
+	}
 	apr_cvs = common.apr_q6_cvs;
 	if (!apr_cvs) {
 		pr_err("%s: apr_cvs is NULL\n", __func__);
@@ -10431,6 +10483,9 @@ static int voice_pack_and_set_cvs_ui_property(struct voice_data *v,
 	}
 
 	pkt_size = sizeof(struct vss_icommon_cmd_set_ui_property);
+	if (param_hdr.param_size >
+	    U16_MAX - pkt_size - sizeof(union param_hdrs))
+		return -EINVAL;
 	param_size = sizeof(union param_hdrs) + param_hdr.param_size;
 	total_size = pkt_size + param_size;
 	set_ui_property = kzalloc(total_size, GFP_KERNEL);
@@ -10576,7 +10631,8 @@ int __init voice_init(void)
 	 * before initializing the kobject.
 	 */
 	common.uevent_data->ktype.release = voc_release_uevent_data;
-	q6core_init_uevent_data(common.uevent_data, "q6voice_uevent");
+	if (q6core_init_uevent_data(common.uevent_data, "q6voice_uevent") < 0)
+		common.uevent_data = NULL;
 	common.mic_break_enable = false;
 
 	/* Initialize session id with vsid */
@@ -10645,9 +10701,13 @@ int __init voice_init(void)
 void voice_exit(void)
 {
 	int i;
+	for (i = 0; i < MAX_VOC_SESSIONS; i++)
+		cancel_work_sync(&common.voice[i].voice_mic_break_work);
 	q6core_destroy_uevent_data(common.uevent_data);
+	common.uevent_data = NULL;
 	voice_delete_cal_data();
 	free_cal_map_table();
+	free_rtac_map_table();
 	mutex_destroy(&common.common_lock);
 	for (i = 0; i < MAX_VOC_SESSIONS; i++)
 		mutex_destroy(&common.voice[i].lock);
