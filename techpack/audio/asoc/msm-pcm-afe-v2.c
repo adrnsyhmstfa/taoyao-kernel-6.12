@@ -172,7 +172,7 @@ static void pcm_afe_process_tx_pkt(uint32_t opcode,
 	uint64_t period_bytes;
 	uint64_t bytes_one_sec;
 
-	if (prtd == NULL)
+	if (prtd == NULL || !prtd->substream || !prtd->substream->runtime) /* COS17_R9_W2A_PCM_AFE_FIX */
 		return;
 	substream =  prtd->substream;
 	runtime = substream->runtime;
@@ -180,6 +180,8 @@ static void pcm_afe_process_tx_pkt(uint32_t opcode,
 	spin_lock_irqsave(&prtd->dsp_lock, dsp_flags);
 	switch (opcode) {
 	case AFE_EVENT_RT_PROXY_PORT_STATUS: {
+		if (!payload)
+			break;
 		event = (uint16_t)((0xFFFF0000 & payload[0]) >> 0x10);
 			switch (event) {
 			case AFE_EVENT_RTPORT_START: {
@@ -205,9 +207,10 @@ static void pcm_afe_process_tx_pkt(uint32_t opcode,
 						* runtime->channels * 2);
 					bytes_one_sec =
 						div_u64(bytes_one_sec, 1000);
-					prtd->poll_time =
-						div_u64(period_bytes,
-						bytes_one_sec);
+					if (bytes_one_sec)
+						prtd->poll_time =
+							div_u64(period_bytes,
+							bytes_one_sec);
 					pr_debug("prtd->poll_time: %d",
 							prtd->poll_time);
 				}
@@ -300,8 +303,9 @@ static void pcm_afe_process_rx_pkt(uint32_t opcode,
 				bytes_one_sec = (runtime->rate *
 						runtime->channels * 2);
 				bytes_one_sec = div_u64(bytes_one_sec, 1000);
-				prtd->poll_time =
-					div_u64(period_bytes, bytes_one_sec);
+				if (bytes_one_sec)
+					prtd->poll_time =
+						div_u64(period_bytes, bytes_one_sec);
 				pr_debug("prtd->poll_time : %d\n",
 					prtd->poll_time);
 			} else {
@@ -454,7 +458,9 @@ static int msm_afe_open(struct snd_soc_component *component, struct snd_pcm_subs
 	prtd->audio_client = q6afe_audio_client_alloc(prtd);
 	if (!prtd->audio_client) {
 		pr_debug("%s: Could not allocate memory\n", __func__);
+		runtime->private_data = NULL;
 		mutex_unlock(&prtd->lock);
+		mutex_destroy(&prtd->lock);
 		kfree(prtd);
 		return -ENOMEM;
 	}
@@ -632,10 +638,12 @@ static int msm_afe_copy(struct snd_soc_component *component,
 			unsigned long fbytes)
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
-	struct pcm_afe_info *prtd = runtime->private_data;
+	struct pcm_afe_info *prtd = runtime ? runtime->private_data : NULL;
 
 	int ret = 0;
 
+	if (!prtd)
+		return -EINVAL;
 	if (prtd->reset_event) {
 		pr_debug("%s: reset events received from ADSP, return error\n",
 			__func__);
@@ -670,6 +678,8 @@ static int msm_afe_close(struct snd_soc_component *component, struct snd_pcm_sub
 	rtd = substream->private_data;
 	dai = snd_soc_rtd_to_cpu(rtd, 0);
 	runtime = substream->runtime;
+	if (!runtime || !runtime->private_data)
+		return 0;
 	prtd = runtime->private_data;
 
 	mutex_lock(&prtd->lock);
@@ -705,10 +715,12 @@ static int msm_afe_close(struct snd_soc_component *component, struct snd_pcm_sub
 done:
 	pr_debug("%s: dai->id =%x\n", __func__, dai->id);
 	q6afe_audio_client_free(prtd->audio_client);
-	mutex_unlock(&prtd->lock);
-	prtd->prepared--;
-	kfree(prtd);
+	if (prtd->prepared > 0)
+		prtd->prepared--;
 	runtime->private_data = NULL;
+	mutex_unlock(&prtd->lock);
+	mutex_destroy(&prtd->lock);
+	kfree(prtd);
 	return 0;
 }
 static int msm_afe_prepare(struct snd_soc_component *component, struct snd_pcm_substream *substream)
@@ -789,6 +801,8 @@ static int msm_afe_hw_params(struct snd_soc_component *component,
 	int dir, rc;
 
 	pr_debug("%s:\n", __func__);
+	if (!prtd || !params_periods(params))
+		return -EINVAL;
 
 	mutex_lock(&prtd->lock);
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
