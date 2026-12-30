@@ -24,12 +24,16 @@ void mi_sde_crtc_update_layer_state(struct sde_crtc_state *cstate)
 
 	fod_sync_info = sde_crtc_get_property(cstate, CRTC_PROP_MI_FOD_SYNC_INFO);
 
-	for (i = 0; i < cstate->num_connectors; i++)
-		mi_sde_connector_update_layer_state(cstate->connectors[i], fod_sync_info);
+	for (i = 0; i < cstate->num_connectors && i < MAX_CONNECTORS; i++) { /* COS17_R8_W1A_MI_SDE_CRTC_FIX */
+		if (cstate->connectors[i])
+			mi_sde_connector_update_layer_state(cstate->connectors[i], fod_sync_info);
+	}
 }
 
 void mi_sde_crtc_install_properties(struct msm_property_info *property_info)
 {
+	if (!property_info)
+		return;
 	msm_property_install_range(property_info, "mi_fod_sync_info",
 			0x0, 0, U32_MAX, 0, CRTC_PROP_MI_FOD_SYNC_INFO);
 }
