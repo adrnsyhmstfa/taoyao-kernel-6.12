@@ -243,6 +243,9 @@ static bool wcd938x_mbhc_lock_sleep(struct wcd_mbhc *mbhc, bool lock)
 	struct snd_soc_component *component = mbhc->component;
 	struct wcd938x_priv *wcd938x = dev_get_drvdata(component->dev);
 
+	if (!wcd938x || !wcd938x->wakeup)
+		return false;
+
 	wcd938x->wakeup((void*)wcd938x, lock);
 
 	return true;
@@ -355,7 +358,7 @@ static int wcd938x_mbhc_micb_ctrl_threshold_mic(
 	struct wcd938x_pdata *pdata = dev_get_platdata(component->dev);
 	int rc, micb_mv;
 
-	if (micb_num != MIC_BIAS_2)
+	if (!pdata || micb_num != MIC_BIAS_2)
 		return -EINVAL;
 	/*
 	 * If device tree micbias level is already above the minimum
@@ -377,7 +380,7 @@ static inline void wcd938x_mbhc_get_result_params(struct wcd938x_priv *wcd938x,
 						int32_t *zdet)
 {
 	int i;
-	int val, val1;
+	int val = 0, val1 = 0;
 	s16 c1;
 	s32 x1, d1;
 	int32_t denom;
@@ -407,6 +410,8 @@ static inline void wcd938x_mbhc_get_result_params(struct wcd938x_priv *wcd938x,
 			__func__, c1, x1);
 		goto ramp_down;
 	}
+	if (noff >= ARRAY_SIZE(minCode_param))
+		goto ramp_down;
 	d1 = d1_a[c1];
 	denom = (x1 * d1) - (1 << (14 - noff));
 	if (denom > 0)
@@ -864,7 +869,7 @@ static int wcd938x_get_hph_type(struct snd_kcontrol *kcontrol,
 static int wcd938x_hph_impedance_get(struct snd_kcontrol *kcontrol,
 				   struct snd_ctl_elem_value *ucontrol)
 {
-	uint32_t zl, zr;
+	uint32_t zl = 0, zr = 0;
 	bool hphr;
 	struct soc_mixer_control *mc;
 	struct snd_soc_component *component =
@@ -1064,8 +1069,8 @@ int wcd938x_mbhc_init(struct wcd938x_mbhc **mbhc,
 	int ret = 0;
 	struct wcd938x_pdata *pdata;
 
-	if (!component) {
-		pr_err("%s: component is NULL\n", __func__);
+	if (!mbhc || !component) {
+		pr_err("%s: mbhc or component is NULL\n", __func__);
 		return -EINVAL;
 	}
 
@@ -1141,6 +1146,7 @@ void wcd938x_mbhc_deinit(struct snd_soc_component *component)
 	if (wcd938x_mbhc) {
 		wcd_mbhc_deinit(&wcd938x_mbhc->wcd_mbhc);
 		devm_kfree(component->dev, wcd938x_mbhc);
+		wcd938x->mbhc = NULL;
 	}
 }
 EXPORT_SYMBOL(wcd938x_mbhc_deinit);
