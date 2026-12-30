@@ -1886,8 +1886,6 @@ static int qti_flash_led_register_device(struct qti_flash_led *led,
 	if (led->led_fault_irq < 0)
 		pr_debug("led-fault-irq not used\n");
 
-	flashlight_num_fnodes_torch = 0;
-	flashlight_num_snodes = 0;
 	for_each_available_child_of_node(node, temp) {
 		rc = of_property_read_string(temp, "label", &label);
 		if (rc < 0) {
