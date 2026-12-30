@@ -260,6 +260,8 @@ int snd_pcm_add_soft_volume_ctls(struct snd_pcm *pcm, int stream,
 		.info = pcm_soft_volume_ctl_info,
 	};
 
+	if (!pcm || stream < 0 || stream > SNDRV_PCM_STREAM_LAST) /* COS17_R9_W2B_MSM_PCM_ROUTING_V2_FIX */
+		return -EINVAL;
 	info = kzalloc(sizeof(*info), GFP_KERNEL);
 	if (!info)
 		return -ENOMEM;
@@ -291,9 +293,8 @@ int snd_pcm_add_soft_volume_ctls(struct snd_pcm *pcm, int stream,
 	info->kctl->private_free = pcm_soft_volume_ctl_private_free;
 	err = snd_ctl_add(pcm->card, info->kctl);
 	if (err < 0) {
-		kfree(info);
 		kfree(knew.name);
-		return -ENOMEM;
+		return err;
 	}
 	if (info_ret)
 		*info_ret = info;
@@ -348,6 +349,8 @@ int snd_pcm_add_volume_ctls(struct snd_pcm *pcm, int stream,
 		.info = pcm_volume_ctl_info,
 	};
 
+	if (!pcm || stream < 0 || stream > SNDRV_PCM_STREAM_LAST)
+		return -EINVAL;
 	info = kzalloc(sizeof(*info), GFP_KERNEL);
 	if (!info)
 		return -ENOMEM;
@@ -380,9 +383,8 @@ int snd_pcm_add_volume_ctls(struct snd_pcm *pcm, int stream,
 	info->kctl->private_free = pcm_volume_ctl_private_free;
 	err = snd_ctl_add(pcm->card, info->kctl);
 	if (err < 0) {
-		kfree(info);
 		kfree(knew.name);
-		return -ENOMEM;
+		return err;
 	}
 	if (info_ret)
 		*info_ret = info;
@@ -1385,7 +1387,7 @@ static int last_be_id_configured[MSM_FRONTEND_DAI_MAX][MAX_SESSION_TYPES];
 void msm_pcm_routing_get_bedai_info(int be_idx,
 				    struct msm_pcm_routing_bdai_data *be_dai)
 {
-	if (be_idx >= 0 && be_idx < MSM_BACKEND_DAI_MAX)
+	if (be_dai && be_idx >= 0 && be_idx < MSM_BACKEND_DAI_MAX)
 		memcpy(be_dai, &msm_bedais[be_idx],
 		       sizeof(struct msm_pcm_routing_bdai_data));
 }
@@ -1394,7 +1396,8 @@ void msm_pcm_routing_get_bedai_info(int be_idx,
 void msm_pcm_routing_get_fedai_info(int fe_idx, int sess_type,
 				    struct msm_pcm_routing_fdai_data *fe_dai)
 {
-	if ((sess_type == SESSION_TYPE_TX) || (sess_type == SESSION_TYPE_RX))
+	if (fe_dai && fe_idx >= 0 && fe_idx < MSM_FRONTEND_DAI_MAX &&
+	    ((sess_type == SESSION_TYPE_TX) || (sess_type == SESSION_TYPE_RX)))
 		memcpy(fe_dai, &fe_dai_map[fe_idx][sess_type],
 		       sizeof(struct msm_pcm_routing_fdai_data));
 }
@@ -1457,9 +1460,9 @@ static bool is_mm_lsm_fe_id(int fe_id)
 {
 	bool rc = true;
 
-	if (fe_id >= MSM_FRONTEND_DAI_MM_MAX_ID &&
+	if (fe_id < 0 || (fe_id >= MSM_FRONTEND_DAI_MM_MAX_ID &&
 		((fe_id < MSM_FRONTEND_DAI_LSM1) ||
-		 (fe_id > MSM_FRONTEND_DAI_LSM8))) {
+		 (fe_id > MSM_FRONTEND_DAI_LSM8)))) {
 		rc = false;
 	}
 	return rc;
@@ -1519,9 +1522,11 @@ int msm_pcm_routing_send_chmix_cfg(int fe_id, int ip_channel_cnt,
 		return -EINVAL;
 	}
 
-	if (ch_wght_coeff == NULL) {
-		pr_err("%s: Null channel weightage coefficients passed\n",
-			__func__);
+	if (ch_wght_coeff == NULL ||
+	    (session_type != SESSION_TYPE_RX &&
+	     session_type != SESSION_TYPE_TX)) {
+		pr_err("%s: Invalid channel weightage or session_type %d\n",
+			__func__, session_type);
 		return -EINVAL;
 	}
 
@@ -1538,7 +1543,7 @@ int msm_pcm_routing_send_chmix_cfg(int fe_id, int ip_channel_cnt,
 				session_copp_map[fe_id][session_type][be_index];
 			if (!test_bit(idx, &copp))
 				continue;
-			msm_qti_pp_send_chmix_cfg_cmd(port_id, idx,
+			rc = msm_qti_pp_send_chmix_cfg_cmd(port_id, idx,
 						session_id, ip_channel_cnt,
 						op_channel_cnt, ch_wght_coeff,
 						session_type, stream_type);
@@ -1615,6 +1620,17 @@ int msm_pcm_routing_set_stream_ec_ref_chmix_cfg(
 
 	if (cfg_data == NULL) {
 		pr_err("%s: Received NULL pointer for cfg_data\n", __func__);
+		ret = -EINVAL;
+		goto done;
+	}
+
+	if (cfg_data->input_channel < 0 ||
+	    cfg_data->input_channel > ADM_MAX_CHANNELS ||
+	    cfg_data->output_channel < 0 ||
+	    cfg_data->output_channel > ADM_MAX_CHANNELS) {
+		pr_err("%s: Invalid channels in %d out %d\n",
+		       __func__, cfg_data->input_channel,
+		       cfg_data->output_channel);
 		ret = -EINVAL;
 		goto done;
 	}
@@ -1975,7 +1991,7 @@ static void msm_pcm_routing_build_matrix(int fedai_id, int sess_type,
 		   (msm_bedais[i].active) &&
 		   (test_bit(fedai_id, &msm_bedais[i].fe_sessions[0]))) {
 			int port_id = get_port_id(msm_bedais[i].port_id);
-			for (j = 0; j < MAX_COPPS_PER_PORT; j++) {
+			for (j = 0; j < MAX_COPPS_PER_PORT && num_copps < MAX_COPPS_PER_PORT; j++) {
 				unsigned long copp =
 				      session_copp_map[fedai_id][sess_type][i];
 				if (test_bit(j, &copp)) {
@@ -2013,7 +2029,7 @@ void msm_pcm_routing_reg_psthr_stream(int fedai_id, int dspst_id,
 	int i, session_type, path_type, port_type;
 	u32 mode = 0;
 
-	if (fedai_id >= MSM_FRONTEND_DAI_MM_MAX_ID) {
+	if (fedai_id < 0 || fedai_id >= MSM_FRONTEND_DAI_MM_MAX_ID) {
 		/* bad ID assigned in machine driver */
 		pr_err("%s: bad MM ID\n", __func__);
 		return;
@@ -2246,7 +2262,7 @@ int msm_pcm_routing_reg_phy_compr_stream(int fe_id, int perf_mode,
 				adm_copp_mfc_cfg(port_id, copp_idx,
 					msm_bedais[i].sample_rate);
 
-			for (j = 0; j < MAX_COPPS_PER_PORT; j++) {
+			for (j = 0; j < MAX_COPPS_PER_PORT && num_copps < MAX_COPPS_PER_PORT; j++) {
 				unsigned long copp =
 				session_copp_map[fe_id][session_type][i];
 				if (test_bit(j, &copp)) {
@@ -2535,10 +2551,13 @@ bool msm_pcm_routing_get_portid_copp_idx(int fe_id,
 
 	pr_debug("%s:fe_id[%d] sess_type [%d]\n",
 		 __func__, fe_id, session_type);
-	if (!is_mm_lsm_fe_id(fe_id)) {
+	if (!is_mm_lsm_fe_id(fe_id) || !port || !copp_idx ||
+	    (session_type != SESSION_TYPE_RX &&
+	     session_type != SESSION_TYPE_TX)) {
 		/* bad ID assigned in machine driver */
-		pr_err("%s: bad MM ID %d\n", __func__, fe_id);
-		return -EINVAL;
+		pr_err("%s: bad MM ID %d or session_type %d\n",
+		       __func__, fe_id, session_type);
+		return false;
 	}
 
 	for (be_index = 0; be_index < MSM_BACKEND_DAI_MAX; be_index++) {
@@ -2577,7 +2596,7 @@ int msm_pcm_routing_reg_phy_stream(int fedai_id, int perf_mode,
 	uint32_t copp_token = 0;
 	int copp_perf_mode = 0;
 
-	if (fedai_id >= MSM_FRONTEND_DAI_MM_MAX_ID) {
+	if (fedai_id < 0 || fedai_id >= MSM_FRONTEND_DAI_MM_MAX_ID) {
 		/* bad ID assigned in machine driver */
 		pr_err("%s: bad MM ID %d\n", __func__, fedai_id);
 		return -EINVAL;
@@ -2703,7 +2722,7 @@ int msm_pcm_routing_reg_phy_stream(int fedai_id, int perf_mode,
 				adm_copp_mfc_cfg(port_id, copp_idx,
 					msm_bedais[i].sample_rate);
 
-			for (j = 0; j < MAX_COPPS_PER_PORT; j++) {
+			for (j = 0; j < MAX_COPPS_PER_PORT && num_copps < MAX_COPPS_PER_PORT; j++) {
 				unsigned long copp =
 				    session_copp_map[fedai_id][session_type][i];
 				if (test_bit(j, &copp)) {
@@ -2829,9 +2848,9 @@ static bool msm_pcm_routing_route_is_set(u16 be_id, u16 fe_id)
 {
 	bool rc = false;
 
-	if (!is_mm_lsm_fe_id(fe_id)) {
+	if (be_id >= MSM_BACKEND_DAI_MAX || !is_mm_lsm_fe_id(fe_id)) {
 		/* recheck FE ID in the mixer control defined in this file */
-		pr_err("%s: bad MM ID\n", __func__);
+		pr_err("%s: bad BE/MM ID\n", __func__);
 		return rc;
 	}
 
@@ -2853,6 +2872,10 @@ static void msm_pcm_routing_process_audio(u16 reg, u16 val, int set)
 	int copp_perf_mode = 0;
 
 	pr_debug("%s: reg %x val %x set %x\n", __func__, reg, val, set);
+	if (reg >= MSM_BACKEND_DAI_MAX) {
+		pr_err("%s: invalid BE id %u\n", __func__, reg);
+		return;
+	}
 
 	if (val == MSM_FRONTEND_DAI_DTMF_RX &&
 		afe_get_port_type(msm_bedais[reg].port_id) ==
@@ -3838,7 +3861,7 @@ static int msm_routing_lsm_port_put(struct snd_kcontrol *kcontrol,
 	int lsm_port_idx = 0;
 	u8 fe_idx = 0;
 
-	if (mux >= e->items) {
+	if (mux < 0 || mux >= e->items) {
 		pr_err("%s: Invalid mux value %d\n", __func__, mux);
 		return -EINVAL;
 	}
@@ -3921,16 +3944,17 @@ static int msm_routing_lsm_func_get(struct snd_kcontrol *kcontrol,
 	enum afe_mad_type mad_type;
 
 	pr_debug("%s: id name %s\n", __func__, kcontrol->id.name);
-	for (i = 0; i < ARRAY_SIZE(lsm_port_text); i++)
-		if (!strnstr(kcontrol->id.name, lsm_port_text[i],
+	for (i = 1; i < ARRAY_SIZE(lsm_port_text); i++)
+		if (strnstr(kcontrol->id.name, lsm_port_text[i],
 			    strlen(lsm_port_text[i])))
 			break;
 
-	if (i-- == ARRAY_SIZE(lsm_port_text)) {
+	if (i == ARRAY_SIZE(lsm_port_text)) {
 		pr_warn("%s: Invalid id name %s\n", __func__,
 			kcontrol->id.name);
 		return -EINVAL;
 	}
+	i--;
 
 	port_id = i * 2 + 1 + SLIMBUS_0_RX;
 
@@ -4186,6 +4210,10 @@ static int msm_routing_get_port_mixer(struct snd_kcontrol *kcontrol,
 	struct soc_mixer_control *mc =
 	(struct soc_mixer_control *)kcontrol->private_value;
 
+	if (mc->shift >= MSM_BACKEND_DAI_MAX ||
+	    mc->rshift >= MSM_BACKEND_DAI_MAX)
+		return -EINVAL;
+
 	idx = mc->rshift/(sizeof(msm_bedais[mc->shift].port_sessions[0]) * 8);
 	shift = mc->rshift%(sizeof(msm_bedais[mc->shift].port_sessions[0]) * 8);
 
@@ -4212,6 +4240,10 @@ static int msm_routing_put_port_mixer(struct snd_kcontrol *kcontrol,
 	int idx = 0, shift = 0;
 	struct soc_mixer_control *mc =
 		(struct soc_mixer_control *)kcontrol->private_value;
+
+	if (mc->shift >= MSM_BACKEND_DAI_MAX ||
+	    mc->rshift >= MSM_BACKEND_DAI_MAX)
+		return -EINVAL;
 
 	idx = mc->rshift/(sizeof(msm_bedais[mc->shift].port_sessions[0]) * 8);
 	shift = mc->rshift%(sizeof(msm_bedais[mc->shift].port_sessions[0]) * 8);
@@ -6659,6 +6691,9 @@ struct msm_asm_config capture_cfg[] = {
 int msm_pcm_asm_cfg_get(int fe_id, int mode)
 {
 	int format = 0;
+
+	if (fe_id < 0 || fe_id >= MSM_FRONTEND_DAI_MAX)
+		return 0;
 	if (mode == MSM_ASM_PLAYBACK_MODE) {
 		format = playback_cfg[fe_id].bit_format;
 	}
@@ -6988,7 +7023,7 @@ static int msm_routing_ext_ec_put(struct snd_kcontrol *kcontrol,
 	uint16_t ext_ec_ref_port_id;
 	struct snd_soc_dapm_update *update = NULL;
 
-	if (mux >= e->items) {
+	if (mux < 0 || mux >= e->items) {
 		pr_err("%s: Invalid mux value %d\n", __func__, mux);
 		return -EINVAL;
 	}
@@ -33052,6 +33087,11 @@ static int msm_audio_sound_focus_derive_port_id(struct snd_kcontrol *kcontrol,
 	 * where the prefix is "Sound Focus Audio Tx ". Skip the prefix
 	 * and compare the string with the backend name to derive the port id.
 	 */
+	if (strncmp(kcontrol->id.name, prefix, strlen(prefix))) {
+		ret = -EINVAL;
+		goto done;
+	}
+
 	if (!strcmp(kcontrol->id.name + strlen(prefix),
 					"SLIMBUS_0")) {
 		*port_id = SLIMBUS_0_TX;
@@ -33537,13 +33577,13 @@ static int spkr_prot_put_vi_lch_port(struct snd_kcontrol *kcontrol,
 	struct snd_ctl_elem_value *ucontrol)
 {
 	int ret = 0;
+	unsigned int item = ucontrol->value.enumerated.item[0];
 	struct soc_enum *e = (struct soc_enum *)kcontrol->private_value;
 
-	pr_debug("%s item is %d\n", __func__,
-		   ucontrol->value.enumerated.item[0]);
+	pr_debug("%s item is %u\n", __func__, item);
 	mutex_lock(&routing_lock);
-	vi_lch_port = ucontrol->value.enumerated.item[0];
-	if (vi_lch_port < e->items) {
+	if (item < e->items) {
+		vi_lch_port = item;
 		pr_debug("%s RX DAI ID %d TX DAI id %d\n",
 			__func__, e->shift_l, e->values[vi_lch_port]);
 		if (e->shift_l < MSM_BACKEND_DAI_MAX &&
@@ -33574,13 +33614,13 @@ static int spkr_prot_put_vi_rch_port(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
 	int ret = 0;
+	unsigned int item = ucontrol->value.enumerated.item[0];
 	struct soc_enum *e = (struct soc_enum *)kcontrol->private_value;
 
-	pr_debug("%s item is %d\n", __func__,
-			ucontrol->value.enumerated.item[0]);
+	pr_debug("%s item is %u\n", __func__, item);
 	mutex_lock(&routing_lock);
-	vi_rch_port = ucontrol->value.enumerated.item[0];
-	if (vi_rch_port < e->items) {
+	if (item < e->items) {
+		vi_rch_port = item;
 		pr_debug("%s RX DAI ID %d TX DAI id %d\n",
 				__func__, e->shift_l, e->values[vi_rch_port]);
 		if (e->shift_l < MSM_BACKEND_DAI_MAX &&
@@ -43066,6 +43106,9 @@ static int msm_routing_send_device_pp_params(int port_id, int copp_idx,
 		return -EINVAL;
 	}
 
+	if (fe_id < 0 || fe_id >= MSM_FRONTEND_DAI_MAX)
+		return -EINVAL;
+
 	session_type =
 		(afe_get_port_type(port_id) == MSM_AFE_PORT_TYPE_RX) ?
 		SESSION_TYPE_RX : SESSION_TYPE_TX;
@@ -43100,27 +43143,18 @@ static int msm_routing_send_device_pp_params(int port_id, int copp_idx,
 static uint32_t msm_routing_get_topology(size_t data_size, void *data)
 {
 	uint32_t topology = NULL_COPP_TOPOLOGY;
-	void *cal_info = NULL;
-	uint32_t size = 0;
+	struct audio_cal_info_adm_top cal_info;
 
 	/* Retrieve cal_info size from cal data*/
-	if (data_size < sizeof(struct audio_cal_type_basic) +
+	if (!data || data_size < sizeof(struct audio_cal_type_basic) +
 			sizeof(struct audio_cal_info_adm_top)) {
-		pr_err("%s: Invalid data size: %zd\n", __func__, data_size);
+		pr_err("%s: Invalid data or size: %zd\n", __func__, data_size);
 		goto done;
 	}
-	size = data_size - sizeof(struct audio_cal_type_basic);
-	cal_info = kzalloc(size, GFP_KERNEL);
-
-	if (!cal_info)
-		goto done;
-
-	memcpy(cal_info,
-		((uint8_t *)data + sizeof(struct audio_cal_type_basic)), size);
-
-	topology = ((struct audio_cal_info_adm_top *)cal_info)->topology;
-	kfree(cal_info);
-	cal_info = NULL;
+	memcpy(&cal_info,
+		((uint8_t *)data + sizeof(struct audio_cal_type_basic)),
+		sizeof(cal_info));
+	topology = cal_info.topology;
 
 done:
 	pr_debug("%s: Using topology %d\n", __func__, topology);
@@ -43195,7 +43229,7 @@ static int msm_routing_put_device_pp_params_mixer(struct snd_kcontrol *kcontrol,
 		SESSION_TYPE_RX : SESSION_TYPE_TX;
 
 	for_each_set_bit(i, &msm_bedais[be_idx].fe_sessions[0],
-				MSM_FRONTEND_DAI_MM_SIZE) {
+				MSM_FRONTEND_DAI_MAX) {
 		if ((fe_dai_map[i][session_type].passthr_mode == LEGACY_PCM) ||
 			(fe_dai_map[i][session_type].passthr_mode == LISTEN))
 			compr_passthr_mode = false;
@@ -43503,7 +43537,7 @@ static int msm_routing_stereo_channel_reverse_control_put(
 			continue;
 
 		for_each_set_bit(i, &msm_bedais[be_index].fe_sessions[0],
-				MSM_FRONTEND_DAI_MM_SIZE) {
+				MSM_FRONTEND_DAI_MAX) {
 			copp = session_copp_map[i][SESSION_TYPE_RX][be_index];
 			for (idx = 0; idx < MAX_COPPS_PER_PORT; idx++) {
 				if (!test_bit(idx, &copp))
@@ -43723,7 +43757,7 @@ static bool asrc_module_exists_in_config(int idx, struct asrc_module_config_para
 	struct asrc_module_config_node *config_node = NULL;
 	struct list_head *ptr, *next;
 
-	if (!params)
+	if (!params || idx < 0 || idx >= DRIFT_SRC_MAX)
 		return false;
 
 	mutex_lock(&asrc_cfg[idx].lock);
@@ -43744,7 +43778,7 @@ static int asrc_del_modules_from_config(int idx, struct asrc_module_config_param
 	struct asrc_module_config_node *config_node = NULL;
 	struct list_head *ptr, *next;
 
-	if (!params)
+	if (!params || idx < 0 || idx >= DRIFT_SRC_MAX)
 		return -EINVAL;
 
 	mutex_lock(&asrc_cfg[idx].lock);
@@ -43779,7 +43813,7 @@ static bool asrc_module_and_port_exists_in_config(int idx,
 	struct asrc_module_config_node *config_node = NULL;
 	struct list_head *ptr, *next;
 
-	if (!params)
+	if (!params || idx < 0 || idx >= DRIFT_SRC_MAX)
 		return false;
 
 	mutex_lock(&asrc_cfg[idx].lock);
@@ -43800,7 +43834,7 @@ static int asrc_add_module_and_port_to_config(int idx,
 {
 	struct asrc_module_config_node *config_node = NULL;
 
-	if (!params)
+	if (!params || idx < 0 || idx >= DRIFT_SRC_MAX)
 		return -EINVAL;
 
 	/* asrc module does not exist, create a new node */
@@ -43842,6 +43876,14 @@ static int asrc_get_module_location(struct asrc_module_config_params *params,
 	fe_id = params->fe_id;
 	dir = params->dir;
 	be_id = params->be_id;
+	if (fe_id < 0 || fe_id >= MSM_FRONTEND_DAI_MAX ||
+	    dir < 0 || dir >= MAX_SESSION_TYPES ||
+	    be_id < 0 || be_id >= MSM_BACKEND_DAI_MAX) {
+		pr_err("%s: Out of bounds fe=%d dir=%d be=%d\n",
+		       __func__, fe_id, dir, be_id);
+		ret = -EINVAL;
+		goto done;
+	}
 	bedai = &msm_bedais[be_id];
 
 	port_type = (dir == SESSION_TYPE_RX) ? MSM_AFE_PORT_TYPE_RX :
@@ -43945,9 +43987,11 @@ static int asrc_enable_module(struct asrc_module_config_params *params)
 	int copp_idx = -1;
 
 	ret = asrc_get_module_location(params, &copp_idx, &port_id);
-	if (ret) {
+	if (ret || port_id < 0 || copp_idx < 0) {
 		pr_err("%s: Failed to get module copp_idx, ret=%d\n",
 			__func__, ret);
+		if (!ret)
+			ret = -EINVAL;
 		goto done;
 	}
 
@@ -43982,9 +44026,11 @@ static int asrc_put_drift_to_module(
 	int copp_idx = -1;
 
 	ret = asrc_get_module_location(params, &copp_idx, &port_id);
-	if (ret) {
+	if (ret || port_id < 0 || copp_idx < 0) {
 		pr_err("%s: Failed to get module copp_idx, ret=%d\n",
 			__func__, ret);
+		if (!ret)
+			ret = -EINVAL;
 		goto done;
 	}
 
@@ -44150,11 +44196,11 @@ static int msm_dai_q6_asrc_config_put(
 	be_id = msm_pcm_get_be_id_from_port_id(be_afe & ~0x0100);
 
 	/* validate parameters */
-	if (enable >= ENABLE_ASRC_MAX
-		|| fe_id >= MSM_FRONTEND_DAI_MAX
-		|| dir >= MAX_SESSION_TYPES
-		|| be_id >= MSM_BACKEND_DAI_MAX
-		|| m_io >= MODULE_PORT_MAX) {
+	if (enable < 0 || enable >= ENABLE_ASRC_MAX
+		|| fe_id < 0 || fe_id >= MSM_FRONTEND_DAI_MAX
+		|| dir < 0 || dir >= MAX_SESSION_TYPES
+		|| be_id < 0 || be_id >= MSM_BACKEND_DAI_MAX
+		|| m_io < 0 || m_io >= MODULE_PORT_MAX) {
 		pr_err("%s:Invalid input param: enable=%d, fe_id=%d, dir=%d, \
 			be_id=%d, m_io=%d, param=0x%x\n", __func__, enable,
 			fe_id, dir, be_id, m_io, param);
@@ -44615,7 +44661,7 @@ int msm_routing_check_backend_enabled(int fedai_id)
 {
 	int i;
 
-	if (fedai_id >= MSM_FRONTEND_DAI_MM_MAX_ID) {
+	if (fedai_id < 0 || fedai_id >= MSM_FRONTEND_DAI_MM_MAX_ID) {
 		/* bad ID assigned in machine driver */
 		pr_err("%s: bad MM ID\n", __func__);
 		return 0;
@@ -44732,11 +44778,12 @@ int __init msm_soc_routing_platform_init(void)
 
 void msm_soc_routing_platform_exit(void)
 {
+	platform_driver_unregister(&msm_routing_pcm_driver);
+	afe_set_routing_callback(NULL);
 	asrc_drift_deinit();
 	msm_routing_delete_cal_data();
 	memset(&be_dai_name_table, 0, sizeof(be_dai_name_table));
 	mutex_destroy(&routing_lock);
-	platform_driver_unregister(&msm_routing_pcm_driver);
 }
 
 MODULE_DESCRIPTION("MSM routing platform driver");
