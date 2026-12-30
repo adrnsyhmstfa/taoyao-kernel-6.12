@@ -451,8 +451,11 @@ static void hpcm_free_allocated_mem(struct hpcm_drv *prtd)
 	phys_addr_t paddr = 0;
 	struct tap_point *txtp = NULL;
 	struct tap_point *rxtp = NULL;
-	struct session *sess = NULL;
+	struct session *sess = NULL; /* COS17_R9_W2A_PCM_HOST_VOICE_FIX */
 
+	if (prtd->mixer_conf.sess_indx < VOICE_INDEX ||
+	    prtd->mixer_conf.sess_indx >= MAX_SESSION)
+		return;
 	sess = &prtd->session[prtd->mixer_conf.sess_indx];
 	txtp = &sess->tx_tap_point;
 	rxtp = &sess->rx_tap_point;
@@ -488,13 +491,15 @@ static void hpcm_unmap_and_free_shared_memory(struct hpcm_drv *prtd)
 	phys_addr_t paddr = 0;
 	char *sess_name = hpcm_get_sess_name(prtd->mixer_conf.sess_indx);
 
-	if (prtd->mixer_conf.sess_indx >= 0)
+	if (prtd->mixer_conf.sess_indx >= VOICE_INDEX &&
+	    prtd->mixer_conf.sess_indx < MAX_SESSION)
 		paddr = prtd->session[prtd->mixer_conf.sess_indx].sess_paddr;
 	else
 		paddr = 0;
 
 	if (paddr) {
-		voc_send_cvp_unmap_vocpcm_memory(voc_get_session_id(sess_name));
+		if (sess_name)
+			voc_send_cvp_unmap_vocpcm_memory(voc_get_session_id(sess_name));
 		hpcm_free_allocated_mem(prtd);
 	} else {
 		pr_debug("%s, paddr = 0, nothing to unmap/free\n", __func__);
@@ -507,6 +512,9 @@ static int hpcm_map_vocpcm_memory(struct hpcm_drv *prtd)
 	char *sess_name = hpcm_get_sess_name(prtd->mixer_conf.sess_indx);
 	struct session *sess = NULL;
 
+	if (prtd->mixer_conf.sess_indx < VOICE_INDEX ||
+	    prtd->mixer_conf.sess_indx >= MAX_SESSION || !sess_name)
+		return -EINVAL;
 	sess = &prtd->session[prtd->mixer_conf.sess_indx];
 
 	ret = voc_send_cvp_map_vocpcm_memory(voc_get_session_id(sess_name),
@@ -612,9 +620,19 @@ static int hpcm_start_vocpcm(char *pcm_id, struct hpcm_drv *prtd,
 	if (prtd->mixer_conf.tx.enable)
 		no_of_tp_req++;
 
+	if (!sess_name) {
+		pr_err("%s: invalid session idx %d\n", __func__, indx);
+		return -EINVAL;
+	}
+
 	if (prtd->mixer_conf.rx.enable && (get_tappnt_value(pcm_id) == RX)) {
 		if (hpcm_all_dais_are_ready(prtd->mixer_conf.rx.direction,
 					    tp, HPCM_PREPARED)) {
+			if (*no_of_tp >= ARRAY_SIZE(prtd->start_cmd.tap_pnt)) {
+				pr_err("%s: tap_pnt overflow (%u)\n", __func__, *no_of_tp);
+				memset(&prtd->start_cmd, 0, sizeof(struct start_cmd));
+				return -EINVAL;
+			}
 			pr_debug("%s: RX conditions met\n", __func__);
 			tap_pnt[*no_of_tp].tap_point =
 					VSS_IVPCM_TAP_POINT_RX_DEFAULT;
@@ -629,6 +647,11 @@ static int hpcm_start_vocpcm(char *pcm_id, struct hpcm_drv *prtd,
 	if (prtd->mixer_conf.tx.enable && (get_tappnt_value(pcm_id) == TX)) {
 		if (hpcm_all_dais_are_ready(prtd->mixer_conf.tx.direction,
 					    tp, HPCM_PREPARED)) {
+			if (*no_of_tp >= ARRAY_SIZE(prtd->start_cmd.tap_pnt)) {
+				pr_err("%s: tap_pnt overflow (%u)\n", __func__, *no_of_tp);
+				memset(&prtd->start_cmd, 0, sizeof(struct start_cmd));
+				return -EINVAL;
+			}
 			pr_debug("%s: TX conditions met\n", __func__);
 			tap_pnt[*no_of_tp].tap_point =
 						VSS_IVPCM_TAP_POINT_TX_DEFAULT;
@@ -723,7 +746,8 @@ static void hpcm_copy_capture_data_to_queue(struct dai_data *dai_data,
 	/* Copy out buffer packet into free_queue */
 	spin_lock_irqsave(&dai_data->dsp_lock, dsp_flags);
 
-	if (!list_empty(&dai_data->free_queue)) {
+	if (!list_empty(&dai_data->free_queue) &&
+	    dai_data->vocpcm_ion_buffer.kvaddr) {
 		buf_node = list_first_entry(&dai_data->free_queue,
 					struct hpcm_buf_node, list);
 		list_del(&buf_node->list);
@@ -749,11 +773,17 @@ void hpcm_notify_evt_processing(uint8_t *data, char *session,
 	struct hpcm_drv *prtd = (struct hpcm_drv *)private_data;
 	struct vss_ivpcm_evt_notify_v2_t *notify_evt =
 				(struct vss_ivpcm_evt_notify_v2_t *)data;
-	struct vss_ivpcm_evt_push_buffer_v2_t push_buff_event;
+	struct vss_ivpcm_evt_push_buffer_v2_t push_buff_event = { 0 };
 	struct tap_point *tp = NULL;
 	int in_buf_len = 0;
 	struct tappnt_mxr_data *tmd = NULL;
-	char *sess_name = hpcm_get_sess_name(prtd->mixer_conf.sess_indx);
+	char *sess_name;
+
+	if (!prtd || !notify_evt)
+		return;
+	sess_name = hpcm_get_sess_name(prtd->mixer_conf.sess_indx);
+	if (!sess_name)
+		return;
 
 	/* If it's not a timetick, it's a error notification, drop the event */
 	if ((notify_evt->notify_mask & VSS_IVPCM_NOTIFY_MASK_TIMETICK) == 0) {
@@ -824,6 +854,8 @@ void hpcm_notify_evt_processing(uint8_t *data, char *session,
 		push_buff_event.push_buf_mask =
 			 VSS_IVPCM_PUSH_BUFFER_MASK_OUTPUT_BUFFER;
 		break;
+	default:
+		return;
 	}
 
 	push_buff_event.tap_point = notify_evt->tap_point;
@@ -1357,10 +1389,27 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct snd_dma_buffer *dma_buf = &substream->dma_buffer;
 	struct hpcm_drv *prtd = (struct hpcm_drv *)runtime->private_data;
+	struct dai_data *dai_data = NULL;
+	struct list_head *ptr = NULL;
+	struct list_head *next = NULL;
+	struct hpcm_buf_node *buf_node = NULL;
+	unsigned long dsp_flags = 0;
 	int ret = 0;
 
 	pr_debug("%s: %s\n", __func__, substream->pcm->id);
+	if (!prtd)
+		return -EINVAL;
 	mutex_lock(&prtd->lock);
+	if (prtd->mixer_conf.sess_indx < VOICE_INDEX ||
+	    prtd->mixer_conf.sess_indx >= MAX_SESSION) {
+		ret = -EINVAL;
+		goto done;
+	}
+	dai_data = hpcm_get_dai_data(substream->pcm->id, prtd);
+	if (!dai_data) {
+		ret = -EINVAL;
+		goto done;
+	}
 
 	/* Allocate and map voice host PCM ion buffer */
 	if (prtd->session[prtd->mixer_conf.sess_indx].sess_paddr == 0) {
@@ -1381,6 +1430,22 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 			 , __func__);
 	}
 
+	if (dma_buf->area != NULL) {
+		spin_lock_irqsave(&dai_data->dsp_lock, dsp_flags);
+		list_for_each_safe(ptr, next, &dai_data->filled_queue) {
+			buf_node = list_entry(ptr, struct hpcm_buf_node, list);
+			list_del(&buf_node->list);
+		}
+		list_for_each_safe(ptr, next, &dai_data->free_queue) {
+			buf_node = list_entry(ptr, struct hpcm_buf_node, list);
+			list_del(&buf_node->list);
+		}
+		spin_unlock_irqrestore(&dai_data->dsp_lock, dsp_flags);
+		dma_free_coherent(substream->pcm->card->dev,
+			dma_buf->bytes, dma_buf->area, dma_buf->addr);
+		dma_buf->area = NULL;
+	}
+
 	dma_buf->dev.type = SNDRV_DMA_TYPE_DEV;
 	dma_buf->dev.dev = substream->pcm->card->dev;
 	dma_buf->private_data = NULL;
@@ -1398,8 +1463,7 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 	dma_buf->bytes = runtime->hw.buffer_bytes_max;
 	memset(dma_buf->area, 0, runtime->hw.buffer_bytes_max);
 
-	hpcm_create_free_queue(dma_buf,
-		hpcm_get_dai_data(substream->pcm->id, prtd));
+	hpcm_create_free_queue(dma_buf, dai_data);
 
 	snd_pcm_set_runtime_buffer(substream, &substream->dma_buffer);
 
