@@ -169,7 +169,8 @@ static int msm_qti_pp_put_eq_band_count_audio_mixer(
 					kcontrol->private_value)->reg;
 	int value = ucontrol->value.integer.value[0];
 
-	if ((eq_idx < 0) || (eq_idx >= MAX_EQ_SESSIONS))
+	if ((eq_idx < 0) || (eq_idx >= MAX_EQ_SESSIONS) || /* COS17_R9_W2B_MSM_QTI_PP_CONFIG_FIX */
+	    (value < 0) || (value > EQ_BAND_MAX))
 		return -EINVAL;
 
 	pr_debug("%s: EQ #%d bands %d\n", __func__,
@@ -281,6 +282,8 @@ static int msm_qti_pp_put_eq_band_audio_mixer(struct snd_kcontrol *kcontrol,
 #ifdef CONFIG_QTI_PP
 void msm_qti_pp_send_eq_values(int fedai_id)
 {
+	if (fedai_id < 0 || fedai_id >= MAX_EQ_SESSIONS)
+		return;
 	if (eq_data[fedai_id].enable)
 		msm_qti_pp_send_eq_values_(fedai_id);
 }
@@ -454,14 +457,24 @@ int msm_qti_pp_send_chmix_cfg_cmd(int port_id, int copp_idx,
 	int rc = 0, i, direction;
 	u8 *param_ptr;
 	int16_t *update_params_value16 = 0;
-	uint32_t param_size = msm_qti_pp_get_chmix_param_size(ip_channel_cnt,
-				op_channel_cnt);
+	uint32_t param_size;
 	struct param_hdr_v1 *param_hdr;
+	uint32_t params_length;
 
+	if (!ch_wght_coeff ||
+	    ip_channel_cnt < 1 || ip_channel_cnt > PCM_FORMAT_MAX_CHANNELS_9 ||
+	    op_channel_cnt < 1 || op_channel_cnt > PCM_FORMAT_MAX_CHANNELS_9) {
+		pr_err("%s: invalid chmix args ip=%d op=%d\n",
+		       __func__, ip_channel_cnt, op_channel_cnt);
+		return -EINVAL;
+	}
+
+	param_size = msm_qti_pp_get_chmix_param_size(ip_channel_cnt,
+				op_channel_cnt);
 	/* constant payload data size represents module_id, param_id,
 	 * param size, reserved field.
 	 */
-	uint32_t params_length = param_size + sizeof(*param_hdr);
+	params_length = param_size + sizeof(*param_hdr);
 
 	pr_debug("%s: port_id - %d, session id - %d\n", __func__, port_id,
 		 session_id);
@@ -480,8 +493,6 @@ int msm_qti_pp_send_chmix_cfg_cmd(int port_id, int copp_idx,
 	param_ptr += sizeof(*param_hdr);
 
 	update_params_value16 = (int16_t *) param_ptr;
-	/*for alignment only*/
-	*update_params_value16++ = 0;
 	/*index is 32-bit param in little endian*/
 	*update_params_value16++ = CUSTOM_STEREO_INDEX_PARAM;
 	*update_params_value16++ = 0;
@@ -491,11 +502,19 @@ int msm_qti_pp_send_chmix_cfg_cmd(int port_id, int copp_idx,
 	*update_params_value16++ = ip_channel_cnt;
 
 	/* Out ch map FL/FR*/
-	msm_qti_pp_arrange_mch_map(update_params_value16, op_channel_cnt);
+	rc = msm_qti_pp_arrange_mch_map(update_params_value16, op_channel_cnt);
+	if (rc) {
+		kfree(params_value);
+		return rc;
+	}
 	update_params_value16 += op_channel_cnt;
 
 	/* In ch map FL/FR*/
-	msm_qti_pp_arrange_mch_map(update_params_value16, ip_channel_cnt);
+	rc = msm_qti_pp_arrange_mch_map(update_params_value16, ip_channel_cnt);
+	if (rc) {
+		kfree(params_value);
+		return rc;
+	}
 	update_params_value16 += ip_channel_cnt;
 
 	/* weighting coefficients as name suggests,
@@ -554,7 +573,7 @@ static int msm_qti_pp_get_rms_value_control(struct snd_kcontrol *kcontrol,
 		goto get_rms_value_err;
 	}
 	copp_idx = adm_get_default_copp_idx(SLIMBUS_0_TX);
-	if ((copp_idx < 0) || (copp_idx > MAX_COPPS_PER_PORT)) {
+	if ((copp_idx < 0) || (copp_idx >= MAX_COPPS_PER_PORT)) {
 		pr_err("%s, no active copp to query rms copp_idx:%d\n",
 			__func__, copp_idx);
 		rc = -EINVAL;
@@ -778,8 +797,13 @@ static int msm_qti_pp_get_icc_vol_mixer(struct snd_kcontrol *kcontrol,
 static int msm_qti_pp_set_icc_vol_mixer(struct snd_kcontrol *kcontrol,
 			    struct snd_ctl_elem_value *ucontrol)
 {
-	adm_set_mic_gain(AFE_PORT_ID_QUATERNARY_TDM_TX,
-		adm_get_default_copp_idx(AFE_PORT_ID_QUATERNARY_TDM_TX),
+	int copp_idx = adm_get_default_copp_idx(AFE_PORT_ID_QUATERNARY_TDM_TX);
+
+	if (copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT) {
+		pr_err("%s: invalid copp_idx %d\n", __func__, copp_idx);
+		return -EINVAL;
+	}
+	adm_set_mic_gain(AFE_PORT_ID_QUATERNARY_TDM_TX, copp_idx,
 		ucontrol->value.integer.value[0]);
 	msm_route_icc_vol_control = ucontrol->value.integer.value[0];
 	return 0;
@@ -1000,10 +1024,10 @@ static int msm_qti_pp_asphere_send_params(int port_id, int copp_idx, bool force)
 		/* add enable command */
 		param_hdr.param_id = AUDPROC_PARAM_ID_AUDIOSPHERE_ENABLE;
 		param_hdr.param_size = sizeof(asphere_state.enabled);
-		q6common_pack_pp_params(packed_params + packed_params_size,
-					&param_hdr,
-					(u8 *) &asphere_state.enabled,
-					&param_size);
+		ret = q6common_pack_pp_params(packed_params + packed_params_size,
+					      &param_hdr,
+					      (u8 *) &asphere_state.enabled,
+					      &param_size);
 		if (ret) {
 			pr_err("%s: Failed to pack params for audio sphere"
 				" enable, error %d\n", __func__, ret);
@@ -1029,7 +1053,7 @@ int msm_qti_pp_asphere_init(int port_id, int copp_idx)
 	int index = adm_validate_and_get_port_index(port_id);
 
 	pr_debug("%s, port_id %d, copp_id %d\n", __func__, port_id, copp_idx);
-	if (index < 0) {
+	if (index < 0 || index >= AFE_MAX_PORTS) {
 		pr_err("%s: Invalid port idx %d port_id %#x\n", __func__, index,
 			port_id);
 		return -EINVAL;
@@ -1050,7 +1074,7 @@ void msm_qti_pp_asphere_deinit(int port_id)
 	int index = adm_validate_and_get_port_index(port_id);
 
 	pr_debug("%s, port_id %d\n", __func__, port_id);
-	if (index < 0) {
+	if (index < 0 || index >= AFE_MAX_PORTS) {
 		pr_err("%s: Invalid port idx %d port_id %#x\n", __func__, index,
 			port_id);
 		return;
@@ -1118,8 +1142,8 @@ int msm_adsp_init_mixer_ctl_pp_event_queue(struct snd_soc_pcm_runtime *rtd)
 	const char *mixer_ctl_name = DSP_STREAM_CALLBACK;
 	struct dsp_stream_callback_prtd *kctl_prtd = NULL;
 
-	if (!rtd) {
-		pr_err("%s: rtd is NULL\n", __func__);
+	if (!rtd || !rtd->card || !rtd->pcm) {
+		pr_err("%s: rtd, card or pcm is NULL\n", __func__);
 		ret = -EINVAL;
 		goto done;
 	}
@@ -1174,8 +1198,8 @@ int msm_adsp_clean_mixer_ctl_pp_event_queue(struct snd_soc_pcm_runtime *rtd)
 	const char *mixer_ctl_name = DSP_STREAM_CALLBACK;
 	struct dsp_stream_callback_prtd *kctl_prtd = NULL;
 
-	if (!rtd) {
-		pr_err("%s: rtd is NULL\n", __func__);
+	if (!rtd || !rtd->card || !rtd->pcm) {
+		pr_err("%s: rtd, card or pcm is NULL\n", __func__);
 		ret = -EINVAL;
 		goto done;
 	}
@@ -1199,6 +1223,7 @@ int msm_adsp_clean_mixer_ctl_pp_event_queue(struct snd_soc_pcm_runtime *rtd)
 
 	kctl_prtd = (struct dsp_stream_callback_prtd *)
 			kctl->private_data;
+	kctl->private_data = NULL;
 	if (kctl_prtd != NULL) {
 		spin_lock_irqsave(&kctl_prtd->prtd_spin_lock, spin_flags);
 		/* clean the queue */
@@ -1214,7 +1239,6 @@ int msm_adsp_clean_mixer_ctl_pp_event_queue(struct snd_soc_pcm_runtime *rtd)
 	}
 
 	kfree(kctl_prtd);
-	kctl->private_data = NULL;
 
 done:
 	return ret;
@@ -1228,7 +1252,7 @@ int msm_adsp_init_mixer_ctl_adm_pp_event_queue(struct snd_soc_pcm_runtime *rtd)
 	const char *mixer_ctl_name = DSP_ADM_CALLBACK;
 	struct dsp_adm_callback_prtd *kctl_prtd = NULL;
 
-	if (!rtd) {
+	if (!rtd || !rtd->card) {
 		pr_err("%s: rtd is NULL\n", __func__);
 		ret = -EINVAL;
 		goto done;
@@ -1282,7 +1306,7 @@ int msm_adsp_clean_mixer_ctl_adm_pp_event_queue(struct snd_soc_pcm_runtime *rtd)
 	const char *mixer_ctl_name = DSP_ADM_CALLBACK;
 	struct dsp_adm_callback_prtd *kctl_prtd = NULL;
 
-	if (!rtd) {
+	if (!rtd || !rtd->card) {
 		pr_err("%s: rtd is NULL\n", __func__);
 		ret = -EINVAL;
 		goto done;
@@ -1306,6 +1330,7 @@ int msm_adsp_clean_mixer_ctl_adm_pp_event_queue(struct snd_soc_pcm_runtime *rtd)
 
 	kctl_prtd = (struct dsp_adm_callback_prtd *)
 			kctl->private_data;
+	kctl->private_data = NULL;
 	if (kctl_prtd != NULL) {
 		spin_lock_irqsave(&kctl_prtd->prtd_spin_lock, spin_flags);
 		/* clean the queue */
@@ -1321,7 +1346,6 @@ int msm_adsp_clean_mixer_ctl_adm_pp_event_queue(struct snd_soc_pcm_runtime *rtd)
 	}
 
 	kfree(kctl_prtd);
-	kctl->private_data = NULL;
 
 done:
 	return ret;
@@ -1350,7 +1374,7 @@ int msm_adsp_copp_inform_mixer_ctl(struct snd_soc_pcm_runtime *rtd,
 		goto done;
 	}
 
-	if (rtd->card->snd_card == NULL) {
+	if (!rtd->card || rtd->card->snd_card == NULL) {
 		pr_err("%s: snd_card is null.\n", __func__);
 		ret = -EINVAL;
 		goto done;
@@ -1366,7 +1390,7 @@ int msm_adsp_copp_inform_mixer_ctl(struct snd_soc_pcm_runtime *rtd,
 	snprintf(mixer_str, ctl_len, "%s", mixer_ctl_name);
 	kctl = snd_soc_card_get_kcontrol(rtd->card, mixer_str);
 	kfree(mixer_str);
-	if (!kctl) {
+	if (!kctl || !kctl->info) {
 		pr_err("%s: failed to get kctl.\n", __func__);
 		ret = -EINVAL;
 		goto done;
@@ -1404,7 +1428,8 @@ int msm_adsp_copp_inform_mixer_ctl(struct snd_soc_pcm_runtime *rtd,
 
 
 	spin_lock_irqsave(&kctl_prtd->prtd_spin_lock, spin_flags);
-	while (kctl_prtd->event_count >= DSP_ADM_CALLBACK_QUEUE_SIZE) {
+	while (kctl_prtd->event_count >= DSP_ADM_CALLBACK_QUEUE_SIZE &&
+	       !list_empty(&kctl_prtd->event_queue)) {
 		pr_info("%s: queue of size %d is full. delete oldest one.\n",
 			__func__, DSP_ADM_CALLBACK_QUEUE_SIZE);
 		oldest_event = list_first_entry(&kctl_prtd->event_queue,
@@ -1436,7 +1461,7 @@ int msm_adsp_inform_mixer_ctl(struct snd_soc_pcm_runtime *rtd,
 {
 	/* adsp pp event notifier */
 	struct snd_kcontrol *kctl;
-	struct snd_ctl_elem_value control;
+	struct snd_ctl_elem_value control = {0};
 	const char *deviceNo = "NN";
 	char *mixer_str = NULL;
 	int ctl_len = 0, ret = 0;
@@ -1446,7 +1471,7 @@ int msm_adsp_inform_mixer_ctl(struct snd_soc_pcm_runtime *rtd,
 	struct dsp_stream_callback_prtd *kctl_prtd = NULL;
 	struct msm_adsp_event_data *event_data = NULL;
 	const char *mixer_ctl_name = DSP_STREAM_CALLBACK;
-	struct snd_ctl_elem_info kctl_info;
+	struct snd_ctl_elem_info kctl_info = {0};
 
 	if (!rtd || !payload) {
 		pr_err("%s: %s is NULL\n", __func__,
@@ -1455,8 +1480,8 @@ int msm_adsp_inform_mixer_ctl(struct snd_soc_pcm_runtime *rtd,
 		goto done;
 	}
 
-	if (rtd->card->snd_card == NULL) {
-		pr_err("%s: snd_card is null.\n", __func__);
+	if (!rtd->card || rtd->card->snd_card == NULL || !rtd->pcm) {
+		pr_err("%s: snd_card or pcm is null.\n", __func__);
 		ret = -EINVAL;
 		goto done;
 	}
@@ -1472,7 +1497,7 @@ int msm_adsp_inform_mixer_ctl(struct snd_soc_pcm_runtime *rtd,
 		rtd->pcm->device);
 	kctl = snd_soc_card_get_kcontrol(rtd->card, mixer_str);
 	kfree(mixer_str);
-	if (!kctl) {
+	if (!kctl || !kctl->info) {
 		pr_err("%s: failed to get kctl.\n", __func__);
 		ret = -EINVAL;
 		goto done;
@@ -1481,7 +1506,8 @@ int msm_adsp_inform_mixer_ctl(struct snd_soc_pcm_runtime *rtd,
 	event_data = (struct msm_adsp_event_data *)payload;
 	kctl->info(kctl, &kctl_info);
 
-	if (event_data->payload_len >
+	if (kctl_info.count < sizeof(struct msm_adsp_event_data) ||
+	    event_data->payload_len >
 		kctl_info.count - sizeof(struct msm_adsp_event_data)) {
 		pr_err("%s: payload length exceeds limit of %u bytes.\n",
 			__func__, kctl_info.count);
@@ -1510,7 +1536,8 @@ int msm_adsp_inform_mixer_ctl(struct snd_soc_pcm_runtime *rtd,
 		   + sizeof(struct msm_adsp_event_data));
 
 	spin_lock_irqsave(&kctl_prtd->prtd_spin_lock, spin_flags);
-	while (kctl_prtd->event_count >= DSP_STREAM_CALLBACK_QUEUE_SIZE) {
+	while (kctl_prtd->event_count >= DSP_STREAM_CALLBACK_QUEUE_SIZE &&
+	       !list_empty(&kctl_prtd->event_queue)) {
 		pr_debug("%s: queue of size %d is full. delete oldest one.\n",
 			__func__, DSP_STREAM_CALLBACK_QUEUE_SIZE);
 		oldest_event = list_first_entry(&kctl_prtd->event_queue,
@@ -1583,8 +1610,15 @@ int msm_adsp_stream_callback_get(struct snd_kcontrol *kcontrol,
 	pr_debug("%s: event fetched: type %d length %d\n",
 			__func__, oldest_event->event.event_type,
 			oldest_event->event.payload_len);
-	memcpy(ucontrol->value.bytes.data, &oldest_event->event,
-		sizeof(struct msm_adsp_event_data) + payload_size);
+	if (payload_size > sizeof(ucontrol->value.bytes.data) -
+	    sizeof(struct msm_adsp_event_data)) {
+		pr_err("%s: payload_size %u exceeds buffer\n",
+		       __func__, payload_size);
+		ret = -EINVAL;
+	} else {
+		memcpy(ucontrol->value.bytes.data, &oldest_event->event,
+		       sizeof(struct msm_adsp_event_data) + payload_size);
+	}
 	kfree(oldest_event);
 
 done:
@@ -1612,7 +1646,7 @@ static int msm_multichannel_ec_primary_mic_ch_put(struct snd_kcontrol *kcontrol,
 	pr_debug("%s: msm_multichannel_ec_primary_mic_ch = %u\n",
 		__func__, msm_multichannel_ec_primary_mic_ch);
 	copp_idx = adm_get_default_copp_idx(port_id);
-	if ((copp_idx < 0) || (copp_idx > MAX_COPPS_PER_PORT)) {
+	if ((copp_idx < 0) || (copp_idx >= MAX_COPPS_PER_PORT)) {
 		pr_err("%s : no active copp to query multichannel ec copp_idx: %u\n",
 			__func__, copp_idx);
 		return -EINVAL;
