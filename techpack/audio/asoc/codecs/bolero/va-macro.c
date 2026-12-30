@@ -387,11 +387,12 @@ static int va_macro_swr_clk_event_v2(struct snd_soc_dapm_widget *w,
 	dev_dbg(va_dev, "%s: event = %d\n", __func__, event);
 
 	switch (event) {
-	case SND_SOC_DAPM_PRE_PMU:
+	case SND_SOC_DAPM_PRE_PMU: /* COS17_R9_W1A_VA_MACRO_FIX */
 		va_priv->va_swr_clk_cnt++;
 		break;
 	case SND_SOC_DAPM_POST_PMD:
-		va_priv->va_swr_clk_cnt--;
+		if (va_priv->va_swr_clk_cnt > 0)
+			va_priv->va_swr_clk_cnt--;
 		break;
 	default:
 		break;
@@ -563,7 +564,7 @@ static int va_macro_tx_swr_clk_event_v2(struct snd_soc_dapm_widget *w,
 
 	if (SND_SOC_DAPM_EVENT_ON(event))
 		++va_priv->tx_swr_clk_cnt;
-	if (SND_SOC_DAPM_EVENT_OFF(event))
+	if (SND_SOC_DAPM_EVENT_OFF(event) && va_priv->tx_swr_clk_cnt > 0)
 		--va_priv->tx_swr_clk_cnt;
 
 	return 0;
@@ -768,8 +769,8 @@ static int va_macro_core_vote(void *handle, bool enable)
 		else
 			rc = -ENOTSYNC;
 	} else {
-		pm_runtime_put_autosuspend(va_priv->dev);
 		pm_runtime_mark_last_busy(va_priv->dev);
+		pm_runtime_put_autosuspend(va_priv->dev);
 	}
 	return rc;
 }
@@ -777,9 +778,12 @@ static int va_macro_core_vote(void *handle, bool enable)
 static int va_macro_swrm_clock(void *handle, bool enable)
 {
 	struct va_macro_priv *va_priv = (struct va_macro_priv *) handle;
-	struct regmap *regmap = dev_get_regmap(va_priv->dev->parent, NULL);
+	struct regmap *regmap;
 	int ret = 0;
 
+	if (!va_priv || !va_priv->dev || !va_priv->dev->parent)
+		return -EINVAL;
+	regmap = dev_get_regmap(va_priv->dev->parent, NULL);
 	if (regmap == NULL) {
 		dev_err(va_priv->dev, "%s: regmap is NULL\n", __func__);
 		return -EINVAL;
@@ -898,6 +902,8 @@ static void va_macro_tx_hpf_corner_freq_callback(struct work_struct *work)
 	hpf_work = container_of(hpf_delayed_work, struct hpf_work, dwork);
 	va_priv = hpf_work->va_priv;
 	component = va_priv->component;
+	if (!component)
+		return;
 	hpf_cut_off_freq = hpf_work->hpf_cut_off_freq;
 
 	dec_cfg_reg = BOLERO_CDC_VA_TX0_TX_PATH_CFG0 +
@@ -970,6 +976,8 @@ static void va_macro_mute_update_callback(struct work_struct *work)
 	va_mute_dwork = container_of(delayed_work, struct va_mute_work, dwork);
 	va_priv = va_mute_dwork->va_priv;
 	component = va_priv->component;
+	if (!component)
+		return;
 	decimator = va_mute_dwork->decimator;
 
 	tx_vol_ctl_reg =
@@ -1113,6 +1121,9 @@ static int va_macro_tx_mixer_get(struct snd_kcontrol *kcontrol,
 	if (!va_macro_get_data(component, &va_dev, &va_priv, __func__))
 		return -EINVAL;
 
+	if (dai_id >= VA_MACRO_MAX_DAIS || dec_id >= VA_MACRO_NUM_DECIMATORS)
+		return -EINVAL;
+
 	if (test_bit(dec_id, &va_priv->active_ch_mask[dai_id]))
 		ucontrol->value.integer.value[0] = 1;
 	else
@@ -1139,12 +1150,16 @@ static int va_macro_tx_mixer_put(struct snd_kcontrol *kcontrol,
 	if (!va_macro_get_data(component, &va_dev, &va_priv, __func__))
 		return -EINVAL;
 
+	if (dai_id >= VA_MACRO_MAX_DAIS || dec_id >= VA_MACRO_NUM_DECIMATORS)
+		return -EINVAL;
+
 	if (enable) {
-		set_bit(dec_id, &va_priv->active_ch_mask[dai_id]);
-		va_priv->active_ch_cnt[dai_id]++;
+		if (!test_and_set_bit(dec_id, &va_priv->active_ch_mask[dai_id]))
+			va_priv->active_ch_cnt[dai_id]++;
 	} else {
-		clear_bit(dec_id, &va_priv->active_ch_mask[dai_id]);
-		va_priv->active_ch_cnt[dai_id]--;
+		if (test_and_clear_bit(dec_id, &va_priv->active_ch_mask[dai_id]) &&
+		    va_priv->active_ch_cnt[dai_id] > 0)
+			va_priv->active_ch_cnt[dai_id]--;
 	}
 
 	snd_soc_dapm_mixer_update_power(widget->dapm, kcontrol, enable, update);
@@ -1197,6 +1212,8 @@ static int va_macro_enable_dec(struct snd_soc_dapm_widget *w,
 		return -EINVAL;
 
 	decimator = w->shift;
+	if (decimator >= VA_MACRO_NUM_DECIMATORS)
+		return -EINVAL;
 
 	dev_dbg(va_dev, "%s(): widget = %s decimator = %u\n", __func__,
 		w->name, decimator);
@@ -1428,8 +1445,10 @@ static int va_macro_enable_micbias(struct snd_soc_dapm_widget *w,
 	}
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
-		if (va_priv->micb_users++ > 0)
+		if (va_priv->micb_users > 0) {
+			va_priv->micb_users++;
 			return 0;
+		}
 		ret = regulator_set_voltage(va_priv->micb_supply,
 				      va_priv->micb_voltage,
 				      va_priv->micb_voltage);
@@ -1451,6 +1470,7 @@ static int va_macro_enable_micbias(struct snd_soc_dapm_widget *w,
 				__func__, ret);
 			return ret;
 		}
+		va_priv->micb_users++;
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		if (--va_priv->micb_users > 0)
@@ -1522,14 +1542,14 @@ static int va_macro_dec_mode_get(struct snd_kcontrol *kcontrol,
 	struct va_macro_priv *priv = NULL;
 	struct device *va_dev = NULL;
 	int ret = 0;
-	int path = 0;
+	unsigned int path = 0;
 
 	if (!va_macro_get_data(component, &va_dev, &priv, __func__))
 		return -EINVAL;
 
 	ret = va_macro_path_get(kcontrol->id.name, &path);
-	if (ret)
-		return ret;
+	if (ret || path >= VA_MACRO_NUM_DECIMATORS)
+		return -EINVAL;
 
 	ucontrol->value.integer.value[0] = priv->dec_mode[path];
 
@@ -1541,18 +1561,22 @@ static int va_macro_dec_mode_put(struct snd_kcontrol *kcontrol,
 {
 	struct snd_soc_component *component =
 			snd_soc_kcontrol_component(kcontrol);
+	struct soc_enum *e = (struct soc_enum *)kcontrol->private_value;
 	struct va_macro_priv *priv = NULL;
 	struct device *va_dev = NULL;
 	int value = ucontrol->value.integer.value[0];
 	int ret = 0;
-	int path = 0;
+	unsigned int path = 0;
 
 	if (!va_macro_get_data(component, &va_dev, &priv, __func__))
 		return -EINVAL;
 
+	if (value < 0 || (unsigned int)value >= e->items)
+		return -EINVAL;
+
 	ret = va_macro_path_get(kcontrol->id.name, &path);
-	if (ret)
-		return ret;
+	if (ret || path >= VA_MACRO_NUM_DECIMATORS)
+		return -EINVAL;
 
 	priv->dec_mode[path] = value;
 
@@ -1610,6 +1634,8 @@ static int va_macro_hw_params(struct snd_pcm_substream *substream,
 			__func__, params_rate(params));
 		return -EINVAL;
 	}
+	if (dai->id < 0 || dai->id >= VA_MACRO_MAX_DAIS)
+		return -EINVAL;
 	for_each_set_bit(decimator, &va_priv->active_ch_mask[dai->id],
 			 VA_MACRO_DEC_MAX) {
 		if (decimator >= 0) {
@@ -1650,6 +1676,8 @@ static int va_macro_get_channel_map( struct snd_soc_dai *dai,
 	case VA_MACRO_AIF1_CAP:
 	case VA_MACRO_AIF2_CAP:
 	case VA_MACRO_AIF3_CAP:
+		if (!tx_slot || !tx_num)
+			return -EINVAL;
 		*tx_slot = va_priv->active_ch_mask[dai->id];
 		*tx_num = va_priv->active_ch_cnt[dai->id];
 		break;
@@ -2896,10 +2924,17 @@ static int va_macro_deinit(struct snd_soc_component *component)
 {
 	struct device *va_dev = NULL;
 	struct va_macro_priv *va_priv = NULL;
+	int i;
 
 	if (!va_macro_get_data(component, &va_dev, &va_priv, __func__))
 		return -EINVAL;
 
+	if (!va_priv->va_without_decimation) {
+		for (i = 0; i < VA_MACRO_NUM_DECIMATORS; i++) {
+			cancel_delayed_work_sync(&va_priv->va_hpf_work[i].dwork);
+			cancel_delayed_work_sync(&va_priv->va_mute_dwork[i].dwork);
+		}
+	}
 	va_priv->component = NULL;
 	return 0;
 }
@@ -2956,10 +2991,11 @@ static void va_macro_add_child_devices(struct work_struct *work)
 			dev_err(va_priv->dev, "%s: pdev memory alloc failed\n",
 				__func__);
 			ret = -ENOMEM;
+			of_node_put(node);
 			goto err;
 		}
 		pdev->dev.parent = va_priv->dev;
-		pdev->dev.of_node = node;
+		pdev->dev.of_node = of_node_get(node);
 
 		if (va_swr_master_node) {
 			ret = platform_device_add_data(pdev, platdata,
@@ -2996,16 +3032,26 @@ static void va_macro_add_child_devices(struct work_struct *work)
 			goto fail_pdev_add;
 		}
 
-		if (va_priv->child_count < VA_MACRO_CHILD_DEVICES_MAX)
+		if (va_priv->child_count < VA_MACRO_CHILD_DEVICES_MAX) {
 			va_priv->pdev_child_devices[
 					va_priv->child_count++] = pdev;
-		else
+		} else {
+			platform_device_unregister(pdev);
+			of_node_put(node);
 			goto err;
+		}
 	}
 	return;
 fail_pdev_add:
-	for (count = 0; count < va_priv->child_count; count++)
-		platform_device_put(va_priv->pdev_child_devices[count]);
+	of_node_put(node);
+	platform_device_put(pdev);
+	for (count = 0; count < va_priv->child_count; count++) {
+		platform_device_unregister(va_priv->pdev_child_devices[count]);
+		va_priv->pdev_child_devices[count] = NULL;
+	}
+	va_priv->child_count = 0;
+	kfree(swr_ctrl_data);
+	va_priv->swr_ctrl_data = NULL;
 err:
 	return;
 }
