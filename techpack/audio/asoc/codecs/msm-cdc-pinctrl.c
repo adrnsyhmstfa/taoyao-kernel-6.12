@@ -240,7 +240,7 @@ static int msm_cdc_pinctrl_probe(struct platform_device *pdev)
 	if (IS_ERR_OR_NULL(gpio_data->pinctrl)) {
 		dev_err(&pdev->dev, "%s: Cannot get cdc gpio pinctrl:%ld\n",
 			__func__, PTR_ERR(gpio_data->pinctrl));
-		ret = PTR_ERR(gpio_data->pinctrl);
+		ret = PTR_ERR(gpio_data->pinctrl) ?: -EINVAL;
 		goto err_pctrl_get;
 	}
 
@@ -249,7 +249,7 @@ static int msm_cdc_pinctrl_probe(struct platform_device *pdev)
 	if (IS_ERR_OR_NULL(gpio_data->pinctrl_active)) {
 		dev_err(&pdev->dev, "%s: Cannot get aud_active pinctrl state:%ld\n",
 			__func__, PTR_ERR(gpio_data->pinctrl_active));
-		ret = PTR_ERR(gpio_data->pinctrl_active);
+		ret = PTR_ERR(gpio_data->pinctrl_active) ?: -EINVAL;
 		goto err_lookup_state;
 	}
 
@@ -258,7 +258,7 @@ static int msm_cdc_pinctrl_probe(struct platform_device *pdev)
 	if (IS_ERR_OR_NULL(gpio_data->pinctrl_sleep)) {
 		dev_err(&pdev->dev, "%s: Cannot get aud_sleep pinctrl state:%ld\n",
 			__func__, PTR_ERR(gpio_data->pinctrl_sleep));
-		ret = PTR_ERR(gpio_data->pinctrl_sleep);
+		ret = PTR_ERR(gpio_data->pinctrl_sleep) ?: -EINVAL;
 		goto err_lookup_state;
 	}
 
@@ -267,6 +267,7 @@ static int msm_cdc_pinctrl_probe(struct platform_device *pdev)
 	if (IS_ERR_OR_NULL(gpio_data->pinctrl_alt_active)) {
 		dev_dbg(&pdev->dev, "%s: Cannot get aud_alt_active pinctrl state:%ld\n",
 			__func__, PTR_ERR(gpio_data->pinctrl_alt_active));
+		gpio_data->pinctrl_alt_active = NULL;
 	}
 
 	/* skip setting to sleep state for LPI_TLMM GPIOs */
@@ -281,7 +282,7 @@ static int msm_cdc_pinctrl_probe(struct platform_device *pdev)
 
 
 	count = of_property_count_u32_elems(pdev->dev.of_node, "qcom,chip-wakeup-reg");
-	if (count <= 0)
+	if (count <= 0 || count > MAX_GPIOS)
 		goto cdc_tlmm_gpio;
 	if (!of_property_read_u32_array(pdev->dev.of_node, "qcom,chip-wakeup-reg",
 				chip_wakeup_reg, count)) {
@@ -292,21 +293,30 @@ static int msm_cdc_pinctrl_probe(struct platform_device *pdev)
 				"chip-wakeup-maskbit needed if chip-wakeup-reg is defined!\n");
 			goto cdc_tlmm_gpio;
 		}
-		gpio_data->chip_wakeup_reg = true;
 		for (i = 0; i < count; i++) {
 			gpio_data->chip_wakeup_register[i] =
 				devm_ioremap(&pdev->dev, chip_wakeup_reg[i], 0x4);
+			if (!gpio_data->chip_wakeup_register[i]) {
+				dev_err(&pdev->dev,
+					"%s: ioremap failed for wakeup reg %d\n",
+					__func__, i);
+				ret = -ENOMEM;
+				goto err_lookup_state;
+			}
 		}
+		gpio_data->chip_wakeup_reg = true;
 		if (!of_property_read_u32_array(pdev->dev.of_node,
 					"qcom,chip-wakeup-default-val",
 					chip_wakeup_default_val, count)) {
 			for (i = 0; i < count; i++) {
+				if (gpio_data->chip_wakeup_maskbit[i] >= 32)
+					continue;
 				temp = ioread32(gpio_data->chip_wakeup_register[i]);
 				if (chip_wakeup_default_val[i])
-					temp |= (1 <<
+					temp |= (1U <<
 						 gpio_data->chip_wakeup_maskbit[i]);
 				else
-					temp &= ~(1 <<
+					temp &= ~(1U <<
 						  gpio_data->chip_wakeup_maskbit[i]);
 				iowrite32(temp, gpio_data->chip_wakeup_register[i]);
 			}
@@ -316,7 +326,7 @@ static int msm_cdc_pinctrl_probe(struct platform_device *pdev)
 
 cdc_tlmm_gpio:
 	count = of_property_count_u32_elems(pdev->dev.of_node, "qcom,tlmm-pins");
-	if (count <= 0)
+	if (count <= 0 || count > MAX_GPIOS)
 		goto cdc_rst;
 	if (!of_property_read_u32_array(pdev->dev.of_node, "qcom,tlmm-pins",
 				tlmm_gpio, count)) {
@@ -365,9 +375,9 @@ static int msm_cdc_pinctrl_remove(struct platform_device *pdev)
 
 		if (gpio_data->pinctrl)
 			devm_pinctrl_put(gpio_data->pinctrl);
-	}
 
-	devm_kfree(&pdev->dev, gpio_data);
+		devm_kfree(&pdev->dev, gpio_data);
+	}
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 10, 0)
 	return 0;
