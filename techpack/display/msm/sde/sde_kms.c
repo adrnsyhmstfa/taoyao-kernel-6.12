@@ -6567,6 +6567,7 @@ static int _sde_kms_get_splash_data(struct drm_device *dev, struct sde_splash_da
 
 	data->type = SDE_SPLASH_HANDOFF;
 	ret = _sde_kms_get_demura_plane_data(data);
+end:
 	return ret;
 }
 
