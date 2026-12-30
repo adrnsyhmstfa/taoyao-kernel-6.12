@@ -305,6 +305,11 @@ static int msm_dai_stub_dev_probe(struct platform_device *pdev)
 			&msm_dai_stub_component,
 			&msm_dai_stub_host_playback_rx_dai[1], 1);
 		break;
+	default:
+		dev_err(&pdev->dev, "%s: invalid stub dev id %d\n",
+			__func__, id);
+		rc = -EINVAL;
+		break;
 	}
 
 	return rc;
