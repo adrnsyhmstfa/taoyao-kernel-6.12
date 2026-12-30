@@ -168,7 +168,7 @@ static int wcd_measure_adc_once(struct wcd_mbhc *mbhc, int mux_ctl)
 	/* Restore ADC Enable */
 	WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_ADC_EN, adc_en);
 
-	if (retry <= 0) {
+	if (retry < 0) { /* COS17_R9_W1B_WCD_MBHC_ADC_FIX */
 		pr_err("%s: adc complete: %d, adc timeout: %d\n",
 			__func__, adc_complete, adc_timeout);
 		ret = -EINVAL;
@@ -240,6 +240,10 @@ static bool wcd_mbhc_adc_detect_anc_plug_type(struct wcd_mbhc *mbhc)
 	 * check IN3 voltage is below the Vref
 	 */
 	WCD_MBHC_REG_READ(WCD_MBHC_HS_VREF, vref);
+	if (vref >= ARRAY_SIZE(vref_mv)) {
+		pr_err("%s: invalid vref index %u\n", __func__, vref);
+		goto done;
+	}
 
 	do {
 		if (wcd_swch_level_remove(mbhc)) {
@@ -249,7 +253,7 @@ static bool wcd_mbhc_adc_detect_anc_plug_type(struct wcd_mbhc *mbhc)
 		pr_debug("%s: Retry attempt %lu\n", __func__, retry + 1);
 		ret = wcd_measure_adc_once(mbhc, MUX_CTL_IN3P);
 		/* TODO - check the logic */
-		if (ret && (ret < vref_mv[vref]))
+		if (ret > 0 && (ret < vref_mv[vref]))
 			valid_plug_cnt++;
 		else
 			invalid_plug_cnt++;
@@ -376,6 +380,9 @@ done:
 
 	pr_debug("%s: leave, plug type: %d\n", __func__,  plug_type);
 
+	if (ret < 0)
+		return ret;
+
 	return (plug_type == MBHC_PLUG_TYPE_GND_MIC_SWAP) ? true : false;
 }
 
@@ -384,7 +391,8 @@ static int wcd_mbhc_adc_get_spl_hs_thres(struct wcd_mbhc *mbhc)
 	int hs_threshold, micbias_mv;
 
 	micbias_mv = wcd_mbhc_get_micbias(mbhc);
-	if (mbhc->hs_thr && mbhc->micb_mv != WCD_MBHC_ADC_MICBIAS_MV) {
+	if (mbhc->hs_thr && mbhc->micb_mv &&
+	    mbhc->micb_mv != WCD_MBHC_ADC_MICBIAS_MV) {
 		if (mbhc->micb_mv == micbias_mv)
 			hs_threshold = mbhc->hs_thr;
 		else
@@ -402,7 +410,7 @@ static int wcd_mbhc_adc_get_hs_thres(struct wcd_mbhc *mbhc)
 	int hs_threshold, micbias_mv;
 
 	micbias_mv = wcd_mbhc_get_micbias(mbhc);
-	if (mbhc->hs_thr) {
+	if (mbhc->hs_thr && mbhc->micb_mv) {
 		if (mbhc->micb_mv == micbias_mv)
 			hs_threshold = mbhc->hs_thr;
 		else
@@ -420,7 +428,7 @@ static int wcd_mbhc_adc_get_hph_thres(struct wcd_mbhc *mbhc)
 	int hph_threshold, micbias_mv;
 
 	micbias_mv = wcd_mbhc_get_micbias(mbhc);
-	if (mbhc->hph_thr) {
+	if (mbhc->hph_thr && mbhc->micb_mv) {
 		if (mbhc->micb_mv == micbias_mv)
 			hph_threshold = mbhc->hph_thr;
 		else
@@ -520,7 +528,7 @@ static bool wcd_is_special_headset(struct wcd_mbhc *mbhc)
 		/* Wait for 50ms for FSM to update result */
 		msleep(50);
 		output_mv = wcd_measure_adc_once(mbhc, MUX_CTL_IN2P);
-		if (output_mv <= adc_threshold) {
+		if (output_mv >= 0 && output_mv <= adc_threshold) {
 			if (mbhc->force_linein != true) {
 				pr_debug(
 				"%s: Special headset detected in %d msecs\n",
@@ -554,10 +562,11 @@ static bool wcd_is_special_headset(struct wcd_mbhc *mbhc)
 static void wcd_mbhc_adc_update_fsm_source(struct wcd_mbhc *mbhc,
 				       enum wcd_mbhc_plug_type plug_type)
 {
-	bool micbias2;
+	bool micbias2 = false;
 
-	micbias2 = mbhc->mbhc_cb->micbias_enable_status(mbhc,
-							MIC_BIAS_2);
+	if (mbhc->mbhc_cb->micbias_enable_status)
+		micbias2 = mbhc->mbhc_cb->micbias_enable_status(mbhc,
+								MIC_BIAS_2);
 	switch (plug_type) {
 	case MBHC_PLUG_TYPE_HEADPHONE:
 		WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_BTN_ISRC_CTL, 3);
@@ -630,8 +639,9 @@ static void wcd_mbhc_adc_detect_plug_type(struct wcd_mbhc *mbhc)
 static void wcd_micbias_disable(struct wcd_mbhc *mbhc)
 {
 	if (mbhc->micbias_enable) {
-		mbhc->mbhc_cb->mbhc_micb_ctrl_thr_mic(
-			mbhc->component, MIC_BIAS_2, false);
+		if (mbhc->mbhc_cb->mbhc_micb_ctrl_thr_mic)
+			mbhc->mbhc_cb->mbhc_micb_ctrl_thr_mic(
+				mbhc->component, MIC_BIAS_2, false);
 		if (mbhc->mbhc_cb->set_micbias_value)
 			mbhc->mbhc_cb->set_micbias_value(
 					mbhc->component);
@@ -643,7 +653,10 @@ static int wcd_mbhc_get_plug_from_adc(struct wcd_mbhc *mbhc, int adc_result)
 
 {
 	enum wcd_mbhc_plug_type plug_type = MBHC_PLUG_TYPE_INVALID;
-	u32 hph_thr = 0, hs_thr = 0;
+	int hph_thr = 0, hs_thr = 0;
+
+	if (adc_result < 0)
+		return MBHC_PLUG_TYPE_INVALID;
 
 	hs_thr = wcd_mbhc_adc_get_hs_thres(mbhc);
 	hph_thr = wcd_mbhc_adc_get_hph_thres(mbhc);
@@ -761,6 +774,8 @@ correct_plug_type:
 		 * btn press/release for HEADSET type during correct work.
 		 */
 		output_mv = wcd_measure_adc_once(mbhc, MUX_CTL_IN2P);
+		if (output_mv < 0)
+			continue;
 
 		/*
 		 * instead of hogging system by contineous polling, wait for
@@ -773,10 +788,14 @@ correct_plug_type:
 			spl_hs = wcd_mbhc_adc_check_for_spl_headset(mbhc,
 								&spl_hs_count);
 			output_mv = wcd_measure_adc_once(mbhc, MUX_CTL_IN2P);
+			if (output_mv < 0)
+				continue;
 
 			if (spl_hs_count == WCD_MBHC_SPL_HS_CNT) {
-				hs_threshold = (hs_threshold *
-				     wcd_mbhc_get_micbias(mbhc)) / micbias_mv;
+				if (micbias_mv > 0)
+					hs_threshold = (hs_threshold *
+					     wcd_mbhc_get_micbias(mbhc)) /
+					     micbias_mv;
 				spl_hs = true;
 				mbhc->micbias_enable = true;
 			}
@@ -1045,7 +1064,7 @@ static irqreturn_t wcd_mbhc_adc_hs_rem_irq(int irq, void *data)
 
 		pr_debug("%s: Check for fake removal: output_mv %d\n",
 			 __func__, output_mv);
-		if ((output_mv <= adc_threshold) &&
+		if (output_mv >= 0 && (output_mv <= adc_threshold) &&
 		    retry > FAKE_REM_RETRY_ATTEMPTS) {
 			pr_debug("%s: headset is NOT actually removed\n",
 				 __func__);
