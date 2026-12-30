@@ -239,6 +239,8 @@ static int get_parameters(char *buf, u32 *param1, int num_of_par)
 	token = strsep(&buf, " ");
 	for (cnt = 0; cnt < num_of_par; cnt++) {
 		if (token) {
+			if (token[0] == '\0')
+				return -EINVAL;
 			if ((token[1] == 'x') || (token[1] == 'X'))
 				base = 16;
 			else
@@ -327,10 +329,10 @@ static ssize_t swrm_debug_read(struct file *file, char __user *ubuf,
 	if (*ppos < 0)
 		return -EINVAL;
 
-	snprintf(lbuf, sizeof(lbuf), "0x%x\n", swrm->read_data);
+	scnprintf(lbuf, sizeof(lbuf), "0x%x\n", swrm->read_data);
 
 	return simple_read_from_buffer(ubuf, count, ppos, lbuf,
-					       strnlen(lbuf, 7));
+					       strnlen(lbuf, sizeof(lbuf)));
 }
 
 static ssize_t swrm_debug_peek_write(struct file *file, const char __user *ubuf,
@@ -807,6 +809,12 @@ static int swrm_get_port_config(struct swr_mstr_ctrl *swrm)
 			SWR_CLK_RATE_4P8MHZ)
 		usecase = 1;
 
+	if (!swrm->port_param || usecase >= SWR_UC_MAX ||
+	    !swrm->port_param[usecase]) {
+		dev_err(swrm->dev, "%s: port_param unavailable for uc %u\n",
+			__func__, usecase);
+		return -EINVAL;
+	}
 	params = swrm->port_param[usecase];
 	copy_port_tables(swrm, params);
 
@@ -1461,7 +1469,7 @@ static void swrm_cleanup_disabled_port_reqs(struct swr_master *master)
 
 		if (!(mport->ch_en)) {
 			mport->port_en = false;
-			master->port_en_mask &= ~i;
+			master->port_en_mask &= ~(1U << i);
 		}
 	}
 }
@@ -1953,8 +1961,10 @@ static void swrm_copy_data_port_config(struct swr_master *master, u8 bank)
 
 		mport->ch_en = mport->req_ch;
 	}
-	swrm_reg_dump(swrm, reg, val, len, __func__);
-	swr_master_bulk_write(swrm, reg, val, len);
+	if (len > 0) {
+		swrm_reg_dump(swrm, reg, val, len, __func__);
+		swr_master_bulk_write(swrm, reg, val, len);
+	}
 }
 
 static void swrm_apply_port_config(struct swr_master *master)
@@ -2282,7 +2292,7 @@ static int swrm_connect_port(struct swr_master *master,
 		mport = &(swrm->mport_cfg[mstr_port_id]);
 		mport->port_en = true;
 		mport->req_ch |= mstr_ch_msk;
-		master->port_en_mask |= (1 << mstr_port_id);
+		master->port_en_mask |= (1U << mstr_port_id);
 		if (swrm->clk_stop_mode0_supp &&
 				swrm->dynamic_port_map_supported) {
 			mport->ch_rate += portinfo->ch_rate[i];
@@ -3339,6 +3349,12 @@ static int swrm_probe(struct platform_device *pdev)
 	} else {
 		swrm->swrm_dig_base = devm_ioremap(&pdev->dev,
 					swrm->swrm_base_reg, SWRM_MAX_REGISTER);
+		if (!swrm->swrm_dig_base) {
+			dev_err(&pdev->dev, "%s: devm_ioremap failed\n",
+				__func__);
+			ret = -ENOMEM;
+			goto err_pdata_fail;
+		}
 	}
 
 	swrm->core_vote = pdata->core_vote;
@@ -3580,6 +3596,7 @@ static int swrm_probe(struct platform_device *pdev)
 	} else {
 		swrm->irq = platform_get_irq_byname(pdev, "swr_master_irq");
 		if (swrm->irq < 0) {
+			ret = swrm->irq;
 			dev_err(swrm->dev, "%s() error getting irq hdle: %d\n",
 					__func__, swrm->irq);
 			goto err_irq_fail;
@@ -3621,10 +3638,16 @@ static int swrm_probe(struct platform_device *pdev)
 	 * controller will be up now
 	 */
 	swr_master_add_boarddevices(&swrm->master);
-	if (!swrm->is_always_on && swrm_request_hw_vote(swrm, LPASS_AUDIO_CORE, true))
-		dev_dbg(&pdev->dev, "%s: Audio HW Vote is failed\n", __func__);
+	if (!swrm->is_always_on) {
+		if (swrm_request_hw_vote(swrm, LPASS_AUDIO_CORE, true))
+			dev_dbg(&pdev->dev, "%s: Audio HW Vote is failed\n",
+				__func__);
+		else
+			audio_hw_voted = true;
+	}
 	mutex_lock(&swrm->mlock);
-	swrm_clk_request(swrm, true);
+	if (!swrm_clk_request(swrm, true))
+		clk_requested = true;
 
 	swrm->rd_fifo_depth = ((swr_master_read(swrm, SWRM_COMP_PARAMS)
 				& SWRM_COMP_PARAMS_RD_FIFO_DEPTH) >> 15);
@@ -4455,15 +4478,17 @@ int swrm_wcd_notify(struct platform_device *pdev, u32 id, void *data)
 		} else {
 			mutex_lock(&swrm->mlock);
 			port_cfg = (struct swrm_port_config *)data;
-			if (!port_cfg->size) {
+			if (!port_cfg->size ||
+			    port_cfg->size > SWR_MSTR_PORT_LEN ||
+			    port_cfg->uc >= SWR_UC_MAX || !port_cfg->params) {
 				ret = -EINVAL;
 				goto done;
 			}
 			ret = swrm_alloc_port_mem(&pdev->dev, swrm,
 						port_cfg->uc, port_cfg->size);
 			if (!ret)
-				swrm_copy_port_config(swrm, port_cfg,
-						      port_cfg->size);
+				ret = swrm_copy_port_config(swrm, port_cfg,
+							    port_cfg->size);
 done:
 			mutex_unlock(&swrm->mlock);
 		}
