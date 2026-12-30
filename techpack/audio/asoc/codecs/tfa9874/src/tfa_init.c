@@ -281,16 +281,20 @@ static enum Tfa98xx_Error tfa9912_faim_protect(struct tfa_device *tfa, int statu
 }
 
 static enum Tfa98xx_Error tfa9912_specific(struct tfa_device *tfa)
-{
+{ /* COS17_R9_W1A_TFA_INIT_FIX */
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
-	unsigned short value, xor;
+	unsigned short value = 0, xor;
 
 	if (tfa->in_use == 0)
 		return Tfa98xx_Error_NotOpen;
 
 	/* Unlock keys to write settings */
 	error = reg_write(tfa, 0x0F, 0x5A6B);
+	if (error)
+		return error;
 	error = reg_read(tfa, 0xFB, &value);
+	if (error)
+		return error;
 	xor = value ^ 0x005A;
 	error = reg_write(tfa, 0xA0, xor);
 
@@ -435,12 +439,13 @@ tfa9912_set_mute(struct tfa_device *tfa, int mute)
 
 static uint16_t tfa9912_vboost_fixup(struct tfa_device *tfa, uint16_t dcdc_cnt6)
 {
-	unsigned short cal_offset;
+	unsigned short cal_offset = 0;
 	unsigned short boost_v_1st, boost_v_2nd;
 	uint16_t new_dcdc_cnt6;
 
 	/* Get current calibr_vout_offset, this register is not supported by bitfields */
-	reg_read(tfa, TFA9912_CALIBR_REG, &cal_offset);
+	if (reg_read(tfa, TFA9912_CALIBR_REG, &cal_offset) != Tfa98xx_Error_Ok)
+		cal_offset = 0;
 	cal_offset = (cal_offset & 0x001f);
 	new_dcdc_cnt6 = dcdc_cnt6;
 
@@ -548,14 +553,18 @@ static enum Tfa98xx_Error tfa9872_specific(struct tfa_device *tfa)
 {
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
 	uint16_t MANAOOSC = 0x0140; /* version 17 */
-	unsigned short value, xor;
+	unsigned short value = 0, xor;
 
 	if (tfa->in_use == 0)
 		return Tfa98xx_Error_NotOpen;
 
 	/* Unlock key 1 and 2 */
 	error = reg_write(tfa, 0x0F, 0x5A6B);
+	if (error)
+		return error;
 	error = reg_read(tfa, 0xFB, &value);
+	if (error)
+		return error;
 	xor = value ^ 0x005A;
 	error = reg_write(tfa, 0xA0, xor);
 	tfa98xx_key2(tfa, 0);
@@ -615,6 +624,8 @@ static enum Tfa98xx_Error tfa9872_specific(struct tfa_device *tfa)
 
 	/* Bypass OVP by setting bit 3 from register 0xB0 (bypass_ovp=1): PLMA5258 */
 	error = reg_read(tfa, 0xB0, &value);
+	if (error)
+		return error;
 	value |= 1 << 3;
 	error = reg_write(tfa, 0xB0, value);
 
@@ -738,20 +749,24 @@ static enum Tfa98xx_Error tfa9873_faim_protect(struct tfa_device *tfa, int statu
 {
 	enum Tfa98xx_Error ret = Tfa98xx_Error_Ok;
 	/* 0b = FAIM protection enabled 1b = FAIM protection disabled*/
-	ret = tfa_set_bf_volatile(tfa, TFA9873_BF_OPENMTP, (uint16_t)(status));
+	ret = (enum Tfa98xx_Error)(-tfa_set_bf_volatile(tfa, TFA9873_BF_OPENMTP, (uint16_t)(status)));
 	return ret;
 }
 static enum Tfa98xx_Error tfa9873_specific(struct tfa_device* tfa)
 {
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
-	unsigned short value, xor;
+	unsigned short value = 0, xor;
 
 	if (tfa->in_use == 0)
 		return Tfa98xx_Error_NotOpen;
 
 	/* Unlock key 1 and 2 */
 	error = reg_write(tfa, 0x0F, 0x5A6B);
+	if (error)
+		return error;
 	error = reg_read(tfa, 0xFB, &value);
+	if (error)
+		return error;
 	xor = value ^ 0x005A;
 	error = reg_write(tfa, 0xA0, xor);
 	tfa98xx_key2(tfa, 0);
@@ -829,7 +844,7 @@ static enum Tfa98xx_Error tfa9874_faim_protect(struct tfa_device *tfa, int statu
 {
 	enum Tfa98xx_Error ret = Tfa98xx_Error_Ok;
 	/* 0b = FAIM protection enabled 1b = FAIM protection disabled*/
-	ret = tfa_set_bf_volatile(tfa, TFA9874_BF_OPENMTP, (uint16_t)(status));
+	ret = (enum Tfa98xx_Error)(-tfa_set_bf_volatile(tfa, TFA9874_BF_OPENMTP, (uint16_t)(status)));
 	return ret;
 }
 
@@ -837,14 +852,18 @@ static enum Tfa98xx_Error tfa9874_faim_protect(struct tfa_device *tfa, int statu
 static enum Tfa98xx_Error tfa9874_specific(struct tfa_device *tfa)
 {
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
-	unsigned short value, xor;
+	unsigned short value = 0, xor;
 
 	if (tfa->in_use == 0)
 		return Tfa98xx_Error_NotOpen;
 
 	/* Unlock key 1 and 2 */
 	error = reg_write(tfa, 0x0F, 0x5A6B);
+	if (error)
+		return error;
 	error = reg_read(tfa, 0xFB, &value);
+	if (error)
+		return error;
 	xor = value ^ 0x005A;
 	error = reg_write(tfa, 0xA0, xor);
 	tfa98xx_key2(tfa, 0);
@@ -995,7 +1014,7 @@ static enum Tfa98xx_Error tfa9878_faim_protect(struct tfa_device *tfa, int statu
 {
 	enum Tfa98xx_Error ret = Tfa98xx_Error_Ok;
 	/* 0b = FAIM protection enabled 1b = FAIM protection disabled*/
-	ret = tfa_set_bf_volatile(tfa, TFA9878_BF_OPENMTP, (uint16_t)(status));
+	ret = (enum Tfa98xx_Error)(-tfa_set_bf_volatile(tfa, TFA9878_BF_OPENMTP, (uint16_t)(status)));
 	return ret;
 }
 
@@ -1003,14 +1022,18 @@ static enum Tfa98xx_Error tfa9878_faim_protect(struct tfa_device *tfa, int statu
 static enum Tfa98xx_Error tfa9878_specific(struct tfa_device *tfa)
 {
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
-	unsigned short value, xor;
+	unsigned short value = 0, xor;
 
 	if (tfa->in_use == 0)
 		return Tfa98xx_Error_NotOpen;
 
 	/* Unlock key 1 and 2 */
 	error = reg_write(tfa, 0x0F, 0x5A6B);
+	if (error)
+		return error;
 	error = reg_read(tfa, 0xFB, &value);
+	if (error)
+		return error;
 	xor = value ^ 0x005A;
 	error = reg_write(tfa, 0xA0, xor);
 	tfa98xx_key2(tfa, 0);
@@ -1136,7 +1159,7 @@ void tfa9878_ops(struct tfa_device_ops *ops)
 static enum Tfa98xx_Error tfa9888_specific(struct tfa_device *tfa)
 {
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
-	unsigned short value, xor;
+	unsigned short value = 0, xor;
 	int patch_version;
 
 	if (tfa->in_use == 0)
@@ -1144,7 +1167,11 @@ static enum Tfa98xx_Error tfa9888_specific(struct tfa_device *tfa)
 
 	/* Unlock keys to write settings */
 	error = reg_write(tfa, 0x0F, 0x5A6B);
+	if (error)
+		return error;
 	error = reg_read(tfa, 0xFB, &value);
+	if (error)
+		return error;
 	xor = value ^ 0x005A;
 	error = reg_write(tfa, 0xA0, xor);
 
@@ -1316,7 +1343,7 @@ static enum Tfa98xx_Error tfa9896_faim_protect(struct tfa_device *tfa, int statu
 	enum Tfa98xx_Error ret = Tfa98xx_Error_Ok;
 
 	if ((tfa->rev == 0x2b96) || (tfa->rev == 0x3b96)) {
-		ret = tfa_set_bf_volatile(tfa, TFA9896_BF_OPENMTP, (uint16_t)status);
+		ret = (enum Tfa98xx_Error)(-tfa_set_bf_volatile(tfa, TFA9896_BF_OPENMTP, (uint16_t)status));
 	}
 
 	return ret;
@@ -1328,7 +1355,7 @@ static enum Tfa98xx_Error tfa9896_faim_protect(struct tfa_device *tfa, int statu
 static enum Tfa98xx_Error tfa9896_specific(struct tfa_device *tfa)
 {
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
-	unsigned short check_value;
+	unsigned short check_value = 0;
 
 	if (tfa->in_use == 0)
 		return Tfa98xx_Error_NotOpen;
@@ -1368,6 +1395,8 @@ static enum Tfa98xx_Error tfa9896_specific(struct tfa_device *tfa)
 	}
 	/* $49:[0] - 1 ==> 0; CLIP - default value changed. 0 means CLIPPER on */
 	error = reg_read(tfa, 0x49, &check_value);
+	if (error)
+		return error;
 	check_value &= ~0x1;
 	error = reg_write(tfa, 0x49, check_value);
 	return error;
@@ -1450,7 +1479,7 @@ void tfa9896_ops(struct tfa_device_ops *ops)
 static enum Tfa98xx_Error tfa9897_specific(struct tfa_device *tfa)
 {
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
-	unsigned short check_value;
+	unsigned short check_value = 0;
 
 	if (tfa->in_use == 0)
 		return Tfa98xx_Error_NotOpen;
@@ -1461,9 +1490,13 @@ static enum Tfa98xx_Error tfa9897_specific(struct tfa_device *tfa)
 	* When Iddqtestbst is set to "0", the slewrate is reduced.
 	* This will lower the overshoot on IN-B to avoid NMOS damage of booster */
 	error = reg_write(tfa, 0x48, 0x0300); /* POR value = 0x308 */
+	if (error)
+		return error;
 
 	/* $49:[0] - 1 ==> 0; CLIP - default value changed. 0 means CLIPPER on */
 	error = reg_read(tfa, 0x49, &check_value);
+	if (error)
+		return error;
 	check_value &= ~0x1;
 	error = reg_write(tfa, 0x49, check_value);
 
@@ -1822,14 +1855,14 @@ static enum Tfa98xx_Error tfa9894_faim_protect(struct tfa_device *tfa, int statu
 {
 	enum Tfa98xx_Error ret = Tfa98xx_Error_Ok;
 	/* 0b = FAIM protection enabled 1b = FAIM protection disabled*/
-	ret = tfa_set_bf_volatile(tfa, TFA9894_BF_OPENMTP, (uint16_t)(status));
+	ret = (enum Tfa98xx_Error)(-tfa_set_bf_volatile(tfa, TFA9894_BF_OPENMTP, (uint16_t)(status)));
 	return ret;
 }
 
 static enum Tfa98xx_Error tfa9894_specific(struct tfa_device *tfa)
 {
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
-	unsigned short value, xor;
+	unsigned short value = 0, xor;
 
 	if (tfa->in_use == 0)
 		return Tfa98xx_Error_NotOpen;
@@ -1838,7 +1871,11 @@ static enum Tfa98xx_Error tfa9894_specific(struct tfa_device *tfa)
 			pr_debug("check_correct\n");
 	/* Unlock keys to write settings */
 	error = reg_write(tfa, 0x0F, 0x5A6B);
+	if (error)
+		return error;
 	error = reg_read(tfa, 0xFB, &value);
+	if (error)
+		return error;
 	xor = value ^ 0x005A;
 	error = reg_write(tfa, 0xA0, xor);
 	pr_debug("Device REFID:%x\n", tfa->rev);
