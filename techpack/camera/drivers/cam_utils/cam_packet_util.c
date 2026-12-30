@@ -257,6 +257,17 @@ void cam_packet_dump_patch_info(struct cam_packet *packet,
 			&cpu_addr, &dst_buf_len);
 		if (rc < 0 || !cpu_addr || (dst_buf_len == 0)) {
 			CAM_ERR(CAM_UTIL, "unable to get dst buf address");
+			if (!rc)
+				cam_mem_put_cpu_buf(patch_desc[i].dst_buf_hdl);
+			return;
+		}
+
+		if ((dst_buf_len < sizeof(uint64_t)) ||
+			((size_t)patch_desc[i].dst_offset >
+			(dst_buf_len - sizeof(uint64_t)))) {
+			CAM_ERR(CAM_UTIL, "Invalid dst buf patch offset %u len %zu",
+				patch_desc[i].dst_offset, dst_buf_len);
+			cam_mem_put_cpu_buf(patch_desc[i].dst_buf_hdl);
 			return;
 		}
 
@@ -353,6 +364,9 @@ int cam_packet_util_process_patches(struct cam_packet *packet,
 	struct cam_patch_unique_src_buf_tbl
 		tbl[CAM_UNIQUE_SRC_HDL_MAX];
 
+	if (!packet)
+		return -EINVAL;
+
 	memset(tbl, 0, CAM_UNIQUE_SRC_HDL_MAX *
 		sizeof(struct cam_patch_unique_src_buf_tbl));
 
@@ -391,6 +405,10 @@ int cam_packet_util_process_patches(struct cam_packet *packet,
 			&cpu_addr, &dst_buf_len);
 		if (rc < 0 || !cpu_addr || (dst_buf_len == 0)) {
 			CAM_ERR(CAM_UTIL, "unable to get dst buf address");
+			if (!rc) {
+				cam_mem_put_cpu_buf(patch_desc[i].dst_buf_hdl);
+				rc = -EINVAL;
+			}
 			return rc;
 		}
 		dst_cpu_addr = (uint32_t *)cpu_addr;
@@ -451,6 +469,10 @@ int cam_packet_util_process_generic_cmd_buffer(
 	if (rc || !cpu_addr || (buf_size == 0)) {
 		CAM_ERR(CAM_UTIL, "Failed in Get cpu addr, rc=%d, cpu_addr=%pK",
 			rc, (void *)cpu_addr);
+		if (!rc) {
+			cam_mem_put_cpu_buf(cmd_buf->mem_handle);
+			rc = -EINVAL;
+		}
 		return rc;
 	}
 
@@ -480,6 +502,12 @@ int cam_packet_util_process_generic_cmd_buffer(
 
 	len_read = 0;
 	while (len_read < cmd_buf->length) {
+		if ((cmd_buf->length - len_read) < sizeof(uint32_t)) {
+			CAM_ERR(CAM_UTIL, "Truncated blob header len_read=%u total=%u",
+				len_read, cmd_buf->length);
+			rc = -EINVAL;
+			goto end;
+		}
 		blob_type =
 			((*blob_ptr) & CAM_GENERIC_BLOB_CMDBUFFER_TYPE_MASK) >>
 			CAM_GENERIC_BLOB_CMDBUFFER_TYPE_SHIFT;
@@ -496,7 +524,8 @@ int cam_packet_util_process_generic_cmd_buffer(
 			blob_type, blob_size, blob_block_size, len_read,
 			cmd_buf->length);
 
-		if (len_read + blob_block_size > cmd_buf->length) {
+		if (blob_block_size < sizeof(uint32_t) ||
+			blob_block_size > (cmd_buf->length - len_read)) {
 			CAM_ERR(CAM_UTIL, "Invalid Blob %d %d %d %d",
 				blob_type, blob_size, len_read,
 				cmd_buf->length);
