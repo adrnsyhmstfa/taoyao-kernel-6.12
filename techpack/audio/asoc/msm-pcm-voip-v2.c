@@ -334,7 +334,10 @@ static void voip_ssr_cb_fn(uint32_t opcode, void *private_data)
 {
 
 	/* Notify ASoC to send next playback/Capture to unblock write/read */
-	struct voip_drv_info *prtd = private_data;
+	struct voip_drv_info *prtd = private_data; /* COS17_R9_W2B_MSM_PCM_VOIP_V2_FIX */
+
+	if (!prtd)
+		return;
 
 	if (opcode == 0xFFFFFFFF) {
 
@@ -343,12 +346,14 @@ static void voip_ssr_cb_fn(uint32_t opcode, void *private_data)
 			__func__);
 
 		prtd->pcm_playback_irq_pos += prtd->pcm_count;
-		if (prtd->state == VOIP_STARTED)
+		if (prtd->state == VOIP_STARTED && prtd->playback_substream &&
+		    prtd->playback_substream->runtime)
 			snd_pcm_period_elapsed(prtd->playback_substream);
 		wake_up(&prtd->out_wait);
 
 		prtd->pcm_capture_irq_pos += prtd->pcm_capture_count;
-		if (prtd->state == VOIP_STARTED)
+		if (prtd->state == VOIP_STARTED && prtd->capture_substream &&
+		    prtd->capture_substream->runtime)
 			snd_pcm_period_elapsed(prtd->capture_substream);
 		wake_up(&prtd->in_wait);
 
@@ -368,7 +373,7 @@ static void voip_process_ul_pkt(uint8_t *voc_pkt,
 	struct voip_drv_info *prtd = private_data;
 	unsigned long dsp_flags;
 
-	if (prtd->capture_substream == NULL)
+	if (!prtd || !voc_pkt || prtd->capture_substream == NULL)
 		return;
 
 	/* Copy up-link packet into out_queue. */
@@ -382,9 +387,11 @@ static void voip_process_ul_pkt(uint8_t *voc_pkt,
 		switch (prtd->mode) {
 		case MODE_AMR_WB:
 		case MODE_AMR: {
-			if (pkt_len <= DSP_FRAME_HDR_LEN) {
-				pr_err("%s: pkt_len %d is < required len\n",
+			if (pkt_len <= DSP_FRAME_HDR_LEN ||
+			    pkt_len - DSP_FRAME_HDR_LEN > VOIP_MAX_VOC_PKT_SIZE) {
+				pr_err("%s: invalid pkt_len %u\n",
 						__func__, pkt_len);
+				list_add_tail(&buf_node->list, &prtd->free_out_queue);
 				spin_unlock_irqrestore(&prtd->dsp_ul_lock,
 							dsp_flags);
 				return;
@@ -409,9 +416,11 @@ static void voip_process_ul_pkt(uint8_t *voc_pkt,
 		case MODE_4GV_NB:
 		case MODE_4GV_WB:
 		case MODE_4GV_NW: {
-			if (pkt_len <= DSP_FRAME_HDR_LEN) {
-				pr_err("%s: pkt_len %d is < required len\n",
+			if (pkt_len <= DSP_FRAME_HDR_LEN ||
+			    pkt_len - DSP_FRAME_HDR_LEN > VOIP_MAX_VOC_PKT_SIZE) {
+				pr_err("%s: invalid pkt_len %u\n",
 						__func__, pkt_len);
+				list_add_tail(&buf_node->list, &prtd->free_out_queue);
 				spin_unlock_irqrestore(&prtd->dsp_ul_lock,
 							dsp_flags);
 				return;
@@ -439,6 +448,15 @@ static void voip_process_ul_pkt(uint8_t *voc_pkt,
 			 * Extract the two frames and put them in separate
 			 * buffers.
 			 */
+			if (pkt_len <= 2 * DSP_FRAME_HDR_LEN ||
+			    (pkt_len - 2 * DSP_FRAME_HDR_LEN) / 2 > VOIP_MAX_VOC_PKT_SIZE) {
+				pr_err("%s: invalid g711 pkt_len %u\n",
+						__func__, pkt_len);
+				list_add_tail(&buf_node->list, &prtd->free_out_queue);
+				spin_unlock_irqrestore(&prtd->dsp_ul_lock,
+							dsp_flags);
+				return;
+			}
 			/* Remove the first DSP frame info header.
 			 * Header format: G711A
 			 * Bits 0-1: Frame type
@@ -453,13 +471,6 @@ static void voip_process_ul_pkt(uint8_t *voc_pkt,
 			buf_node->frame.frm_hdr.timestamp = timestamp;
 			voc_pkt = voc_pkt + DSP_FRAME_HDR_LEN;
 
-			if (pkt_len <= 2 * DSP_FRAME_HDR_LEN) {
-				pr_err("%s: pkt_len %d is < required len\n",
-						__func__, pkt_len);
-				spin_unlock_irqrestore(&prtd->dsp_ul_lock,
-							dsp_flags);
-				return;
-			}
 			/* There are two frames in the buffer. Length of the
 			 * first frame:
 			 */
@@ -495,14 +506,6 @@ static void voip_process_ul_pkt(uint8_t *voc_pkt,
 				buf_node->frame.frm_hdr.timestamp = timestamp;
 				voc_pkt = voc_pkt + DSP_FRAME_HDR_LEN;
 
-				if (pkt_len <= 2 * DSP_FRAME_HDR_LEN) {
-					pr_err("%s: pkt_len %d is < required len\n",
-							__func__, pkt_len);
-					spin_unlock_irqrestore(&prtd->dsp_ul_lock,
-								dsp_flags);
-					return;
-				}
-
 				/* There are two frames in the buffer. Length
 				 * of the second frame:
 				 */
@@ -523,6 +526,14 @@ static void voip_process_ul_pkt(uint8_t *voc_pkt,
 			break;
 		}
 		default: {
+			if (pkt_len > VOIP_MAX_VOC_PKT_SIZE) {
+				pr_err("%s: invalid pcm pkt_len %u\n",
+						__func__, pkt_len);
+				list_add_tail(&buf_node->list, &prtd->free_out_queue);
+				spin_unlock_irqrestore(&prtd->dsp_ul_lock,
+							dsp_flags);
+				return;
+			}
 			buf_node->frame.frm_hdr.timestamp = timestamp;
 			buf_node->frame.pktlen = pkt_len;
 			memcpy(&buf_node->frame.voc_pkt[0],
@@ -560,7 +571,7 @@ static void voip_process_dl_pkt(uint8_t *voc_pkt, void *private_data)
 	u32 pkt_len;
 	u8 *voc_addr = NULL;
 
-	if (prtd->playback_substream == NULL)
+	if (!prtd || !voc_pkt || prtd->playback_substream == NULL)
 		return;
 
 	spin_lock_irqsave(&prtd->dsp_lock, dsp_flags);
@@ -569,6 +580,8 @@ static void voip_process_dl_pkt(uint8_t *voc_pkt, void *private_data)
 		buf_node = list_first_entry(&prtd->in_queue,
 				struct voip_buf_node, list);
 		list_del(&buf_node->list);
+		if (buf_node->frame.pktlen > VOIP_MAX_VOC_PKT_SIZE)
+			buf_node->frame.pktlen = VOIP_MAX_VOC_PKT_SIZE;
 		switch (prtd->mode) {
 		case MODE_AMR:
 		case MODE_AMR_WB: {
@@ -1042,21 +1055,32 @@ static int msm_pcm_close(struct snd_soc_component *component,
 		return -EINVAL;
 	}
 	runtime = substream->runtime;
+	if (!runtime || !runtime->private_data) {
+		pr_err("%s: runtime or private_data is NULL\n", __func__);
+		return -EINVAL;
+	}
 	prtd = runtime->private_data;
-
-	wake_up(&prtd->out_wait);
 
 	mutex_lock(&prtd->lock);
 
-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		spin_lock_irqsave(&prtd->dsp_lock, dsp_flags);
+		prtd->playback_start = 0;
+		spin_unlock_irqrestore(&prtd->dsp_lock, dsp_flags);
 		prtd->playback_prepare = 0;
-	else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+	} else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		spin_lock_irqsave(&prtd->dsp_ul_lock, dsp_flags);
+		prtd->capture_start = 0;
+		spin_unlock_irqrestore(&prtd->dsp_ul_lock, dsp_flags);
 		prtd->capture_prepare = 0;
+	}
 
 	if (!prtd->playback_prepare && !prtd->capture_prepare) {
 		if (prtd->state == VOIP_STARTED) {
 			prtd->voip_reset = false;
 			prtd->state = VOIP_STOPPED;
+			wake_up(&prtd->in_wait);
+			wake_up(&prtd->out_wait);
 			voc_end_voice_call(
 					voc_get_session_id(VOIP_SESSION_NAME));
 			voc_register_mvs_cb(NULL, NULL, NULL, prtd);
@@ -1088,7 +1112,7 @@ static int msm_pcm_close(struct snd_soc_component *component,
 			}
 			spin_unlock_irqrestore(&prtd->dsp_lock, dsp_flags);
 			dma_free_coherent(p_substream->pcm->card->dev,
-				runtime->hw.buffer_bytes_max, p_dma_buf->area,
+				p_dma_buf->bytes, p_dma_buf->area,
 				p_dma_buf->addr);
 			p_dma_buf->area = NULL;
 		}
@@ -1099,10 +1123,6 @@ capt:		c_substream = prtd->capture_substream;
 			goto done;
 		}
 		c_dma_buf = &c_substream->dma_buffer;
-		if (c_substream == NULL) {
-			pr_debug("c_dma_buf is NULL.\n");
-			goto done;
-		}
 		if (c_dma_buf->area != NULL) {
 			spin_lock_irqsave(&prtd->dsp_ul_lock, dsp_flags);
 			list_for_each_safe(ptr, next, &prtd->out_queue) {
@@ -1117,7 +1137,7 @@ capt:		c_substream = prtd->capture_substream;
 			}
 			spin_unlock_irqrestore(&prtd->dsp_ul_lock, dsp_flags);
 			dma_free_coherent(c_substream->pcm->card->dev,
-				runtime->hw.buffer_bytes_max, c_dma_buf->area,
+				c_dma_buf->bytes, c_dma_buf->area,
 				c_dma_buf->addr);
 			c_dma_buf->area = NULL;
 		}
@@ -1292,6 +1312,7 @@ static int msm_pcm_prepare(struct snd_soc_component *component, struct snd_pcm_s
 		if (ret < 0) {
 			pr_err("%s: voc_start_voice_call() failed err %d",
 			       __func__, ret);
+			voc_register_mvs_cb(NULL, NULL, NULL, prtd);
 
 			goto done;
 		}
@@ -1360,11 +1381,35 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct snd_dma_buffer *dma_buf = &substream->dma_buffer;
 	struct voip_buf_node *buf_node = NULL;
+	struct list_head *ptr = NULL, *next = NULL;
+	unsigned long dsp_flags = 0;
 	int i = 0, offset = 0;
 
 	pr_debug("%s: voip\n", __func__);
 
 	mutex_lock(&voip_info.lock);
+
+	if (dma_buf->area) {
+		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+			spin_lock_irqsave(&voip_info.dsp_lock, dsp_flags);
+			list_for_each_safe(ptr, next, &voip_info.in_queue)
+				list_del(ptr);
+			list_for_each_safe(ptr, next, &voip_info.free_in_queue)
+				list_del(ptr);
+			spin_unlock_irqrestore(&voip_info.dsp_lock, dsp_flags);
+		} else {
+			spin_lock_irqsave(&voip_info.dsp_ul_lock, dsp_flags);
+			list_for_each_safe(ptr, next, &voip_info.out_queue)
+				list_del(ptr);
+			list_for_each_safe(ptr, next, &voip_info.free_out_queue)
+				list_del(ptr);
+			spin_unlock_irqrestore(&voip_info.dsp_ul_lock, dsp_flags);
+		}
+		snd_pcm_set_runtime_buffer(substream, NULL);
+		dma_free_coherent(substream->pcm->card->dev, dma_buf->bytes,
+				  dma_buf->area, dma_buf->addr);
+		dma_buf->area = NULL;
+	}
 
 	dma_buf->dev.type = SNDRV_DMA_TYPE_DEV;
 	dma_buf->dev.dev = substream->pcm->card->dev;
@@ -1383,6 +1428,7 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 	memset(dma_buf->area, 0, runtime->hw.buffer_bytes_max);
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		spin_lock_irqsave(&voip_info.dsp_lock, dsp_flags);
 		for (i = 0; i < VOIP_MAX_Q_LEN; i++) {
 			buf_node = (void *)dma_buf->area + offset;
 
@@ -1390,13 +1436,16 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 					&voip_info.free_in_queue);
 			offset = offset + sizeof(struct voip_buf_node);
 		}
+		spin_unlock_irqrestore(&voip_info.dsp_lock, dsp_flags);
 	} else {
+		spin_lock_irqsave(&voip_info.dsp_ul_lock, dsp_flags);
 		for (i = 0; i < VOIP_MAX_Q_LEN; i++) {
 			buf_node = (void *) dma_buf->area + offset;
 			list_add_tail(&buf_node->list,
 					&voip_info.free_out_queue);
 			offset = offset + sizeof(struct voip_buf_node);
 		}
+		spin_unlock_irqrestore(&voip_info.dsp_ul_lock, dsp_flags);
 	}
 
 	mutex_unlock(&voip_info.lock);
@@ -1445,6 +1494,8 @@ static int msm_voip_rate_config_put(struct snd_kcontrol *kcontrol,
 		pr_debug("%s: rate=%d\n", __func__, voip_info.rate);
 
 		if (voip_info.state == VOIP_STARTED &&
+		   voip_info.capture_substream &&
+		   voip_info.capture_substream->runtime &&
 		   (voip_info.mode == MODE_AMR ||
 		    voip_info.mode == MODE_AMR_WB)) {
 			ret = voip_config_vocoder(
