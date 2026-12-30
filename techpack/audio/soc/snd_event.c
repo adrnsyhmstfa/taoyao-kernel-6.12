@@ -224,6 +224,13 @@ static int snd_event_master_register_internal(struct device *dev,
 	dev_dbg(dev, "adding master to SND event FW (ops %pK)\n", ops);
 
 	mutex_lock(&snd_event_mutex);
+	if (master) {
+		dev_err(dev, "%s: master already allocated with %pK\n",
+			__func__, master->dev);
+		kfree(new_master);
+		ret = -EALREADY;
+		goto exit;
+	}
 
 	master = new_master;
 
@@ -392,7 +399,11 @@ void snd_event_mstr_add_client(struct snd_event_clients **snd_clients,
 			       int (*compare)(struct device *, void *),
 			       void *data)
 {
-	struct snd_event_clients *client = *snd_clients;
+	struct snd_event_clients *client;
+
+	if (!snd_clients)
+		return;
+	client = *snd_clients;
 
 	if (IS_ERR(client)) {
 		pr_err_ratelimited("%s: snd_clients is invalid\n", __func__);
@@ -419,6 +430,8 @@ void snd_event_mstr_add_client(struct snd_event_clients **snd_clients,
 			       (client->num_clients + 1) * sizeof(*new),
 			       GFP_KERNEL | __GFP_ZERO);
 		if (!new) {
+			kfree(client->cl_arr);
+			kfree(client);
 			*snd_clients = ERR_PTR(-ENOMEM);
 			return;
 		}
@@ -497,6 +510,7 @@ EXPORT_SYMBOL(snd_event_master_register_v2);
  */
 int snd_event_master_deregister(struct device *dev)
 {
+	struct snd_event_client *c;
 	int ret = 0;
 	int domain = -EINVAL;
 
@@ -523,8 +537,12 @@ int snd_event_master_deregister(struct device *dev)
 	if (master && master->clients_found)
 		ret = check_and_update_fwk_state(domain, BROADCAST_MASTER_EVENT);
 
-	kfree(master->clients->cl_arr);
-	kfree(master->clients);
+	list_for_each_entry(c, &snd_event_client_list, node)
+		c->attached = false;
+	if (master->clients) {
+		kfree(master->clients->cl_arr);
+		kfree(master->clients);
+	}
 	kfree(master);
 	master = NULL;
 exit:
