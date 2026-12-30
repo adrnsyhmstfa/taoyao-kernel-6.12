@@ -290,6 +290,7 @@ int dsi_pwr_of_get_vreg_data(struct dsi_parser_utils *utils,
 {
 	int rc = 0;
 	struct device_node *supply_root_node = NULL;
+	bool put_node = false; /* COS17_DSI_PWR_OF_NODE_PUT_FIX */
 
 	if (!utils || !regs) {
 		DSI_ERR("Bad params\n");
@@ -306,18 +307,21 @@ int dsi_pwr_of_get_vreg_data(struct dsi_parser_utils *utils,
 					supply_name);
 			return -EINVAL;
 		}
+		put_node = true;
 	}
 
 	regs->count = utils->get_available_child_count(supply_root_node);
 	if (regs->count == 0) {
 		DSI_ERR("No vregs defined for %s\n", supply_name);
-		return -EINVAL;
+		rc = -EINVAL;
+		goto end;
 	}
 
 	regs->vregs = kcalloc(regs->count, sizeof(*regs->vregs), GFP_KERNEL);
 	if (!regs->vregs) {
 		regs->count = 0;
-		return -ENOMEM;
+		rc = -ENOMEM;
+		goto end;
 	}
 
 	rc = dsi_pwr_parse_supply_node(utils, supply_root_node, regs);
@@ -330,6 +334,9 @@ int dsi_pwr_of_get_vreg_data(struct dsi_parser_utils *utils,
 		regs->count = 0;
 	}
 
+end:
+	if (put_node)
+		of_node_put(supply_root_node);
 	return rc;
 }
 
@@ -373,14 +380,16 @@ int dsi_pwr_get_dt_vreg_data(struct device *dev,
 
 	if (regs->count == 0) {
 		DSI_ERR("No vregs defined for %s\n", supply_name);
-		return -EINVAL;
+		rc = -EINVAL;
+		goto end;
 	}
 
 	regs->vregs = devm_kcalloc(dev, regs->count, sizeof(*regs->vregs),
 				   GFP_KERNEL);
 	if (!regs->vregs) {
 		regs->count = 0;
-		return -ENOMEM;
+		rc = -ENOMEM;
+		goto end;
 	}
 
 	utils.data = of_node;
@@ -395,6 +404,8 @@ int dsi_pwr_get_dt_vreg_data(struct device *dev,
 		regs->count = 0;
 	}
 
+end:
+	of_node_put(supply_root_node);
 	return rc;
 }
 
