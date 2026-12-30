@@ -27,6 +27,9 @@ int cam_reserve_icp_fw(struct cam_fw_alloc_info *icp_fw, size_t fw_length)
 	struct device_node *mem_node;
 	struct resource     res;
 
+	if (!icp_fw || !icp_fw->fw_dev || !fw_length) /* COS17_R10_W1A_CAM_COMPAT_FIX */
+		return -EINVAL;
+
 	of_node = (icp_fw->fw_dev)->of_node;
 	mem_node = of_parse_phandle(of_node, "memory-region", 0);
 	if (!mem_node) {
@@ -55,7 +58,10 @@ end:
 
 void cam_unreserve_icp_fw(struct cam_fw_alloc_info *icp_fw, size_t fw_length)
 {
-	iounmap(icp_fw->fw_kva);
+	if (icp_fw && icp_fw->fw_kva) {
+		iounmap(icp_fw->fw_kva);
+		icp_fw->fw_kva = NULL;
+	}
 }
 
 int cam_ife_notify_safe_lut_scm(bool safe_trigger)
@@ -85,7 +91,8 @@ int cam_csiphy_notify_secure_mode(struct csiphy_device *csiphy_dev,
 {
 	int rc = 0;
 
-	if (offset >= CSIPHY_MAX_INSTANCES_PER_PHY) {
+	if (!csiphy_dev || offset < 0 ||
+		offset >= CSIPHY_MAX_INSTANCES_PER_PHY) {
 		CAM_ERR(CAM_CSIPHY, "Invalid CSIPHY offset");
 		rc = -EINVAL;
 	} else if (qcom_scm_camera_protect_phy_lanes(protect,
@@ -100,9 +107,13 @@ int cam_csiphy_notify_secure_mode(struct csiphy_device *csiphy_dev,
 
 void cam_cpastop_scm_write(struct cam_cpas_hw_errata_wa *errata_wa)
 {
-	int reg_val;
+	int reg_val = 0;
 
-	qcom_scm_io_readl(errata_wa->data.reg_info.offset, &reg_val);
+	if (!errata_wa)
+		return;
+
+	if (qcom_scm_io_readl(errata_wa->data.reg_info.offset, &reg_val))
+		return;
 	reg_val |= errata_wa->data.reg_info.value;
 	qcom_scm_io_writel(errata_wa->data.reg_info.offset, reg_val);
 }
