@@ -273,7 +273,7 @@ static int cam_cpastop_get_hw_info(struct cam_hw_info *cpas_hw,
 	uint32_t cam_version_id, cpas_version_id;
 	int rc;
 
-	if (reg_indx == -1)
+	if (reg_indx < 0 || reg_indx >= soc_info->num_reg_map) /* COS17_R10_W1B_CAM_CPASTOP_HW_FIX */
 		return -EINVAL;
 
 	hw_caps->camera_family = CAM_FAMILY_CPAS_SS;
@@ -385,7 +385,8 @@ static int cam_cpastop_handle_errlogger(struct cam_cpas *cpas_core,
 	int camnoc_index = cpas_core->regbase_index[CAM_CPAS_REG_CAMNOC];
 	int err_code_index = 0;
 
-	if (!camnoc_info->err_logger) {
+	if (!camnoc_info || !camnoc_info->err_logger ||
+		camnoc_index < 0 || camnoc_index >= soc_info->num_reg_map) {
 		CAM_ERR_RATE_LIMIT(CAM_CPAS, "Invalid err logger info");
 		return -EINVAL;
 	}
@@ -488,6 +489,11 @@ static int cam_cpastop_handle_ubwc_enc_err(struct cam_cpas *cpas_core,
 {
 	int camnoc_index = cpas_core->regbase_index[CAM_CPAS_REG_CAMNOC];
 
+	if (!camnoc_info || camnoc_index < 0 ||
+		camnoc_index >= soc_info->num_reg_map ||
+		i < 0 || i >= camnoc_info->irq_err_size)
+		return -EINVAL;
+
 	enc_err->encerr_status.value =
 		cam_io_r_mb(soc_info->reg_map[camnoc_index].mem_base +
 		camnoc_info->irq_err[i].err_status.offset);
@@ -506,6 +512,11 @@ static int cam_cpastop_handle_ubwc_dec_err(struct cam_cpas *cpas_core,
 	struct cam_camnoc_irq_ubwc_dec_data *dec_err)
 {
 	int camnoc_index = cpas_core->regbase_index[CAM_CPAS_REG_CAMNOC];
+
+	if (!camnoc_info || camnoc_index < 0 ||
+		camnoc_index >= soc_info->num_reg_map ||
+		i < 0 || i >= camnoc_info->irq_err_size)
+		return -EINVAL;
 
 	dec_err->decerr_status.value =
 		cam_io_r_mb(soc_info->reg_map[camnoc_index].mem_base +
@@ -534,6 +545,10 @@ static int cam_cpastop_handle_ahb_timeout_err(struct cam_hw_info *cpas_hw,
 
 static int cam_cpastop_disable_test_irq(struct cam_hw_info *cpas_hw)
 {
+	if (!camnoc_info || !camnoc_info->irq_sbm || !camnoc_info->irq_err ||
+		camnoc_info->irq_err_size <= CAM_CAMNOC_HW_IRQ_CAMNOC_TEST)
+		return -EINVAL;
+
 	camnoc_info->irq_sbm->sbm_clear.value &= ~0x4;
 	camnoc_info->irq_sbm->sbm_enable.value &= ~0x100;
 	camnoc_info->irq_err[CAM_CAMNOC_HW_IRQ_CAMNOC_TEST].enable = false;
@@ -544,6 +559,9 @@ static int cam_cpastop_disable_test_irq(struct cam_hw_info *cpas_hw)
 static int cam_cpastop_reset_irq(struct cam_hw_info *cpas_hw)
 {
 	int i;
+
+	if (!camnoc_info || !camnoc_info->irq_sbm)
+		return -EINVAL;
 
 	if (camnoc_info->irq_sbm->sbm_enable.enable == false)
 		return 0;
@@ -579,8 +597,10 @@ static void cam_cpastop_notify_clients(struct cam_cpas *cpas_core,
 		cpas_core->num_clients, cpas_core->registered_clients,
 		cpas_core->streamon_clients);
 
-	for (i = 0; i < cpas_core->num_clients; i++) {
-		if (CAM_CPAS_CLIENT_STARTED(cpas_core, i)) {
+	for (i = 0; i < cpas_core->num_clients &&
+		i < CAM_CPAS_MAX_CLIENTS; i++) {
+		if (cpas_core->cpas_client[i] &&
+			CAM_CPAS_CLIENT_STARTED(cpas_core, i)) {
 			cpas_client = cpas_core->cpas_client[i];
 			if (cpas_client->data.cam_cpas_client_cb) {
 				CAM_DBG(CAM_CPAS,
@@ -625,6 +645,14 @@ static void cam_cpastop_work(struct work_struct *work)
 
 	if (!atomic_inc_not_zero(&cpas_core->irq_count)) {
 		CAM_ERR(CAM_CPAS, "CPAS off");
+		kfree(payload);
+		return;
+	}
+
+	if (!camnoc_info) {
+		atomic_dec(&cpas_core->irq_count);
+		wake_up(&cpas_core->irq_count_wq);
+		kfree(payload);
 		return;
 	}
 
@@ -695,6 +723,10 @@ static irqreturn_t cam_cpastop_handle_irq(int irq_num, void *data)
 	int camnoc_index = cpas_core->regbase_index[CAM_CPAS_REG_CAMNOC];
 	struct cam_cpas_work_payload *payload;
 
+	if (camnoc_index < 0 || camnoc_index >= soc_info->num_reg_map ||
+		!camnoc_info || !camnoc_info->irq_sbm)
+		return IRQ_NONE;
+
 	if (!atomic_inc_not_zero(&cpas_core->irq_count)) {
 		CAM_ERR(CAM_CPAS, "CPAS off");
 		return IRQ_HANDLED;
@@ -719,7 +751,10 @@ static irqreturn_t cam_cpastop_handle_irq(int irq_num, void *data)
 	cam_cpastop_reset_irq(cpas_hw);
 
 	payload->workq_scheduled_ts = ktime_get();
-	queue_work(cpas_core->work_queue, &payload->work);
+	if (!queue_work(cpas_core->work_queue, &payload->work)) {
+		CAM_ERR_RATE_LIMIT(CAM_CPAS, "Failed to queue cpas work");
+		kfree(payload);
+	}
 done:
 	atomic_dec(&cpas_core->irq_count);
 	wake_up(&cpas_core->irq_count_wq);
@@ -730,6 +765,9 @@ done:
 static int cam_cpastop_print_poweron_settings(struct cam_hw_info *cpas_hw)
 {
 	int i;
+
+	if (!camnoc_info)
+		return -EINVAL;
 
 	for (i = 0; i < camnoc_info->specific_size; i++) {
 		if (camnoc_info->specific[i].enable) {
@@ -764,10 +802,13 @@ static int cam_cpastop_print_poweron_settings(struct cam_hw_info *cpas_hw)
 static int cam_cpastop_poweron(struct cam_hw_info *cpas_hw)
 {
 	int i;
-	struct cam_cpas_hw_errata_wa_list *errata_wa_list =
-		camnoc_info->errata_wa_list;
+	struct cam_cpas_hw_errata_wa_list *errata_wa_list;
 	struct cam_cpas_hw_errata_wa *errata_wa;
 
+	if (!camnoc_info)
+		return -EINVAL;
+
+	errata_wa_list = camnoc_info->errata_wa_list;
 	cam_cpastop_reset_irq(cpas_hw);
 	for (i = 0; i < camnoc_info->specific_size; i++) {
 		if (camnoc_info->specific[i].enable) {
@@ -812,9 +853,13 @@ static int cam_cpastop_poweroff(struct cam_hw_info *cpas_hw)
 	struct cam_hw_soc_info *soc_info = &cpas_hw->soc_info;
 	int camnoc_index = cpas_core->regbase_index[CAM_CPAS_REG_CAMNOC];
 	int rc = 0;
-	struct cam_cpas_hw_errata_wa_list *errata_wa_list =
-		camnoc_info->errata_wa_list;
+	struct cam_cpas_hw_errata_wa_list *errata_wa_list;
 
+	if (!camnoc_info || camnoc_index < 0 ||
+		camnoc_index >= soc_info->num_reg_map)
+		return -EINVAL;
+
+	errata_wa_list = camnoc_info->errata_wa_list;
 	if (!errata_wa_list)
 		return 0;
 
@@ -850,7 +895,7 @@ static int cam_cpastop_qchannel_handshake(struct cam_hw_info *cpas_hw,
 	uint32_t wait_data, qchannel_status, qdeny;
 	int rc = 0;
 
-	if (reg_indx == -1)
+	if (reg_indx < 0 || reg_indx >= soc_info->num_reg_map)
 		return -EINVAL;
 
 	if (!qchannel_info)
@@ -1007,28 +1052,34 @@ static int cam_cpastop_setup_qos_settings(struct cam_hw_info *cpas_hw,
 			camnoc_info = &cam480_custom_camnoc_info;
 		else if (selection_mask & CAM_CPAS_QOS_DEFAULT_SETTINGS_MASK)
 			camnoc_info = &cam480_cpas100_camnoc_info;
-		else
+		else {
 			CAM_ERR(CAM_CPAS, "Invalid selection mask 0x%x",
 				selection_mask);
+			rc = -EINVAL;
+		}
 		break;
 	case CAM_CPAS_TITAN_580_V100:
 		if (selection_mask & CAM_CPAS_QOS_CUSTOM_SETTINGS_MASK)
 			camnoc_info = &cam580_custom_camnoc_info;
 		else if (selection_mask & CAM_CPAS_QOS_DEFAULT_SETTINGS_MASK)
 			camnoc_info = &cam580_cpas100_camnoc_info;
-		else
+		else {
 			CAM_ERR(CAM_CPAS,
 				"Invalid selection mask 0x%x for hw 0x%x",
 				selection_mask, soc_info->hw_version);
+			rc = -EINVAL;
+		}
 		break;
 	case CAM_CPAS_TITAN_680_V100:
 		if ((selection_mask & CAM_CPAS_QOS_CUSTOM_SETTINGS_MASK) ||
 			(selection_mask & CAM_CPAS_QOS_DEFAULT_SETTINGS_MASK))
 			camnoc_info = &cam680_cpas100_camnoc_info;
-		else
+		else {
 			CAM_ERR(CAM_CPAS,
 				"Invalid selection mask 0x%x for hw 0x%x",
 				selection_mask, soc_info->hw_version);
+			rc = -EINVAL;
+		}
 		break;
 	default:
 		CAM_WARN(CAM_CPAS, "QoS selection not supported for 0x%x",
@@ -1045,9 +1096,9 @@ int cam_cpas_hw_get_camnoc_fill_level_info(
 	uint32_t client_handle)
 {
 	struct cam_camnoc_fifo_lvl_info *camnoc_reg_info;
-	uint32_t val;
+	uint32_t val = 0;
 
-	if (!camnoc_info->fill_lvl_register)
+	if (!camnoc_info || !camnoc_info->fill_lvl_register)
 		return -EFAULT;
 
 	camnoc_reg_info = camnoc_info->fill_lvl_register;
