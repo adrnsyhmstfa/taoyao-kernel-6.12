@@ -64,7 +64,12 @@ int bolero_set_port_map(struct snd_soc_component *component,
 	}
 	map = (struct swr_mstr_port_map *)data;
 
-	for (idx = 0; idx < size; idx++) {
+	for (idx = 0; idx < size; idx++) { /* COS17_R9_W1A_BOLERO_CDC_FIX */
+		if (map->id >= MAX_MACRO) {
+			dev_err(priv->dev, "%s: invalid macro id %u\n",
+				__func__, map->id);
+			return -EINVAL;
+		}
 		if (priv->macro_params[map->id].set_port_map)
 			priv->macro_params[map->id].set_port_map(component,
 						map->uc,
@@ -295,6 +300,8 @@ static void bolero_cdc_notifier_call(struct bolero_priv *priv,
 
 static bool bolero_is_valid_child_dev(struct device *dev)
 {
+	if (!dev || !dev->parent)
+		return false;
 	if (of_device_is_compatible(dev->parent->of_node, "qcom,bolero-codec"))
 		return true;
 
@@ -303,6 +310,8 @@ static bool bolero_is_valid_child_dev(struct device *dev)
 
 static bool bolero_is_valid_codec_dev(struct device *dev)
 {
+	if (!dev)
+		return false;
 	if (of_device_is_compatible(dev->of_node, "qcom,bolero-codec"))
 		return true;
 
@@ -523,13 +532,19 @@ static u8 bolero_dmic_clk_div_get(struct snd_soc_component *component,
 int bolero_dmic_clk_enable(struct snd_soc_component *component,
 			   u32 dmic, u32 tx_mode, bool enable)
 {
-	struct bolero_priv* priv = snd_soc_component_get_drvdata(component);
+	struct bolero_priv *priv;
 	u8  dmic_clk_en = 0x01;
 	u16 dmic_clk_reg = 0;
 	s32 *dmic_clk_cnt = NULL;
 	u8 *dmic_clk_div = NULL;
 	u8 freq_change_mask = 0;
 	u8 clk_div = 0;
+
+	if (!component)
+		return -EINVAL;
+	priv = snd_soc_component_get_drvdata(component);
+	if (!priv)
+		return -EINVAL;
 
 	dev_dbg(component->dev, "%s: enable: %d, tx_mode:%d, dmic: %d\n",
 		__func__, enable, tx_mode, dmic);
@@ -597,6 +612,10 @@ int bolero_dmic_clk_enable(struct snd_soc_component *component,
 		}
 		*dmic_clk_div = clk_div;
 	} else {
+		if (*dmic_clk_cnt <= 0) {
+			*dmic_clk_cnt = 0;
+			return 0;
+		}
 		(*dmic_clk_cnt)--;
 		if (*dmic_clk_cnt  == 0) {
 			snd_soc_component_update_bits(component, dmic_clk_reg,
@@ -718,6 +737,9 @@ int bolero_register_macro(struct device *dev, u16 macro_id,
 		ret = bolero_copy_dais_from_macro(priv);
 		if (ret < 0) {
 			dev_err(dev, "%s: copy_dais failed\n", __func__);
+			priv->num_dais -= ops->num_dais;
+			priv->num_macros_registered--;
+			priv->macros_supported[macro_id] = false;
 			mutex_unlock(&priv->macro_lock);
 			return ret;
 		}
@@ -731,6 +753,9 @@ int bolero_register_macro(struct device *dev, u16 macro_id,
 				priv->bolero_dais, priv->num_dais);
 		if (ret < 0) {
 			dev_err(dev, "%s: register codec failed\n", __func__);
+			priv->num_dais -= ops->num_dais;
+			priv->num_macros_registered--;
+			priv->macros_supported[macro_id] = false;
 			mutex_unlock(&priv->macro_lock);
 			return ret;
 		}
@@ -750,6 +775,7 @@ EXPORT_SYMBOL(bolero_register_macro);
 void bolero_unregister_macro(struct device *dev, u16 macro_id)
 {
 	struct bolero_priv *priv;
+	bool unreg_codec = false;
 
 	if (!dev) {
 		pr_err("%s: dev is null\n", __func__);
@@ -766,11 +792,16 @@ void bolero_unregister_macro(struct device *dev, u16 macro_id)
 		return;
 	}
 
+	mutex_lock(&priv->macro_lock);
+	priv->num_dais -= priv->macro_params[macro_id].num_dais;
 	priv->macro_params[macro_id].init = NULL;
+	priv->macro_params[macro_id].exit = NULL;
 	priv->macro_params[macro_id].num_dais = 0;
 	priv->macro_params[macro_id].dai_ptr = NULL;
 	priv->macro_params[macro_id].event_handler = NULL;
+	priv->macro_params[macro_id].set_port_map = NULL;
 	priv->macro_params[macro_id].dev = NULL;
+	priv->macros_supported[macro_id] = false;
 	if (macro_id == TX_MACRO) {
 		priv->macro_params[macro_id].reg_wake_irq = NULL;
 		priv->macro_params[macro_id].clk_switch = NULL;
@@ -780,11 +811,15 @@ void bolero_unregister_macro(struct device *dev, u16 macro_id)
 	if (macro_id == TX_MACRO || macro_id == VA_MACRO)
 		priv->macro_params[macro_id].clk_div_get = NULL;
 
-	priv->num_dais -= priv->macro_params[macro_id].num_dais;
-	priv->num_macros_registered--;
+	if (priv->num_macros_registered > 0)
+		priv->num_macros_registered--;
+	if (priv->num_macros > 0 &&
+	    priv->num_macros - 1 == priv->num_macros_registered)
+		unreg_codec = true;
+	mutex_unlock(&priv->macro_lock);
 
 	/* UNREGISTER CODEC HERE */
-	if (priv->num_macros - 1 == priv->num_macros_registered)
+	if (unreg_codec)
 		snd_soc_unregister_component(dev->parent);
 }
 EXPORT_SYMBOL(bolero_unregister_macro);
@@ -1019,6 +1054,8 @@ int bolero_info_create_codec_entry(struct snd_info_entry *codec_root,
 		return -EINVAL;
 
 	priv = snd_soc_component_get_drvdata(component);
+	if (!priv)
+		return -EINVAL;
 	if (priv->entry) {
 		dev_dbg(priv->dev,
 			"%s:bolero module already created\n", __func__);
@@ -1035,6 +1072,7 @@ int bolero_info_create_codec_entry(struct snd_info_entry *codec_root,
 	priv->entry->mode = S_IFDIR | 0555;
 	if (snd_info_register(priv->entry) < 0) {
 		snd_info_free_entry(priv->entry);
+		priv->entry = NULL;
 		return -ENOMEM;
 	}
 
@@ -1045,6 +1083,7 @@ int bolero_info_create_codec_entry(struct snd_info_entry *codec_root,
 		dev_err(component->dev, "%s: failed to create bolero version entry\n",
 			__func__);
 		snd_info_free_entry(priv->entry);
+		priv->entry = NULL;
 		return -ENOMEM;
 	}
 
@@ -1056,6 +1095,7 @@ int bolero_info_create_codec_entry(struct snd_info_entry *codec_root,
 	if (snd_info_register(version_entry) < 0) {
 		snd_info_free_entry(version_entry);
 		snd_info_free_entry(priv->entry);
+		priv->entry = NULL;
 		return -ENOMEM;
 	}
 	priv->version_entry = version_entry;
@@ -1273,7 +1313,13 @@ static int bolero_soc_codec_probe(struct snd_soc_component *component)
 
 	dev_dbg(component->dev, "%s: bolero soc codec probe success\n",
 		__func__);
+	return 0;
 err:
+	priv->component = NULL;
+	while (--macro_idx >= START_MACRO) {
+		if (priv->macro_params[macro_idx].exit)
+			priv->macro_params[macro_idx].exit(component);
+	}
 	return ret;
 }
 
@@ -1339,10 +1385,11 @@ static void bolero_add_child_devices(struct work_struct *work)
 			dev_err(priv->dev, "%s: pdev memory alloc failed\n",
 				__func__);
 			ret = -ENOMEM;
+			of_node_put(node);
 			goto err;
 		}
 		pdev->dev.parent = priv->dev;
-		pdev->dev.of_node = node;
+		pdev->dev.of_node = of_node_get(node);
 
 		priv->dev->platform_data = platdata;
 		if (split_codec)
@@ -1354,18 +1401,25 @@ static void bolero_add_child_devices(struct work_struct *work)
 				"%s: Cannot add platform device\n",
 				__func__);
 			platform_device_put(pdev);
+			of_node_put(node);
 			goto fail_pdev_add;
 		}
 
-		if (priv->child_count < BOLERO_CDC_CHILD_DEVICES_MAX)
+		if (priv->child_count < BOLERO_CDC_CHILD_DEVICES_MAX) {
 			priv->pdev_child_devices[priv->child_count++] = pdev;
-		else
+		} else {
+			platform_device_unregister(pdev);
+			of_node_put(node);
 			goto err;
+		}
 	}
 	return;
 fail_pdev_add:
-	for (count = 0; count < priv->child_count; count++)
-		platform_device_put(priv->pdev_child_devices[count]);
+	for (count = 0; count < priv->child_count; count++) {
+		platform_device_unregister(priv->pdev_child_devices[count]);
+		priv->pdev_child_devices[count] = NULL;
+	}
+	priv->child_count = 0;
 err:
 	return;
 }
@@ -1503,9 +1557,15 @@ exit:
 #ifdef CONFIG_PM
 int bolero_runtime_resume(struct device *dev)
 {
-	struct bolero_priv *priv = dev_get_drvdata(dev->parent);
+	struct bolero_priv *priv;
 	int ret = 0;
 	static DEFINE_RATELIMIT_STATE(rtl, 1 * HZ, 1);
+
+	if (!dev || !dev->parent)
+		return -EINVAL;
+	priv = dev_get_drvdata(dev->parent);
+	if (!priv)
+		return -EINVAL;
 
 	mutex_lock(&priv->vote_lock);
 	if (priv->lpass_core_hw_vote == NULL) {
@@ -1549,7 +1609,13 @@ EXPORT_SYMBOL(bolero_runtime_resume);
 
 int bolero_runtime_suspend(struct device *dev)
 {
-	struct bolero_priv *priv = dev_get_drvdata(dev->parent);
+	struct bolero_priv *priv;
+
+	if (!dev || !dev->parent)
+		return -EINVAL;
+	priv = dev_get_drvdata(dev->parent);
+	if (!priv)
+		return -EINVAL;
 
 	mutex_lock(&priv->vote_lock);
 	if (priv->lpass_core_hw_vote != NULL) {
@@ -1584,8 +1650,14 @@ EXPORT_SYMBOL(bolero_runtime_suspend);
 
 bool bolero_check_core_votes(struct device *dev)
 {
-	struct bolero_priv *priv = dev_get_drvdata(dev->parent);
+	struct bolero_priv *priv;
 	bool ret = true;
+
+	if (!dev || !dev->parent)
+		return false;
+	priv = dev_get_drvdata(dev->parent);
+	if (!priv)
+		return false;
 
 	mutex_lock(&priv->vote_lock);
 	if ((priv->lpass_core_hw_vote && !priv->core_hw_vote_count) ||
