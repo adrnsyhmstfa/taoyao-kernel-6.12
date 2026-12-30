@@ -479,9 +479,11 @@ static int msm_compr_send_ddp_cfg(struct audio_client *ac,
 				  struct snd_dec_ddp *ddp,
 				  int stream_id)
 {
-	int i, rc;
+	int i, rc; /* COS17_R9_W2A_COMPRESS_FIX */
 
 	pr_debug("%s\n", __func__);
+	if (!ac || !ddp || ddp->params_length > SND_DEC_DDP_MAX_PARAMS)
+		return -EINVAL;
 	for (i = 0; i < ddp->params_length; i++) {
 		rc = q6asm_ds1_set_stream_endp_params(ac, ddp->params_id[i],
 						      ddp->params_value[i],
@@ -649,6 +651,10 @@ static void compr_event_handler(uint32_t opcode,
 	}
 
 	ac = prtd->audio_client;
+	if (!ac) {
+		pr_err("%s: audio_client is NULL\n", __func__);
+		return;
+	}
 
 	/*
 	 * Token for rest of the compressed commands use to set
@@ -659,6 +665,8 @@ static void compr_event_handler(uint32_t opcode,
 	pr_debug("%s opcode =%08x\n", __func__, opcode);
 	switch (opcode) {
 	case ASM_DATA_EVENT_WRITE_DONE_V2:
+		if (!payload)
+			return;
 		spin_lock_irqsave(&prtd->lock, flags);
 
 		if (payload[3]) {
@@ -974,6 +982,8 @@ static void compr_event_handler(uint32_t opcode,
 		break;
 	case ASM_DATA_EVENT_SR_CM_CHANGE_NOTIFY:
 	case ASM_DATA_EVENT_ENC_SR_CM_CHANGE_NOTIFY: {
+		if (!payload)
+			return;
 		pr_debug("ASM_DATA_EVENT_SR_CM_CHANGE_NOTIFY\n");
 		chan_mode = payload[1] >> 16;
 		sample_rate = payload[2] >> 16;
@@ -986,6 +996,8 @@ static void compr_event_handler(uint32_t opcode,
 	fallthrough;
 		/* Fallthrough here */
 	case APR_BASIC_RSP_RESULT: {
+		if (!payload)
+			return;
 		switch (payload[0]) {
 		case ASM_SESSION_CMD_RUN_V2:
 			/* check if the first buffer need to be sent to DSP */
@@ -1130,8 +1142,12 @@ static int msm_compr_get_partial_drain_delay(int frame_sz, int sample_rate)
 {
 	int delay_time_ms = 0;
 
-	delay_time_ms = ((DSP_NUM_OUTPUT_FRAME_BUFFERED * frame_sz * 1000) /
-			sample_rate) + DSP_PP_BUFFERING_IN_MSEC;
+	if (sample_rate <= 0 || frame_sz < 0)
+		return 0;
+
+	delay_time_ms = (int)div_u64((u64)DSP_NUM_OUTPUT_FRAME_BUFFERED *
+			(u64)frame_sz * 1000ULL, (u32)sample_rate) +
+			DSP_PP_BUFFERING_IN_MSEC;
 	delay_time_ms = delay_time_ms > PARTIAL_DRAIN_ACK_EARLY_BY_MSEC ?
 			delay_time_ms - PARTIAL_DRAIN_ACK_EARLY_BY_MSEC : 0;
 
@@ -1375,7 +1391,7 @@ static int msm_compr_send_media_format_block(struct snd_compr_stream *cstream,
 		wma_pro_cfg.ch_cfg = prtd->codec_param.codec.ch_in;
 		wma_pro_cfg.sample_rate = prtd->sample_rate;
 		gdec = &(codec_options->generic.reserved[1]);
-		wma_cfg.avg_bytes_per_sec =
+		wma_pro_cfg.avg_bytes_per_sec =
 			((struct snd_generic_dec_wma *)gdec)->avg_bit_rate/8;
 		wma_pro_cfg.block_align =
 			((struct snd_generic_dec_wma *)gdec)->super_block_align;
@@ -1625,6 +1641,7 @@ static int msm_compr_configure_dsp_for_playback
 	struct snd_ctl_elem_value kctl_elem_value;
 	uint16_t target_asm_bit_width = 0;
 
+	memset(&kctl_elem_value, 0, sizeof(kctl_elem_value));
 	pr_debug("%s: stream_id %d\n", __func__, ac->stream_id);
 	stream_index = STREAM_ARRAY_INDEX(ac->stream_id);
 	if (stream_index >= MAX_NUMBER_OF_STREAMS) {
@@ -1634,7 +1651,7 @@ static int msm_compr_configure_dsp_for_playback
 
 	kctl = snd_soc_card_get_kcontrol(soc_prtd->card,
 		DSP_BIT_WIDTH_MIXER_CTL);
-	if (kctl) {
+	if (kctl && kctl->get) {
 		kctl->get(kctl, &kctl_elem_value);
 		target_asm_bit_width = kctl_elem_value.value.integer.value[0];
 		if (target_asm_bit_width > 0) {
@@ -1749,7 +1766,7 @@ static int msm_compr_configure_dsp_for_playback
 	ret = q6asm_audio_client_buf_alloc_contiguous(dir, ac,
 					runtime->fragment_size,
 					runtime->fragments);
-	if (ret < 0) {
+	if (ret < 0 || !ac->port[dir].buf || !ac->port[dir].buf[0].data) {
 		pr_err("Audio Start: Buffer Allocation failed rc = %d\n", ret);
 		return -ENOMEM;
 	}
@@ -1892,7 +1909,7 @@ static int msm_compr_configure_dsp_for_capture(struct snd_compr_stream *cstream)
 	ret = q6asm_audio_client_buf_alloc_contiguous(dir, ac,
 					runtime->fragment_size,
 					runtime->fragments);
-	if (ret < 0) {
+	if (ret < 0 || !ac->port[dir].buf || !ac->port[dir].buf[0].data) {
 		pr_err("Audio Start: Buffer Allocation failed rc = %d\n", ret);
 		return -ENOMEM;
 	}
@@ -1962,6 +1979,12 @@ static int msm_compr_playback_open(struct snd_compr_stream *cstream)
 		return -EINVAL;
 	}
 	pdata = snd_soc_component_get_drvdata(component);
+	if (!pdata || rtd->dai_link->id < 0 ||
+	    rtd->dai_link->id >= MSM_FRONTEND_DAI_MAX) {
+		pr_err("%s: invalid pdata or dai_link id %d\n",
+			__func__, rtd->dai_link->id);
+		return -EINVAL;
+	}
 	if (pdata->is_in_use[rtd->dai_link->id] == true) {
 		pr_err("%s: %s is already in use, err: %d\n",
 			__func__, rtd->dai_link->cpus->dai_name, -EBUSY);
@@ -2081,8 +2104,10 @@ static int msm_compr_capture_open(struct snd_compr_stream *cstream)
 		return -EINVAL;
 	}
 	pdata = snd_soc_component_get_drvdata(component);
-	if (!pdata) {
-		pr_err("%s: pdata is NULL\n", __func__);
+	if (!pdata || rtd->dai_link->id < 0 ||
+	    rtd->dai_link->id >= MSM_FRONTEND_DAI_MAX) {
+		pr_err("%s: pdata is NULL or invalid dai_link id %d\n",
+			__func__, rtd->dai_link->id);
 		return -EINVAL;
 	}
 
@@ -2668,7 +2693,7 @@ static int msm_compr_trigger(struct snd_soc_component *component,
 			if (rc)
 				pr_err("%s : init PP params failed : %d\n",
 					__func__, rc);
-		} else {
+		} else if (cstream->direction == SND_COMPRESS_CAPTURE) {
 			msm_compr_read_buffer(prtd);
 		}
 		/* issue RUN command for the stream */
@@ -3295,6 +3320,12 @@ static int msm_compr_playback_copy(struct snd_compr_stream *cstream,
 	}
 	spin_unlock_irqrestore(&prtd->lock, flags);
 
+	if (count > prtd->buffer_size || prtd->app_pointer >= prtd->buffer_size) {
+		pr_err("%s: invalid copy count %zu app_ptr %u buf_sz %u\n",
+			__func__, count, prtd->app_pointer, prtd->buffer_size);
+		return -EINVAL;
+	}
+
 	dstn = prtd->buffer + prtd->app_pointer;
 	if (count < prtd->buffer_size - prtd->app_pointer) {
 		if (copy_from_user(dstn, buf, count))
@@ -3356,13 +3387,29 @@ static int msm_compr_capture_copy(struct snd_compr_stream *cstream,
 		return -ENETRESET;
 	}
 
+	if (count > prtd->buffer_size || prtd->app_pointer >= prtd->buffer_size) {
+		spin_unlock_irqrestore(&prtd->lock, flags);
+		return -EINVAL;
+	}
+
 	source = prtd->buffer + prtd->app_pointer;
 	/* check if we have requested amount of data to copy to user*/
 	if (count <= prtd->received_total - prtd->bytes_copied)	{
+		size_t avail = prtd->buffer_size - prtd->app_pointer;
+
 		spin_unlock_irqrestore(&prtd->lock, flags);
-		if (copy_to_user(buf, source, count)) {
-			pr_err("copy_to_user failed");
-			return -EFAULT;
+		if (count <= avail) {
+			if (copy_to_user(buf, source, count)) {
+				pr_err("copy_to_user failed");
+				return -EFAULT;
+			}
+		} else {
+			if (copy_to_user(buf, source, avail) ||
+			    copy_to_user(buf + avail, prtd->buffer,
+					 count - avail)) {
+				pr_err("copy_to_user failed");
+				return -EFAULT;
+			}
 		}
 		spin_lock_irqsave(&prtd->lock, flags);
 		prtd->app_pointer += count;
@@ -3472,7 +3519,7 @@ static int msm_compr_set_metadata(struct snd_soc_component *component,
 	struct audio_client *ac;
 	pr_debug("%s\n", __func__);
 
-	if (!metadata || !cstream)
+	if (!metadata || !cstream || !cstream->runtime)
 		return -EINVAL;
 
 	prtd = cstream->runtime->private_data;
@@ -3610,7 +3657,7 @@ static int msm_compr_set_next_track_param(struct snd_compr_stream *cstream,
 	struct audio_client *ac;
 	int ret = 0;
 
-	if (!codec_options || !cstream)
+	if (!codec_options || !cstream || !cstream->runtime)
 		return -EINVAL;
 
 	prtd = cstream->runtime->private_data;
@@ -3664,12 +3711,13 @@ static int msm_compr_volume_put(struct snd_kcontrol *kcontrol,
 	struct snd_compr_stream *cstream = NULL;
 	uint32_t *volume = NULL;
 
-	if (fe_id >= MSM_FRONTEND_DAI_MAX) {
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MAX) {
 		pr_err("%s Received out of bounds fe_id %lu\n",
 			__func__, fe_id);
 		return -EINVAL;
 	}
 
+	mutex_lock(&pdata->lock);
 	cstream = pdata->cstream[fe_id];
 	volume = pdata->volume[fe_id];
 
@@ -3679,6 +3727,7 @@ static int msm_compr_volume_put(struct snd_kcontrol *kcontrol,
 		 __func__, fe_id, volume[0], volume[1]);
 	if (cstream)
 		msm_compr_set_volume(cstream, volume[0], volume[1]);
+	mutex_unlock(&pdata->lock);
 	return 0;
 }
 
@@ -3692,7 +3741,7 @@ static int msm_compr_volume_get(struct snd_kcontrol *kcontrol,
 		snd_soc_component_get_drvdata(comp);
 	uint32_t *volume = NULL;
 
-	if (fe_id >= MSM_FRONTEND_DAI_MAX) {
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MAX) {
 		pr_err("%s Received out of bound fe_id %lu\n", __func__, fe_id);
 		return -EINVAL;
 	}
@@ -3951,7 +4000,7 @@ static int msm_compr_send_dec_params(struct snd_compr_stream *cstream,
 	struct msm_compr_audio *prtd = NULL;
 	struct snd_dec_ddp *ddp = &dec_params->ddp_params;
 
-	if (!cstream || !dec_params) {
+	if (!cstream || !cstream->runtime || !dec_params) {
 		pr_err("%s: stream or dec_params inactive\n", __func__);
 		rc = -EINVAL;
 		goto end;
@@ -4003,26 +4052,27 @@ static int msm_compr_dec_params_put(struct snd_kcontrol *kcontrol,
 	int rc = 0;
 
 	pr_debug("%s\n", __func__);
-	if (fe_id >= MSM_FRONTEND_DAI_MAX) {
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MAX) {
 		pr_err("%s Received out of bounds fe_id %lu\n",
 			__func__, fe_id);
 		return -EINVAL;
 	}
 
+	mutex_lock(&pdata->lock);
 	cstream = pdata->cstream[fe_id];
 	dec_params = pdata->dec_params[fe_id];
 
-	if (!cstream || !dec_params) {
+	if (!cstream || !cstream->runtime || !dec_params) {
 		pr_err("%s: stream or dec_params inactive\n", __func__);
-		return -EINVAL;
+		rc = -EINVAL;
+		goto end;
 	}
 	prtd = cstream->runtime->private_data;
 	if (!prtd) {
 		pr_err("%s: cannot set dec_params\n", __func__);
-		return -EINVAL;
+		rc = -EINVAL;
+		goto end;
 	}
-
-	mutex_lock(&pdata->lock);
 	switch (prtd->codec) {
 	case FORMAT_MP3:
 	case FORMAT_MPEG4_AAC:
@@ -4203,7 +4253,7 @@ static int msm_compr_channel_map_put(struct snd_kcontrol *kcontrol,
 
 	pr_debug("%s: fe_id- %llu\n", __func__, fe_id);
 
-	if (fe_id >= MSM_FRONTEND_DAI_MAX) {
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MAX) {
 		pr_err("%s Received out of bounds fe_id %llu\n",
 			__func__, fe_id);
 		rc = -EINVAL;
@@ -4245,7 +4295,7 @@ static int msm_compr_channel_map_get(struct snd_kcontrol *kcontrol,
 	int rc = 0, i;
 
 	pr_debug("%s: fe_id- %llu\n", __func__, fe_id);
-	if (fe_id >= MSM_FRONTEND_DAI_MAX) {
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MAX) {
 		pr_err("%s: Received out of bounds fe_id %llu\n",
 			__func__, fe_id);
 		rc = -EINVAL;
@@ -4335,25 +4385,26 @@ static int msm_compr_ion_fd_map_put(struct snd_kcontrol *kcontrol,
 	int fd;
 	int ret = 0;
 
-	if (fe_id >= MSM_FRONTEND_DAI_MAX) {
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MAX) {
 		pr_err("%s Received out of bounds invalid fe_id %lu\n",
 			__func__, fe_id);
 		return -EINVAL;
 	}
 
+	mutex_lock(&pdata->lock);
 	cstream = pdata->cstream[fe_id];
-	if (cstream == NULL) {
+	if (cstream == NULL || !cstream->runtime) {
 		pr_err("%s cstream is null\n", __func__);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto done;
 	}
 
 	prtd = cstream->runtime->private_data;
 	if (!prtd) {
 		pr_err("%s: prtd is null\n", __func__);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto done;
 	}
-
-	mutex_lock(&pdata->lock);
 	if (prtd->audio_client == NULL) {
 		pr_err("%s: audio_client is null\n", __func__);
 		ret = -EINVAL;
@@ -4410,8 +4461,9 @@ static int msm_compr_rtic_event_ack_put(struct snd_kcontrol *kcontrol,
 
 	memcpy(&param_length, ucontrol->value.bytes.data,
 		sizeof(param_length));
-	if ((param_length + sizeof(param_length))
-		>= sizeof(ucontrol->value.bytes.data)) {
+	if (param_length <= 0 ||
+	    (size_t)param_length > (sizeof(ucontrol->value.bytes.data) -
+				    sizeof(param_length))) {
 		pr_err("%s param length=%d  exceeds limit",
 			__func__, param_length);
 		ret = -EINVAL;
@@ -5031,6 +5083,11 @@ static int msm_compr_add_channel_map_control(struct snd_soc_pcm_runtime *rtd)
 				ARRAY_SIZE(fe_channel_map_control));
 
 	pdata = snd_soc_component_get_drvdata(component);
+	if (!pdata || rtd->dai_link->id < 0 ||
+	    rtd->dai_link->id >= MSM_FRONTEND_DAI_MAX) {
+		kfree(mixer_str);
+		return -EINVAL;
+	}
 	pdata->ch_map[rtd->dai_link->id] =
 		 kzalloc(sizeof(struct msm_compr_ch_map), GFP_KERNEL);
 	if (!pdata->ch_map[rtd->dai_link->id]) {
@@ -5675,8 +5732,10 @@ static int msm_compr_add_channel_mixer_controls(struct snd_soc_pcm_runtime *rtd)
 
 	pdata = (struct msm_compr_pdata *)
 		snd_soc_component_get_drvdata(component);
-	if (!pdata) {
-		pr_err("%s: platform data not populated\n", __func__);
+	if (!pdata || rtd->dai_link->id < 0 ||
+	    rtd->dai_link->id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s: platform data not populated or invalid id %d\n",
+			__func__, rtd->dai_link->id);
 		return -EINVAL;
 	}
 
