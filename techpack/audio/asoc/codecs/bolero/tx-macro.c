@@ -326,9 +326,9 @@ static int tx_macro_va_swr_clk_event(struct snd_soc_dapm_widget *w,
 	if (!tx_macro_get_data(component, &tx_dev, &tx_priv, __func__))
 		return -EINVAL;
 
-	if (SND_SOC_DAPM_EVENT_ON(event))
+	if (SND_SOC_DAPM_EVENT_ON(event)) /* COS17_R9_W1A_TX_MACRO_FIX */
 		++tx_priv->va_swr_clk_cnt;
-	if (SND_SOC_DAPM_EVENT_OFF(event))
+	if (SND_SOC_DAPM_EVENT_OFF(event) && tx_priv->va_swr_clk_cnt > 0)
 		--tx_priv->va_swr_clk_cnt;
 
 	return 0;
@@ -347,7 +347,7 @@ static int tx_macro_tx_swr_clk_event(struct snd_soc_dapm_widget *w,
 
 	if (SND_SOC_DAPM_EVENT_ON(event))
 		++tx_priv->tx_swr_clk_cnt;
-	if (SND_SOC_DAPM_EVENT_OFF(event))
+	if (SND_SOC_DAPM_EVENT_OFF(event) && tx_priv->tx_swr_clk_cnt > 0)
 		--tx_priv->tx_swr_clk_cnt;
 
 	return 0;
@@ -540,6 +540,8 @@ static void tx_macro_tx_hpf_corner_freq_callback(struct work_struct *work)
 	hpf_work = container_of(hpf_delayed_work, struct hpf_work, dwork);
 	tx_priv = hpf_work->tx_priv;
 	component = tx_priv->component;
+	if (!component)
+		return;
 	hpf_cut_off_freq = hpf_work->hpf_cut_off_freq;
 
 	dec_cfg_reg = BOLERO_CDC_TX0_TX_PATH_CFG0 +
@@ -613,6 +615,8 @@ static void tx_macro_mute_update_callback(struct work_struct *work)
 	tx_mute_dwork = container_of(delayed_work, struct tx_mute_work, dwork);
 	tx_priv = tx_mute_dwork->tx_priv;
 	component = tx_priv->component;
+	if (!component)
+		return;
 	decimator = tx_mute_dwork->decimator;
 
 	tx_vol_ctl_reg =
@@ -899,6 +903,9 @@ static int tx_macro_tx_mixer_get(struct snd_kcontrol *kcontrol,
 	if (!tx_macro_get_data(component, &tx_dev, &tx_priv, __func__))
 		return -EINVAL;
 
+	if (dai_id >= TX_MACRO_MAX_DAIS || dec_id >= NUM_DECIMATORS)
+		return -EINVAL;
+
 	if (test_bit(dec_id, &tx_priv->active_ch_mask[dai_id]))
 		ucontrol->value.integer.value[0] = 1;
 	else
@@ -925,12 +932,16 @@ static int tx_macro_tx_mixer_put(struct snd_kcontrol *kcontrol,
 	if (!tx_macro_get_data(component, &tx_dev, &tx_priv, __func__))
 		return -EINVAL;
 
+	if (dai_id >= TX_MACRO_MAX_DAIS || dec_id >= NUM_DECIMATORS)
+		return -EINVAL;
+
 	if (enable) {
-		set_bit(dec_id, &tx_priv->active_ch_mask[dai_id]);
-		tx_priv->active_ch_cnt[dai_id]++;
+		if (!test_and_set_bit(dec_id, &tx_priv->active_ch_mask[dai_id]))
+			tx_priv->active_ch_cnt[dai_id]++;
 	} else {
-		tx_priv->active_ch_cnt[dai_id]--;
-		clear_bit(dec_id, &tx_priv->active_ch_mask[dai_id]);
+		if (test_and_clear_bit(dec_id, &tx_priv->active_ch_mask[dai_id]) &&
+		    tx_priv->active_ch_cnt[dai_id] > 0)
+			tx_priv->active_ch_cnt[dai_id]--;
 	}
 	snd_soc_dapm_mixer_update_power(widget->dapm, kcontrol, enable, update);
 
@@ -984,14 +995,14 @@ static int tx_macro_dec_mode_get(struct snd_kcontrol *kcontrol,
 	struct tx_macro_priv *tx_priv = NULL;
 	struct device *tx_dev = NULL;
 	int ret = 0;
-	int path = 0;
+	unsigned int path = 0;
 
 	if (!tx_macro_get_data(component, &tx_dev, &tx_priv, __func__))
 		return -EINVAL;
 
 	ret = tx_macro_path_get(kcontrol->id.name, &path);
-	if (ret)
-		return ret;
+	if (ret || path >= NUM_DECIMATORS)
+		return -EINVAL;
 
 	ucontrol->value.integer.value[0] = tx_priv->dec_mode[path];
 
@@ -1003,18 +1014,22 @@ static int tx_macro_dec_mode_put(struct snd_kcontrol *kcontrol,
 {
 	struct snd_soc_component *component =
 			snd_soc_kcontrol_component(kcontrol);
+	struct soc_enum *e = (struct soc_enum *)kcontrol->private_value;
 	struct tx_macro_priv *tx_priv = NULL;
 	struct device *tx_dev = NULL;
 	int value = ucontrol->value.integer.value[0];
 	int ret = 0;
-	int path = 0;
+	unsigned int path = 0;
 
 	if (!tx_macro_get_data(component, &tx_dev, &tx_priv, __func__))
 		return -EINVAL;
 
+	if (value < 0 || (unsigned int)value >= e->items)
+		return -EINVAL;
+
 	ret = tx_macro_path_get(kcontrol->id.name, &path);
-	if (ret)
-		return ret;
+	if (ret || path >= NUM_DECIMATORS)
+		return -EINVAL;
 
 	tx_priv->dec_mode[path] = value;
 
@@ -1166,7 +1181,7 @@ static int tx_macro_put_bcs_ch_sel(struct snd_kcontrol *kcontrol,
 		return -EINVAL;
 
 	if (ucontrol->value.integer.value[0] < 0 ||
-	    ucontrol->value.integer.value[0] > ARRAY_SIZE(bcs_ch_sel_mux_text))
+	    ucontrol->value.integer.value[0] >= ARRAY_SIZE(bcs_ch_sel_mux_text))
 		return -EINVAL;
 
 	value = ucontrol->value.integer.value[0];
@@ -1253,6 +1268,8 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
 		return -EINVAL;
 
 	decimator = w->shift;
+	if (decimator >= NUM_DECIMATORS)
+		return -EINVAL;
 
 	dev_dbg(component->dev, "%s(): widget = %s decimator = %u\n", __func__,
 			w->name, decimator);
@@ -1539,6 +1556,8 @@ static int tx_macro_hw_params(struct snd_pcm_substream *substream,
 			__func__, params_rate(params));
 		return -EINVAL;
 	}
+	if (dai->id < 0 || dai->id >= TX_MACRO_MAX_DAIS)
+		return -EINVAL;
 	for_each_set_bit(decimator, &tx_priv->active_ch_mask[dai->id],
 			 TX_MACRO_DEC_MAX) {
 		if (decimator >= 0) {
@@ -3237,8 +3256,8 @@ static int tx_macro_core_vote(void *handle, bool enable)
 		else
 			rc = -ENOTSYNC;
 	} else {
-		pm_runtime_put_autosuspend(tx_priv->dev);
 		pm_runtime_mark_last_busy(tx_priv->dev);
+		pm_runtime_put_autosuspend(tx_priv->dev);
 	}
 	return rc;
 }
@@ -3246,9 +3265,12 @@ static int tx_macro_core_vote(void *handle, bool enable)
 static int tx_macro_swrm_clock(void *handle, bool enable)
 {
 	struct tx_macro_priv *tx_priv = (struct tx_macro_priv *) handle;
-	struct regmap *regmap = dev_get_regmap(tx_priv->dev->parent, NULL);
+	struct regmap *regmap;
 	int ret = 0;
 
+	if (!tx_priv || !tx_priv->dev || !tx_priv->dev->parent)
+		return -EINVAL;
+	regmap = dev_get_regmap(tx_priv->dev->parent, NULL);
 	if (regmap == NULL) {
 		dev_err(tx_priv->dev, "%s: regmap is NULL\n", __func__);
 		return -EINVAL;
@@ -3633,10 +3655,11 @@ static void tx_macro_add_child_devices(struct work_struct *work)
 			dev_err(tx_priv->dev, "%s: pdev memory alloc failed\n",
 				__func__);
 			ret = -ENOMEM;
+			of_node_put(node);
 			goto err;
 		}
 		pdev->dev.parent = tx_priv->dev;
-		pdev->dev.of_node = node;
+		pdev->dev.of_node = of_node_get(node);
 
 		if (tx_swr_master_node) {
 			ret = platform_device_add_data(pdev, platdata,
@@ -3673,16 +3696,26 @@ static void tx_macro_add_child_devices(struct work_struct *work)
 			goto fail_pdev_add;
 		}
 
-		if (tx_priv->child_count < TX_MACRO_CHILD_DEVICES_MAX)
+		if (tx_priv->child_count < TX_MACRO_CHILD_DEVICES_MAX) {
 			tx_priv->pdev_child_devices[
 					tx_priv->child_count++] = pdev;
-		else
+		} else {
+			platform_device_unregister(pdev);
+			of_node_put(node);
 			goto err;
+		}
 	}
 	return;
 fail_pdev_add:
-	for (count = 0; count < tx_priv->child_count; count++)
-		platform_device_put(tx_priv->pdev_child_devices[count]);
+	of_node_put(node);
+	platform_device_put(pdev);
+	for (count = 0; count < tx_priv->child_count; count++) {
+		platform_device_unregister(tx_priv->pdev_child_devices[count]);
+		tx_priv->pdev_child_devices[count] = NULL;
+	}
+	tx_priv->child_count = 0;
+	kfree(swr_ctrl_data);
+	tx_priv->swr_ctrl_data = NULL;
 err:
 	return;
 }
@@ -3786,6 +3819,7 @@ static int tx_macro_probe(struct platform_device *pdev)
 			is_used_tx_swr_gpio) {
 		dev_err(&pdev->dev, "%s: failed to get swr pin state\n",
 			__func__);
+		of_node_put(tx_priv->tx_swr_gpio_p);
 		return -EPROBE_DEFER;
 	}
 
@@ -3793,6 +3827,7 @@ static int tx_macro_probe(struct platform_device *pdev)
 				   tx_base_addr, TX_MACRO_MAX_OFFSET);
 	if (!tx_io_base) {
 		dev_err(&pdev->dev, "%s: ioremap failed\n", __func__);
+		of_node_put(tx_priv->tx_swr_gpio_p);
 		return -ENOMEM;
 	}
 	tx_priv->tx_io_base = tx_io_base;
@@ -3805,8 +3840,10 @@ static int tx_macro_probe(struct platform_device *pdev)
 		tx_priv->dmic_clk_div = TX_MACRO_CLK_DIV_2;
 	} else {
 		if (tx_macro_validate_dmic_sample_rate(
-		sample_rate, tx_priv) == TX_MACRO_DMIC_SAMPLE_RATE_UNDEFINED)
+		sample_rate, tx_priv) == TX_MACRO_DMIC_SAMPLE_RATE_UNDEFINED) {
+			of_node_put(tx_priv->tx_swr_gpio_p);
 			return -EINVAL;
+		}
 	}
 
 	if (of_find_property(pdev->dev.of_node,
