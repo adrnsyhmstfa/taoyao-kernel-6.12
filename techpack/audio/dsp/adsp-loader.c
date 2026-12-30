@@ -221,6 +221,9 @@ static ssize_t adsp_ssr_store(struct kobject *kobj,
 	struct platform_device *pdev = adsp_private;
 	struct adsp_loader_private *priv = NULL;
 
+	if (!pdev)
+		return -ENODEV;
+
 	dev_dbg(&pdev->dev, "%s: going to call adsp ssr\n ", __func__);
 
 	priv = platform_get_drvdata(pdev);
@@ -273,12 +276,15 @@ static void adsp_loader_unload(struct platform_device *pdev)
 {
 	struct adsp_loader_private *priv = NULL;
 
+	if (!pdev)
+		return;
+
 	priv = platform_get_drvdata(pdev);
 
 	if (!priv)
 		return;
 
-	if (priv->pil_h) {
+	if (!IS_ERR_OR_NULL(priv->pil_h)) {
 		rproc_shutdown(priv->pil_h);
 		priv->pil_h = NULL;
 	}
@@ -509,14 +515,15 @@ static int adsp_loader_probe(struct platform_device *pdev)
 					 "adsp-fw-names",
 					 adsp_fw_name_array,
 					 adsp_fw_cnt);
-	if (ret < 0) {
+	if (ret < adsp_fw_cnt) {
 		dev_dbg(&pdev->dev, "%s: unable to read fw-names\n",
 			__func__);
 		goto wqueue;
 	}
 
 	for (i = 0; i < adsp_fw_cnt; i++) {
-		if (adsp_fw_bit_values[i] == adsp_var_idx) {
+		if (adsp_fw_bit_values[i] == adsp_var_idx &&
+		    adsp_fw_name_array[i]) {
 			fw_name_size = strlen(adsp_fw_name_array[i]) + 1;
 			priv->adsp_fw_name = devm_kzalloc(&pdev->dev,
 						fw_name_size,
@@ -529,7 +536,6 @@ static int adsp_loader_probe(struct platform_device *pdev)
 		}
 	}
 wqueue:
-	INIT_WORK(&adsp_ldr_work, adsp_load_fw);
 	if (adsp_fw_bit_values)
 		devm_kfree(&pdev->dev, adsp_fw_bit_values);
 	if (adsp_fw_name_array)
