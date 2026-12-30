@@ -349,11 +349,13 @@ err_free_dev:
 static void __tfa98xx_inputdev_check_register(struct tfa98xx *tfa98xx, bool unregister)
 {
 	bool tap_profile = false;
-	unsigned int i;
-	for (i = 0; i < tfa_cnt_get_dev_nprof(tfa98xx->tfa); i++) {
-		if (strstr(tfa_cont_profile_name(tfa98xx, i), ".tap")) {
+	int i, nprof = tfa_cnt_get_dev_nprof(tfa98xx->tfa);
+	for (i = 0; i < nprof; i++) {
+		char *pname = tfa_cont_profile_name(tfa98xx, i);
+		if (pname && strstr(pname, ".tap")) {
 			tap_profile = true;
-			tfa98xx->tapdet_profiles |= 1 << i;
+			if (i < 32)
+				tfa98xx->tapdet_profiles |= 1U << i;
 			dev_info(tfa98xx->component->dev,
 				"found a tap-detection profile (%d - %s)\n",
 				i, tfa_cont_profile_name(tfa98xx, i));
@@ -1045,14 +1047,21 @@ static void tfa98xx_debug_remove(struct tfa98xx *tfa98xx)
 /* copies the profile basename (i.e. part until .) into buf */
 static void get_profile_basename(char* buf, char* profile)
 {
-	int cp_len = 0, idx = 0;
+	int cp_len = 0;
 	char *pch;
 
+	if (!buf)
+		return;
+	if (!profile) {
+		buf[0] = '\0';
+		return;
+	}
 	pch = strchr(profile, '.');
-	idx = pch - profile;
-	cp_len = (pch != NULL) ? idx : (int)strlen(profile);
+	cp_len = (pch != NULL) ? (int)(pch - profile) : (int)strlen(profile);
+	if (cp_len >= MAX_CONTROL_NAME)
+		cp_len = MAX_CONTROL_NAME - 1;
 	memcpy(buf, profile, cp_len);
-	buf[cp_len] = 0;
+	buf[cp_len] = '\0';
 }
 
 /* return the profile name accociated with id from the profile list */
@@ -1128,7 +1137,7 @@ static int get_profile_id_by_name(char *profile, int len)
 /* check if this profile is a calibration profile */
 static int is_calibration_profile(char *profile)
 {
-	if (strstr(profile, ".cal") != NULL)
+	if (profile && strstr(profile, ".cal") != NULL)
 		return 1;
 	return 0;
 }
@@ -1347,23 +1356,24 @@ static int tfa98xx_set_profile(struct snd_kcontrol *kcontrol,
 
 	/* get the container profile for the requested sample rate */
 	prof_idx = get_profile_id_for_sr(new_profile, tfa98xx->rate);
-	if (prof_idx < 0) {
+	if (prof_idx < 0 || prof_idx >= TFACONT_MAXPROFS) {
 		pr_err("tfa98xx: sample rate [%d] not supported for this mixer profile [%d].\n", tfa98xx->rate, new_profile);
 		return 0;
 	}
 	pr_debug("selected container profile [%d]\n", prof_idx);
 
-	/* update mixer profile */
-	tfa98xx_mixer_profile = new_profile;
-
 	/* modified by zengjiangtao begin. */
 	/* we are updating profile index only if the device is not in operating mode, and will be start in tfa98xx_mute() later.
 	if the device in operating mode, we will apply new profile now. */
 	mutex_lock(&tfa98xx_mutex);
+	/* update mixer profile */
+	tfa98xx_mixer_profile = new_profile;
 	list_for_each_entry(tfa98xx, &tfa98xx_device_list, list) {
 		int err;
 		int ready = 0;
 
+		if (!tfa98xx->tfa)
+			continue;
 		/* update 'real' profile (container profile) */
 		tfa98xx->profile = prof_idx;
 		tfa98xx->vstep = tfa98xx->prof_vsteps[prof_idx];
@@ -1950,6 +1960,8 @@ static int tfa98xx_append_i2c_address(struct device *dev,
 			snprintf(buf, 50, "%s-%x-%x", dai_drv[i].name, i2cbus,
 				addr);
 			dai_drv[i].name = tfa98xx_devm_kstrdup(dev, buf);
+			if (!dai_drv[i].name)
+				return -ENOMEM;
 			pr_info("tfa98xx_append_i2c_address()  dai_drv[%d].name = [%s]\n", i, dai_drv[i].name);
 
 			memset(buf, 0x00, sizeof(buf));
@@ -1957,6 +1969,8 @@ static int tfa98xx_append_i2c_address(struct device *dev,
 				dai_drv[i].playback.stream_name,
 				i2cbus, addr);
 			dai_drv[i].playback.stream_name = tfa98xx_devm_kstrdup(dev, buf);
+			if (!dai_drv[i].playback.stream_name)
+				return -ENOMEM;
 			pr_info("tfa98xx_append_i2c_address()  dai_drv[%d].playback.stream_name = [%s]\n", i, dai_drv[i].playback.stream_name);
 
 			memset(buf, 0x00, sizeof(buf));
@@ -1964,6 +1978,8 @@ static int tfa98xx_append_i2c_address(struct device *dev,
 				dai_drv[i].capture.stream_name,
 				i2cbus, addr);
 			dai_drv[i].capture.stream_name = tfa98xx_devm_kstrdup(dev, buf);
+			if (!dai_drv[i].capture.stream_name)
+				return -ENOMEM;
 			pr_info("tfa98xx_append_i2c_address()  dai_drv[%d].capture.stream_name = [%s]\n", i, dai_drv[i].capture.stream_name);
 		}
 
@@ -1981,6 +1997,8 @@ static int tfa98xx_append_i2c_address(struct device *dev,
 				snprintf(buf, 50, "%s-%x-%x", widgets[i].sname,
 					i2cbus, addr);
 				widgets[i].sname = tfa98xx_devm_kstrdup(dev, buf);
+				if (!widgets[i].sname)
+					return -ENOMEM;
 			}
 		}
 
@@ -2048,12 +2066,13 @@ static void tfa98xx_add_widgets(struct tfa98xx *tfa98xx)
 		sizeof(struct snd_soc_dapm_widget) *
 		ARRAY_SIZE(tfa98xx_dapm_widgets_common));
 
-	tfa98xx_append_i2c_address(&tfa98xx->i2c->dev,
+	if (tfa98xx_append_i2c_address(&tfa98xx->i2c->dev,
 		tfa98xx->i2c,
 		widgets,
 		num_dapm_widgets,
 		NULL,
-		0);
+		0) < 0)
+		return;
 
 	snd_soc_dapm_new_controls(dapm, widgets,
 		ARRAY_SIZE(tfa98xx_dapm_widgets_common));
@@ -2233,18 +2252,17 @@ enum Tfa98xx_Error tfa98xx_read_data(struct tfa_device *tfa,
 			.buf = value,
 		},
 	};
-	reg_buf = (unsigned char *)kmalloc(sizeof(reg), GFP_DMA);     //GRP_KERNEL  also works,
-	if (!reg_buf) {
-		return -ENOMEM;;
-	}
-
-	*reg_buf = reg;
-	msgs[0].buf = reg_buf;
-
-	if (tfa == NULL) {
+	if (tfa == NULL || !tfa->data || len <= 0 || !value) {
 		pr_err("No device available\n");
 		return Tfa98xx_Error_Fail;
 	}
+
+	reg_buf = (unsigned char *)kmalloc(sizeof(reg), GFP_DMA);
+	if (!reg_buf)
+		return Tfa98xx_Error_Fail;
+
+	*reg_buf = reg;
+	msgs[0].buf = reg_buf;
 
 	tfa98xx = (struct tfa98xx *)tfa->data;
 	if (tfa98xx->i2c) {
@@ -2290,12 +2308,16 @@ enum Tfa98xx_Error tfa98xx_write_raw(struct tfa_device *tfa,
 	int retries = I2C_RETRIES;
 
 
-	if (tfa == NULL) {
+	if (tfa == NULL || !tfa->data || len <= 0 || !data) {
 		pr_err("No device available\n");
 		return Tfa98xx_Error_Fail;
 	}
 
 	tfa98xx = (struct tfa98xx *)tfa->data;
+	if (!tfa98xx->i2c) {
+		pr_err("No i2c client available\n");
+		return Tfa98xx_Error_Fail;
+	}
 
 retry:
 	ret = i2c_master_send(tfa98xx->i2c, data, len);
@@ -2497,10 +2519,11 @@ static void tfa98xx_container_loaded(const struct firmware *cont, void *context)
 
 	/* Override default profile if requested */
 	if (strcmp(dflt_prof_name, "")) {
-		unsigned int i;
+		int i;
 		int nprof = tfa_cnt_get_dev_nprof(tfa98xx->tfa);
 		for (i = 0; i < nprof; i++) {
-			if (strcmp(tfa_cont_profile_name(tfa98xx, i),
+			char *pname = tfa_cont_profile_name(tfa98xx, i);
+			if (pname && strcmp(pname,
 				dflt_prof_name) == 0) {
 				tfa98xx->profile = i;
 				dev_info(tfa98xx->dev,
@@ -3084,6 +3107,7 @@ static enum Tfa98xx_Error tfa98xx_adsp_send_calib_values(void)
 		pr_err("load calibration data from device failed.\n");
 		ret = Tfa98xx_Error_Bad_Parameter;
 	}
+	mutex_unlock(&tfa98xx_mutex);
 
 	return ret;
 }
@@ -3460,6 +3484,8 @@ static ssize_t tfa98xx_rw_write(struct file *filp, struct kobject *kobj,
 	int ret;
 	int retries = I2C_RETRIES;
 
+	if (!count || count > PAGE_SIZE)
+		return -EINVAL;
 	data = kmalloc(count + 1, GFP_KERNEL);
 	if (data == NULL) {
 		pr_debug("can not allocate memory\n");
@@ -3508,6 +3534,9 @@ static ssize_t tfa98xx_rw_read(struct file *filp, struct kobject *kobj,
 	};
 	int ret;
 	int retries = I2C_RETRIES;
+
+	if (!count || count > PAGE_SIZE)
+		return -EINVAL;
 retry:
 	ret = i2c_transfer(tfa98xx->i2c->adapter, msgs, ARRAY_SIZE(msgs));
 	if (ret < 0) {
@@ -4188,6 +4217,7 @@ static int tfa98xx_i2c_probe(struct i2c_client *i2c)
 		if (ret < 0) {
 			dev_err(&i2c->dev, "Failed to read Revision register: %d\n",
 				ret);
+			of_node_put(tfa98xx->spk_id_gpio_p);
 			return -EIO;
 		}
 
