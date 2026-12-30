@@ -32,12 +32,13 @@ bool cam_cdm_read_hw_reg(struct cam_hw_info *cdm_hw,
 	CAM_DBG(CAM_CDM, "E: b=%pK blen=%d off=%x", (void __iomem *)base,
 		(int)mem_len, reg);
 
-	reg_addr = (base + reg);
-	if (reg_addr > (base + mem_len)) {
+	if (!base || mem_len < sizeof(uint32_t) || /* COS17_R10_W1B_CAM_CDM_SOC_FIX */
+		reg > (mem_len - sizeof(uint32_t))) {
 		CAM_ERR_RATE_LIMIT(CAM_CDM,
 			"Invalid mapped region %d", reg);
 		goto permission_error;
 	}
+	reg_addr = (base + reg);
 	*value = cam_io_r_mb(reg_addr);
 	CAM_DBG(CAM_CDM, "X b=%pK off=%x val=%x",
 		(void __iomem *)base, reg,
@@ -62,13 +63,14 @@ bool cam_cdm_write_hw_reg(struct cam_hw_info *cdm_hw,
 	CAM_DBG(CAM_CDM, "E: b=%pK off=%x val=%x", (void __iomem *)base,
 		reg, value);
 
-	reg_addr = (base + reg);
-	if (reg_addr > (base + mem_len)) {
+	if (!base || mem_len < sizeof(uint32_t) ||
+		reg > (mem_len - sizeof(uint32_t))) {
 		CAM_ERR_RATE_LIMIT(CAM_CDM,
 			"Accessing invalid region:%d\n",
 			reg);
 		goto permission_error;
 	}
+	reg_addr = (base + reg);
 	cam_io_w_mb(value, reg_addr);
 	return false;
 
@@ -81,6 +83,9 @@ int cam_cdm_soc_load_dt_private(struct platform_device *pdev,
 	struct cam_cdm_private_dt_data *cdm_pvt_data)
 {
 	int i, rc = -EINVAL, num_fifo_entries = 0, num_clients = 0;
+
+	if (!pdev || !pdev->dev.of_node || !cdm_pvt_data)
+		return -EINVAL;
 
 	num_clients = of_property_count_strings(
 			pdev->dev.of_node, "cdm-client-names");
