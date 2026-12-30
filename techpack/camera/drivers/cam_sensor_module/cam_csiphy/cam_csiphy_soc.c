@@ -71,7 +71,7 @@ int32_t cam_csiphy_mem_dmp(struct cam_hw_soc_info *soc_info)
 	resource_size_t size = 0;
 	void __iomem *addr = NULL;
 
-	if (!soc_info) {
+	if (!soc_info || !soc_info->num_reg_map || !soc_info->mem_block[0]) { /* COS17_R10_W2_CAM_CSIPHY_SOC_FIX */
 		rc = -EINVAL;
 		CAM_ERR(CAM_CSIPHY, "invalid input %d", rc);
 		return rc;
@@ -158,6 +158,10 @@ enum cam_vote_level get_clk_voting_dynamic(
 	phy_data_rate += 1;
 	csiphy_dev->current_data_rate = phy_data_rate;
 
+	if (csiphy_dev->rx_clk_src_idx < 0 ||
+		csiphy_dev->rx_clk_src_idx >= CAM_SOC_MAX_CLK)
+		return CAM_SVS_VOTE;
+
 	for (cam_vote_level = 0;
 			cam_vote_level < CAM_MAX_VOTE; cam_vote_level++) {
 		if (soc_info->clk_level_valid[cam_vote_level] != true)
@@ -200,21 +204,26 @@ int32_t cam_csiphy_enable_hw(struct csiphy_device *csiphy_dev, int32_t index)
 	if (rc < 0) {
 		CAM_ERR(CAM_CSIPHY, "failed to enable platform resources %d",
 			rc);
+		csiphy_dev->ref_count--;
 		return rc;
 	}
 
+	if (soc_info->src_clk_idx < 0 ||
+		soc_info->src_clk_idx >= soc_info->num_clk) {
+		rc = -EINVAL;
+		goto csiphy_disable_platform_resource;
+	}
 	rc = cam_soc_util_set_src_clk_rate(soc_info,
 		soc_info->clk_rate[0][soc_info->src_clk_idx]);
+	if (rc < 0) {
+		CAM_ERR(CAM_CSIPHY, "csiphy_clk_set_rate failed rc: %d", rc);
+		goto csiphy_disable_platform_resource;
+	}
 	clk_rate = cam_soc_util_get_clk_rate_applied(soc_info,
 		csiphy_dev->rx_clk_src_idx, true, vote_level);
 	cam_subdev_notify_message(CAM_TFE_DEVICE_TYPE,
 		CAM_SUBDEV_MESSAGE_CLOCK_UPDATE,
 		clk_rate);
-
-	if (rc < 0) {
-		CAM_ERR(CAM_CSIPHY, "csiphy_clk_set_rate failed rc: %d", rc);
-		goto csiphy_disable_platform_resource;
-	}
 
 	cam_csiphy_reset(csiphy_dev);
 
@@ -223,6 +232,7 @@ int32_t cam_csiphy_enable_hw(struct csiphy_device *csiphy_dev, int32_t index)
 
 csiphy_disable_platform_resource:
 	cam_soc_util_disable_platform_resource(soc_info, true, true);
+	csiphy_dev->ref_count--;
 
 	return rc;
 }
@@ -544,8 +554,10 @@ int32_t cam_csiphy_parse_dt_info(struct platform_device *pdev,
 		clk_cnt++;
 	}
 
-	csiphy_dev->csiphy_max_clk =
-		soc_info->clk_rate[0][soc_info->src_clk_idx];
+	if (soc_info->src_clk_idx >= 0 &&
+		soc_info->src_clk_idx < soc_info->num_clk)
+		csiphy_dev->csiphy_max_clk =
+			soc_info->clk_rate[0][soc_info->src_clk_idx];
 
 	rc = cam_soc_util_request_platform_resource(&csiphy_dev->soc_info,
 		cam_csiphy_irq, csiphy_dev);
