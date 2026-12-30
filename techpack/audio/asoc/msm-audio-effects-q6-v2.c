@@ -64,11 +64,13 @@ int msm_audio_effects_enable_extn(struct audio_client *ac,
 				struct msm_nt_eff_all_config *effects,
 				bool flag)
 {
-	u32 flag_param = flag ? 1 : 0;
+	u32 flag_param = flag ? 1 : 0; /* COS17_R9_W2A_AUDIO_EFFECTS_FIX */
 	struct param_hdr_v3 param_hdr;
 	int rc = 0;
 
 	pr_debug("%s\n", __func__);
+	if (!ac || !effects)
+		return -EINVAL;
 	memset(&param_hdr, 0, sizeof(param_hdr));
 	param_hdr.module_id = AUDPROC_MODULE_ID_VIRTUALIZER;
 	param_hdr.instance_id = INSTANCE_ID_0;
@@ -111,12 +113,12 @@ int msm_audio_effects_virtualizer_handler(struct audio_client *ac,
 				struct virtualizer_params *virtualizer,
 				long *values)
 {
-	long *param_max_offset = values + MAX_PP_PARAMS_SZ - 1;
+	long *param_max_offset;
 	char *params = NULL;
 	u8 *updt_params;
 	int rc = 0;
-	int devices = GET_NEXT(values, param_max_offset, rc);
-	int num_commands = GET_NEXT(values, param_max_offset, rc);
+	int devices;
+	int num_commands;
 	int i, prev_enable_flag;
 	uint32_t max_params_length = 0;
 	uint32_t params_length = 0;
@@ -125,7 +127,15 @@ int msm_audio_effects_virtualizer_handler(struct audio_client *ac,
 	u32 packed_data_size = 0;
 
 	pr_debug("%s\n", __func__);
-	if (!ac || (devices == -EINVAL) || (num_commands == -EINVAL)) {
+	if (!ac || !virtualizer || !values) {
+		pr_err("%s: cannot set audio effects\n", __func__);
+		return -EINVAL;
+	}
+	param_max_offset = values + MAX_PP_PARAMS_SZ - 1;
+	devices = GET_NEXT(values, param_max_offset, rc);
+	num_commands = GET_NEXT(values, param_max_offset, rc);
+	if (rc || (devices == -EINVAL) || num_commands < 0 ||
+	    num_commands > MAX_PP_PARAMS_SZ) {
 		pr_err("%s: cannot set audio effects\n", __func__);
 		return -EINVAL;
 	}
@@ -149,6 +159,9 @@ int msm_audio_effects_virtualizer_handler(struct audio_client *ac,
 			GET_NEXT(values, param_max_offset, rc);
 		uint32_t length =
 			GET_NEXT(values, param_max_offset, rc);
+
+		if (rc)
+			goto invalid_config;
 		switch (command_id) {
 		case VIRTUALIZER_ENABLE:
 			if (length != 1 || index_offset != 0) {
@@ -186,7 +199,7 @@ int msm_audio_effects_virtualizer_handler(struct audio_client *ac,
 			pr_debug("%s: VIRT STRENGTH val: %d\n",
 					__func__, virtualizer->strength);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    VIRTUALIZER_STRENGTH_PARAM_SZ;
@@ -210,7 +223,7 @@ int msm_audio_effects_virtualizer_handler(struct audio_client *ac,
 			pr_debug("%s: VIRT OUT_TYPE val:%d\n",
 				__func__, virtualizer->out_type);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    VIRTUALIZER_OUT_TYPE_PARAM_SZ;
@@ -234,7 +247,7 @@ int msm_audio_effects_virtualizer_handler(struct audio_client *ac,
 			pr_debug("%s: VIRT GAIN_ADJUST val:%d\n",
 				__func__, virtualizer->gain_adjust);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    VIRTUALIZER_GAIN_ADJUST_PARAM_SZ;
@@ -290,12 +303,12 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 				     struct reverb_params *reverb,
 				     long *values)
 {
-	long *param_max_offset = values + MAX_PP_PARAMS_SZ - 1;
+	long *param_max_offset;
 	char *params = NULL;
 	u8 *updt_params;
 	int rc = 0;
-	int devices = GET_NEXT(values, param_max_offset, rc);
-	int num_commands = GET_NEXT(values, param_max_offset, rc);
+	int devices;
+	int num_commands;
 	int i, prev_enable_flag;
 	uint32_t max_params_length = 0;
 	uint32_t params_length = 0;
@@ -304,7 +317,15 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 	u32 packed_data_size = 0;
 
 	pr_debug("%s\n", __func__);
-	if (!ac || (devices == -EINVAL) || (num_commands == -EINVAL)) {
+	if (!ac || !reverb || !values) {
+		pr_err("%s: cannot set audio effects\n", __func__);
+		return -EINVAL;
+	}
+	param_max_offset = values + MAX_PP_PARAMS_SZ - 1;
+	devices = GET_NEXT(values, param_max_offset, rc);
+	num_commands = GET_NEXT(values, param_max_offset, rc);
+	if (rc || (devices == -EINVAL) || num_commands < 0 ||
+	    num_commands > MAX_PP_PARAMS_SZ) {
 		pr_err("%s: cannot set audio effects\n", __func__);
 		return -EINVAL;
 	}
@@ -328,6 +349,9 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			GET_NEXT(values, param_max_offset, rc);
 		uint32_t length =
 			GET_NEXT(values, param_max_offset, rc);
+
+		if (rc)
+			goto invalid_config;
 		switch (command_id) {
 		case REVERB_ENABLE:
 			if (length != 1 || index_offset != 0) {
@@ -364,7 +388,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_MODE val:%d\n",
 				__func__, reverb->mode);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_MODE_PARAM_SZ;
@@ -387,7 +411,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_PRESET val:%d\n",
 					__func__, reverb->preset);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_PRESET_PARAM_SZ;
@@ -410,7 +434,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_WET_MIX val:%d\n",
 				__func__, reverb->wet_mix);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_WET_MIX_PARAM_SZ;
@@ -433,7 +457,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_GAIN_ADJUST val:%d\n",
 					__func__, reverb->gain_adjust);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_GAIN_ADJUST_PARAM_SZ;
@@ -457,7 +481,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_ROOM_LEVEL val:%d\n",
 				__func__, reverb->room_level);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_ROOM_LEVEL_PARAM_SZ;
@@ -480,7 +504,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_ROOM_HF_LEVEL val%d\n",
 				__func__, reverb->room_hf_level);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_ROOM_HF_LEVEL_PARAM_SZ;
@@ -504,7 +528,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_DECAY_TIME val:%d\n",
 				__func__, reverb->decay_time);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_DECAY_TIME_PARAM_SZ;
@@ -527,7 +551,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_DECAY_HF_RATIO val%d\n",
 				__func__, reverb->decay_hf_ratio);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_DECAY_HF_RATIO_PARAM_SZ;
@@ -551,7 +575,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_REFLECTIONS_LEVEL val:%d\n",
 				__func__, reverb->reflections_level);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_REFLECTIONS_LEVEL_PARAM_SZ;
@@ -576,7 +600,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_REFLECTIONS_DELAY val:%d\n",
 				__func__, reverb->reflections_delay);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_REFLECTIONS_DELAY_PARAM_SZ;
@@ -601,7 +625,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_LEVEL val:%d\n",
 				__func__, reverb->level);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_LEVEL_PARAM_SZ;
@@ -624,7 +648,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s:REVERB_DELAY val:%d\n",
 					__func__, reverb->delay);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_DELAY_PARAM_SZ;
@@ -647,7 +671,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_DIFFUSION val:%d\n",
 				__func__, reverb->diffusion);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_DIFFUSION_PARAM_SZ;
@@ -670,7 +694,7 @@ int msm_audio_effects_reverb_handler(struct audio_client *ac,
 			pr_debug("%s: REVERB_DENSITY val:%d\n",
 				__func__, reverb->density);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    REVERB_DENSITY_PARAM_SZ;
@@ -725,12 +749,12 @@ int msm_audio_effects_bass_boost_handler(struct audio_client *ac,
 					struct bass_boost_params *bass_boost,
 					long *values)
 {
-	long *param_max_offset = values + MAX_PP_PARAMS_SZ - 1;
+	long *param_max_offset;
 	char *params = NULL;
 	u8 *updt_params;
 	int rc = 0;
-	int devices = GET_NEXT(values, param_max_offset, rc);
-	int num_commands = GET_NEXT(values, param_max_offset, rc);
+	int devices;
+	int num_commands;
 	int i, prev_enable_flag;
 	uint32_t max_params_length = 0;
 	uint32_t params_length = 0;
@@ -739,7 +763,15 @@ int msm_audio_effects_bass_boost_handler(struct audio_client *ac,
 	u32 packed_data_size = 0;
 
 	pr_debug("%s\n", __func__);
-	if (!ac || (devices == -EINVAL) || (num_commands == -EINVAL)) {
+	if (!ac || !bass_boost || !values) {
+		pr_err("%s: cannot set audio effects\n", __func__);
+		return -EINVAL;
+	}
+	param_max_offset = values + MAX_PP_PARAMS_SZ - 1;
+	devices = GET_NEXT(values, param_max_offset, rc);
+	num_commands = GET_NEXT(values, param_max_offset, rc);
+	if (rc || (devices == -EINVAL) || num_commands < 0 ||
+	    num_commands > MAX_PP_PARAMS_SZ) {
 		pr_err("%s: cannot set audio effects\n", __func__);
 		return -EINVAL;
 	}
@@ -763,6 +795,9 @@ int msm_audio_effects_bass_boost_handler(struct audio_client *ac,
 			GET_NEXT(values, param_max_offset, rc);
 		uint32_t length =
 			GET_NEXT(values, param_max_offset, rc);
+
+		if (rc)
+			goto invalid_config;
 		switch (command_id) {
 		case BASS_BOOST_ENABLE:
 			if (length != 1 || index_offset != 0) {
@@ -800,7 +835,7 @@ int msm_audio_effects_bass_boost_handler(struct audio_client *ac,
 			pr_debug("%s: BASS_BOOST_MODE val:%d\n",
 				__func__, bass_boost->mode);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    BASS_BOOST_MODE_PARAM_SZ;
@@ -823,7 +858,7 @@ int msm_audio_effects_bass_boost_handler(struct audio_client *ac,
 			pr_debug("%s: BASS_BOOST_STRENGTH val:%d\n",
 				__func__, bass_boost->strength);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    BASS_BOOST_STRENGTH_PARAM_SZ;
@@ -879,13 +914,14 @@ int msm_audio_effects_pbe_handler(struct audio_client *ac,
 					struct pbe_params *pbe,
 					long *values)
 {
-	long *param_max_offset = values + MAX_PP_PARAMS_SZ - 1;
+	long *param_max_offset;
 	char *params = NULL;
 	u8 *updt_params;
 	int rc = 0;
-	int devices = GET_NEXT(values, param_max_offset, rc);
-	int num_commands = GET_NEXT(values, param_max_offset, rc);
+	int devices;
+	int num_commands;
 	int i, prev_enable_flag;
+	uint32_t j;
 	uint32_t max_params_length = 0;
 	uint32_t params_length = 0;
 	struct param_hdr_v3 param_hdr;
@@ -896,7 +932,15 @@ int msm_audio_effects_pbe_handler(struct audio_client *ac,
 	uint32_t bsf_len = 0, tsf_len = 0, total_coeffs_len = 0;
 
 	pr_debug("%s\n", __func__);
-	if (!ac || (devices == -EINVAL) || (num_commands == -EINVAL)) {
+	if (!ac || !pbe || !values) {
+		pr_err("%s: cannot set audio effects\n", __func__);
+		return -EINVAL;
+	}
+	param_max_offset = values + MAX_PP_PARAMS_SZ - 1;
+	devices = GET_NEXT(values, param_max_offset, rc);
+	num_commands = GET_NEXT(values, param_max_offset, rc);
+	if (rc || (devices == -EINVAL) || num_commands < 0 ||
+	    num_commands > MAX_PP_PARAMS_SZ) {
 		pr_err("%s: cannot set audio effects\n", __func__);
 		return -EINVAL;
 	}
@@ -920,6 +964,9 @@ int msm_audio_effects_pbe_handler(struct audio_client *ac,
 			GET_NEXT(values, param_max_offset, rc);
 		uint32_t length =
 			GET_NEXT(values, param_max_offset, rc);
+
+		if (rc)
+			goto invalid_config;
 		switch (command_id) {
 		case PBE_ENABLE:
 			pr_debug("%s: PBE_ENABLE\n", __func__);
@@ -1019,12 +1066,12 @@ int msm_audio_effects_pbe_handler(struct audio_client *ac,
 			tsf_len = 5;
 			total_coeffs_len = lpf_len + hpf_len + bpf_len + bsf_len + tsf_len;
 
-			for (i = 0; i < total_coeffs_len; i++) {
+			for (j = 0; j < total_coeffs_len; j++) {
 				*p_coeffs++ = GET_NEXT(values, param_max_offset, rc);
 			}
 
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 
 			max_params_length =
 				params_length + COMMAND_IID_PAYLOAD_SZ + length;
@@ -1271,7 +1318,7 @@ int msm_audio_effects_popless_eq_handler(struct audio_client *ac,
 			pr_debug("%s: EQ_BAND_INDEX val:%d\n",
 				__func__, eq->band_index);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    EQ_BAND_INDEX_PARAM_SZ;
@@ -1291,14 +1338,15 @@ int msm_audio_effects_popless_eq_handler(struct audio_client *ac,
 			}
 			if (eq->band_index > MAX_EQ_BANDS) {
 				pr_err("EQ_SINGLE_BAND_FREQ:invalid index\n");
-				break;
+				rc = -EINVAL;
+				goto invalid_config;
 			}
 			eq->freq_millihertz =
 				GET_NEXT(values, param_max_offset, rc);
 			pr_debug("%s: EQ_SINGLE_BAND_FREQ idx:%d, val:%d\n",
 				__func__, eq->band_index, eq->freq_millihertz);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    EQ_SINGLE_BAND_FREQ_PARAM_SZ;
@@ -1360,7 +1408,7 @@ static int __msm_audio_effects_volume_handler(struct audio_client *ac,
 	int rc = 0;
 
 	pr_debug("%s: instance: %d\n", __func__, instance);
-	if (!values) {
+	if (!ac || !vol || !values) {
 		pr_err("%s: set audio effects failed, no valid data\n",
 			__func__);
 		return -EINVAL;
@@ -1368,7 +1416,8 @@ static int __msm_audio_effects_volume_handler(struct audio_client *ac,
 	param_max_offset = values + MAX_PP_PARAMS_SZ - 1;
 	devices = GET_NEXT(values, param_max_offset, rc);
 	num_commands = GET_NEXT(values, param_max_offset, rc);
-	if (!ac || (devices == -EINVAL) || (num_commands == -EINVAL)) {
+	if (rc || (devices == -EINVAL) || num_commands < 0 ||
+	    num_commands > MAX_PP_PARAMS_SZ) {
 		pr_err("%s: cannot set audio effects\n", __func__);
 		return -EINVAL;
 	}
@@ -1390,6 +1439,9 @@ static int __msm_audio_effects_volume_handler(struct audio_client *ac,
 			GET_NEXT(values, param_max_offset, rc);
 		uint32_t length =
 			GET_NEXT(values, param_max_offset, rc);
+
+		if (rc)
+			goto invalid_config;
 		switch (command_id) {
 		case SOFT_VOLUME_GAIN_2CH:
 		case SOFT_VOLUME2_GAIN_2CH:
@@ -1403,7 +1455,7 @@ static int __msm_audio_effects_volume_handler(struct audio_client *ac,
 				GET_NEXT(values, param_max_offset, rc);
 			vol->master_gain = 0x2000;
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    SOFT_VOLUME_GAIN_2CH_PARAM_SZ +
@@ -1424,7 +1476,7 @@ static int __msm_audio_effects_volume_handler(struct audio_client *ac,
 			vol->master_gain =
 				GET_NEXT(values, param_max_offset, rc);
 			if (command_config_state != AUDIO_EFFECTS_CONFIG_SET)
-				break;
+				continue;
 			max_params_length = params_length +
 					    COMMAND_IID_PAYLOAD_SZ +
 					    SOFT_VOLUME_GAIN_2CH_PARAM_SZ +
@@ -1439,7 +1491,7 @@ static int __msm_audio_effects_volume_handler(struct audio_client *ac,
 			continue;
 		}
 		if (rc)
-			continue;
+			goto invalid_config;
 
 		/* Set Volume Control for Left/Right */
 		param_hdr.param_id = ASM_PARAM_ID_VOL_CTRL_LR_CHANNEL_GAIN;
