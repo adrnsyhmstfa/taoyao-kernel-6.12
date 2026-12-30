@@ -3277,7 +3277,7 @@ int q6adm_update_rtd_info(void *rtd, int port_id,
 	port_idx = adm_validate_and_get_port_index(port_id);
 
 	if (port_idx < 0 || copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT ||
-	    fe_id < 0 || fe_id >= MAX_FE_ID) {
+	    fe_id < 0 || fe_id >= MSM_FRONTEND_DAI_MAX) {
 		pr_err("%s: Invalid port_id 0x%x copp_idx %d fe_id %d\n",
 		       __func__, port_id, copp_idx, fe_id);
 		return -EINVAL;
