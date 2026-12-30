@@ -288,7 +288,11 @@ int cam_soc_util_get_clk_level(struct cam_hw_soc_info *soc_info,
 	int i;
 	long clk_rate_round;
 
-	if (!soc_info || (clk_idx < 0) || (clk_idx >= CAM_SOC_MAX_CLK)) {
+	if (!clk_lvl) /* COS17_R10_W1A_CAM_SOC_UTIL_FIX */
+		return -EINVAL;
+
+	if (!soc_info || (clk_idx < 0) || (clk_idx >= CAM_SOC_MAX_CLK) ||
+		IS_ERR_OR_NULL(soc_info->clk[clk_idx])) {
 		CAM_ERR(CAM_UTIL, "Invalid src_clk_idx: %d", clk_idx);
 		*clk_lvl = -1;
 		return -EINVAL;
@@ -453,7 +457,7 @@ static int cam_soc_util_create_clk_lvl_debugfs(struct cam_hw_soc_info *soc_info)
 	int rc = 0;
 	struct dentry *dbgfileptr = NULL;
 
-	if (!soc_info->dentry) {
+	if (soc_info->dentry) {
 		CAM_DBG(CAM_UTIL, "Debugfs entry for %s already exist",
 			soc_info->dev_name);
 		goto end;
@@ -464,9 +468,13 @@ static int cam_soc_util_create_clk_lvl_debugfs(struct cam_hw_soc_info *soc_info)
 	strlcat(debugfs_dir_name, soc_info->dev_name, sizeof(debugfs_dir_name));
 
 	dbgfileptr = debugfs_create_dir(debugfs_dir_name, NULL);
-	if (!dbgfileptr) {
-		CAM_ERR(CAM_UTIL,"DebugFS could not create directory!");
-		rc = -ENOENT;
+	if (IS_ERR_OR_NULL(dbgfileptr)) {
+		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {
+			CAM_WARN(CAM_UTIL, "DebugFS not enabled in kernel!");
+		} else {
+			CAM_ERR(CAM_UTIL, "DebugFS could not create directory!");
+			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
+		}
 		goto end;
 	}
 	/* Store parent inode for cleanup in caller */
@@ -494,6 +502,7 @@ static void cam_soc_util_remove_clk_lvl_debugfs(
 	struct cam_hw_soc_info *soc_info)
 {
 	debugfs_remove_recursive(soc_info->dentry);
+	soc_info->dentry = NULL;
 }
 
 int cam_soc_util_get_level_from_string(const char *string,
@@ -583,17 +592,21 @@ unsigned long cam_soc_util_get_clk_rate_applied(
 	int rc = 0;
 	enum cam_vote_level apply_level;
 
+	if (!soc_info || index < 0 || index >= CAM_SOC_MAX_CLK)
+		return 0;
+
 	if (is_src) {
 		clk = soc_info->clk[index];
-		clk_rate = clk_get_rate(clk);
-	}
-	else {
+		if (!IS_ERR_OR_NULL(clk))
+			clk_rate = clk_get_rate(clk);
+	} else {
 		rc = cam_soc_util_get_clk_level_to_apply(soc_info, clk_level,
 			&apply_level);
 		if (rc)
-			return rc;
-		if(soc_info->clk_rate[apply_level][index] > 0) {
-				clk = soc_info->clk[index];
+			return 0;
+		if (soc_info->clk_rate[apply_level][index] > 0) {
+			clk = soc_info->clk[index];
+			if (!IS_ERR_OR_NULL(clk))
 				clk_rate = clk_get_rate(clk);
 		}
 	}
@@ -637,15 +650,13 @@ int cam_soc_util_irq_disable(struct cam_hw_soc_info *soc_info)
 int cam_soc_util_get_clk_rate(struct clk *clk, const char *clk_name,
 	uint32_t *clk_rate)
 {
-	uint32_t clk_rate_round;
+	unsigned long clk_rate_round;
+
+	if (IS_ERR_OR_NULL(clk) || !clk_rate)
+		return -EINVAL;
 
 	clk_rate_round = clk_get_rate(clk);
-	if (clk_rate_round < 0) {
-		CAM_ERR(CAM_UTIL, "get_rate failed on %s", clk_name);
-		return clk_rate_round;
-	}
-
-	*clk_rate = clk_rate_round;
+	*clk_rate = (uint32_t)clk_rate_round;
 	CAM_DBG(CAM_UTIL, "get rate %lld on %s", *clk_rate, clk_name);
 
 	return 0;
@@ -759,7 +770,8 @@ int cam_soc_util_set_src_clk_rate(struct cam_hw_soc_info *soc_info,
 
 	src_clk_idx = soc_info->src_clk_idx;
 	clk_level_override = soc_info->clk_level_override;
-	if (clk_level_override && clk_rate)
+	if (clk_level_override && clk_level_override < CAM_MAX_VOTE &&
+		clk_rate)
 		clk_rate =
 			soc_info->clk_rate[clk_level_override][src_clk_idx];
 
@@ -800,7 +812,7 @@ int cam_soc_util_set_src_clk_rate(struct cam_hw_soc_info *soc_info,
 
 	for (i = 0; i < soc_info->scl_clk_count; i++) {
 		scl_clk_idx = soc_info->scl_clk_idx[i];
-		if (scl_clk_idx < 0) {
+		if (scl_clk_idx < 0 || scl_clk_idx >= CAM_SOC_MAX_CLK) {
 			CAM_DBG(CAM_UTIL, "Scl clk index invalid");
 			continue;
 		}
@@ -1499,6 +1511,7 @@ static int cam_soc_util_get_dt_gpio_req_tbl(struct device_node *of_node,
 		if (val_array[i] >= gpio_array_size) {
 			CAM_ERR(CAM_UTIL, "gpio req tbl index %d invalid",
 				val_array[i]);
+			rc = -EINVAL;
 			goto free_gpio_req_tbl;
 		}
 		gconf->cam_gpio_req_tbl[i].gpio = gpio_array[val_array[i]];
@@ -1537,6 +1550,7 @@ static int cam_soc_util_get_dt_gpio_req_tbl(struct device_node *of_node,
 
 free_gpio_req_tbl:
 	kfree(gconf->cam_gpio_req_tbl);
+	gconf->cam_gpio_req_tbl = NULL;
 free_val_array:
 	kfree(val_array);
 	gconf->cam_gpio_req_tbl_size = 0;
@@ -1601,6 +1615,9 @@ static int cam_soc_util_get_gpio_info(struct cam_hw_soc_info *soc_info)
 	gconf->cam_gpio_common_tbl = kcalloc(gpio_array_size,
 				sizeof(struct gpio), GFP_KERNEL);
 	if (!gconf->cam_gpio_common_tbl) {
+		kfree(gconf->cam_gpio_req_tbl);
+		gconf->cam_gpio_req_tbl = NULL;
+		gconf->cam_gpio_req_tbl_size = 0;
 		rc = -ENOMEM;
 		goto free_gpio_array;
 	}
@@ -1696,9 +1713,8 @@ static int cam_soc_util_get_dt_regulator_info
 	soc_info->num_rgltr = 0;
 	count = of_property_count_strings(of_node, "regulator-names");
 	if (count != -EINVAL) {
-		if (count <= 0) {
-			CAM_ERR(CAM_UTIL, "no regulators found");
-			count = 0;
+		if (count <= 0 || count > CAM_SOC_MAX_REGULATOR) {
+			CAM_ERR(CAM_UTIL, "invalid regulator count %d", count);
 			return -EINVAL;
 		}
 
@@ -1770,6 +1786,10 @@ int cam_soc_util_get_dt_properties(struct cam_hw_soc_info *soc_info)
 	}
 
 	count = of_property_count_strings(of_node, "reg-names");
+	if (count > CAM_SOC_MAX_BLOCK) {
+		CAM_ERR(CAM_UTIL, "invalid reg-names count %d", count);
+		return -EINVAL;
+	}
 	if (count <= 0) {
 		CAM_DBG(CAM_UTIL, "no reg-names found for: %s",
 			soc_info->dev_name);
@@ -2082,6 +2102,9 @@ int cam_soc_util_request_platform_resource(
 			resource_size(soc_info->mem_block[i]));
 		if (!soc_info->reg_map[i].mem_base) {
 			CAM_ERR(CAM_UTIL, "i= %d base NULL", i);
+			if (soc_info->reserve_mem)
+				release_mem_region(soc_info->mem_block[i]->start,
+					resource_size(soc_info->mem_block[i]));
 			rc = -ENOMEM;
 			goto unmap_base;
 		}
@@ -2095,6 +2118,7 @@ int cam_soc_util_request_platform_resource(
 	for (i = 0; i < soc_info->num_rgltr; i++) {
 		if (soc_info->rgltr_name[i] == NULL) {
 			CAM_ERR(CAM_UTIL, "can't find regulator name");
+			rc = -EINVAL;
 			goto put_regulator;
 		}
 
@@ -2190,7 +2214,6 @@ put_regulator:
 		i = soc_info->num_rgltr;
 	for (i = i - 1; i >= 0; i--) {
 		if (soc_info->rgltr[i]) {
-			regulator_disable(soc_info->rgltr[i]);
 			regulator_put(soc_info->rgltr[i]);
 			soc_info->rgltr[i] = NULL;
 		}
@@ -2207,6 +2230,7 @@ unmap_base:
 		soc_info->reg_map[i].mem_base = NULL;
 		soc_info->reg_map[i].size = 0;
 	}
+	soc_info->num_reg_map = 0;
 
 	return rc;
 }
@@ -2341,12 +2365,17 @@ int cam_soc_util_reg_dump(struct cam_hw_soc_info *soc_info,
 	uint32_t base_index, uint32_t offset, int size)
 {
 	void __iomem     *base_addr = NULL;
+	size_t            map_size;
 
 	CAM_DBG(CAM_UTIL, "base_idx %u size=%d", base_index, size);
 
 	if (!soc_info || base_index >= soc_info->num_reg_map ||
-		size <= 0 || (offset + size) >=
-		CAM_SOC_GET_REG_MAP_SIZE(soc_info, base_index))
+		size <= 0)
+		return -EINVAL;
+
+	map_size = CAM_SOC_GET_REG_MAP_SIZE(soc_info, base_index);
+	if ((size_t)offset >= map_size ||
+		(size_t)size > (map_size - (size_t)offset) / 4)
 		return -EINVAL;
 
 	base_addr = CAM_SOC_GET_REG_MAP_START(soc_info, base_index);
@@ -2850,7 +2879,7 @@ int cam_soc_util_reg_dump_to_cmd_buf(void *ctx,
 		cmd_desc->length)) {
 		CAM_ERR(CAM_UTIL,
 			"Invalid params for cmd buf len: %zu size: %zu remain_len: %zu",
-			(size_t)cmd_desc->length, (size_t)cmd_desc->length,
+			(size_t)cmd_desc->length, (size_t)cmd_desc->size,
 			remain_len);
 		rc = -EINVAL;
 		goto end;
@@ -2871,6 +2900,12 @@ int cam_soc_util_reg_dump_to_cmd_buf(void *ctx,
 	CAM_DBG(CAM_UTIL,
 		"Buffer params start [%pK] input_end [%pK] buf_end [%pK]",
 		cmd_buf_start, cmd_in_data_end, cmd_buf_end);
+	if ((cmd_in_data_end - cmd_buf_start) <
+		sizeof(struct cam_reg_dump_input_info)) {
+		rc = -EINVAL;
+		goto end;
+	}
+
 	reg_input_info = (struct cam_reg_dump_input_info *) cmd_buf_start;
 	if ((reg_input_info->num_dump_sets > 1) && (sizeof(uint32_t) >
 		((U32_MAX - sizeof(struct cam_reg_dump_input_info)) /
@@ -2933,8 +2968,10 @@ int cam_soc_util_reg_dump_to_cmd_buf(void *ctx,
 			goto end;
 		}
 
-		if ((cmd_buf_end - cmd_buf_start) <= (uintptr_t)
-			(reg_dump_desc->dump_buffer_offset +
+		if (((size_t)reg_dump_desc->dump_buffer_offset >=
+			(cmd_buf_end - cmd_buf_start)) ||
+			(((cmd_buf_end - cmd_buf_start) -
+			(size_t)reg_dump_desc->dump_buffer_offset) <=
 			sizeof(struct cam_reg_dump_out_buffer))) {
 			CAM_ERR(CAM_UTIL,
 				"Invalid out buffer offset: [0x%lx],  cmd_buf_start: [0x%lx] cmd_buf_end: [0x%lx]",
@@ -2963,7 +3000,7 @@ int cam_soc_util_reg_dump_to_cmd_buf(void *ctx,
 			goto end;
 		}
 
-		if (reg_base_idx > soc_info->num_reg_map) {
+		if (reg_base_idx >= soc_info->num_reg_map) {
 			CAM_ERR(CAM_UTIL,
 				"Invalid reg base idx: %d num reg map: %d",
 				reg_base_idx, soc_info->num_reg_map);
@@ -2982,6 +3019,10 @@ int cam_soc_util_reg_dump_to_cmd_buf(void *ctx,
 		 * user provided buffer and exit.
 		 */
 		if (user_triggered_dump) {
+			if (!soc_dump_args) {
+				rc = -EINVAL;
+				goto end;
+			}
 			rc = cam_soc_util_user_reg_dump(reg_dump_desc,
 				soc_dump_args, soc_info, reg_base_idx);
 			CAM_INFO(CAM_UTIL,
