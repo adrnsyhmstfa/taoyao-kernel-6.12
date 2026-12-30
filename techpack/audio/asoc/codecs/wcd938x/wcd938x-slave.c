@@ -52,8 +52,9 @@ static int get_parameters(char *buf, u32 *param1, int num_of_par)
 
 	token = strsep(&buf, " ");
 	for (cnt = 0; cnt < num_of_par; cnt++) {
-		if (token) {
-			if ((token[1] == 'x') || (token[1] == 'X'))
+		if (token) { /* COS17_R9_W1B_WCD938X_SLAVE_FIX */
+			if (token[0] == '0' &&
+			    ((token[1] == 'x') || (token[1] == 'X')))
 				base = 16;
 			else
 				base = 10;
@@ -100,11 +101,11 @@ static ssize_t wcd938x_swrslave_reg_show(struct swr_device *pdev,
 					char __user *ubuf,
 					size_t count, loff_t *ppos)
 {
-	int i, reg_val, len;
+	int i, reg_val = 0, len;
 	ssize_t total = 0;
 	char tmp_buf[SWR_SLV_MAX_BUF_LEN];
 
-	if (!ubuf || !ppos)
+	if (!ubuf || !ppos || !count)
 		return 0;
 
 	for (i = (((int) *ppos/BYTES_PER_LINE) + SWR_SLV_START_REG_ADDR);
@@ -112,8 +113,8 @@ static ssize_t wcd938x_swrslave_reg_show(struct swr_device *pdev,
 		if (!is_swr_slv_reg_readable(i))
 			continue;
 		swr_read(pdev, pdev->dev_num, i, &reg_val, 1);
-		len = snprintf(tmp_buf, sizeof(tmp_buf), "0x%.3x: 0x%.2x\n", i,
-			       (reg_val & 0xFF));
+		len = scnprintf(tmp_buf, sizeof(tmp_buf), "0x%.3x: 0x%.2x\n", i,
+				(reg_val & 0xFF));
 		if (((total + len) >= count - 1) || (len < 0))
 			break;
 		if (copy_to_user((ubuf + total), tmp_buf, len)) {
@@ -169,7 +170,7 @@ static ssize_t codec_debug_read(struct file *file, char __user *ubuf,
 	if (*ppos < 0)
 		return -EINVAL;
 
-	snprintf(lbuf, sizeof(lbuf), "0x%x\n",
+	scnprintf(lbuf, sizeof(lbuf), "0x%x\n",
 			(wcd938x_slave->read_data & 0xFF));
 
 	return simple_read_from_buffer(ubuf, count, ppos, lbuf,
@@ -181,7 +182,7 @@ static ssize_t codec_debug_peek_write(struct file *file,
 {
 	char lbuf[SWR_SLV_WR_BUF_LEN];
 	int rc = 0;
-	u32 param[5];
+	u32 param[5] = {0};
 	struct swr_device *pdev = NULL;
 	struct wcd938x_slave_priv *wcd938x_slave = NULL;
 
@@ -208,9 +209,10 @@ static ssize_t codec_debug_peek_write(struct file *file,
 
 	lbuf[cnt] = '\0';
 	rc = get_parameters(lbuf, param, 1);
-	if (!((param[0] <= SWR_SLV_MAX_REG_ADDR) && (rc == 0)))
+	if ((rc != 0) || (param[0] > SWR_SLV_MAX_REG_ADDR))
 		return -EINVAL;
-	swr_read(pdev, pdev->dev_num, param[0], &wcd938x_slave->read_data, 1);
+	rc = swr_read(pdev, pdev->dev_num, param[0],
+		      &wcd938x_slave->read_data, 1);
 	if (rc == 0)
 		rc = cnt;
 	else
@@ -224,10 +226,10 @@ static ssize_t codec_debug_write(struct file *file,
 {
 	char lbuf[SWR_SLV_WR_BUF_LEN];
 	int rc = 0;
-	u32 param[5];
+	u32 param[5] = {0};
 	struct swr_device *pdev;
 
-	if (!file || !ppos || !ubuf)
+	if (!cnt || !file || !ppos || !ubuf)
 		return -EINVAL;
 
 	pdev = file->private_data;
@@ -243,10 +245,10 @@ static ssize_t codec_debug_write(struct file *file,
 
 	lbuf[cnt] = '\0';
 	rc = get_parameters(lbuf, param, 2);
-	if (!((param[0] <= SWR_SLV_MAX_REG_ADDR) &&
-		(param[1] <= 0xFF) && (rc == 0)))
+	if ((rc != 0) || (param[0] > SWR_SLV_MAX_REG_ADDR) ||
+	    (param[1] > 0xFF))
 		return -EINVAL;
-	swr_write(pdev, pdev->dev_num, param[0], &param[1]);
+	rc = swr_write(pdev, pdev->dev_num, param[0], &param[1]);
 	if (rc == 0)
 		rc = cnt;
 	else
@@ -309,6 +311,9 @@ static void wcd938x_slave_unbind(struct device *dev,
 	struct wcd938x_slave_priv *wcd938x_slave = NULL;
 	struct swr_device *pdev = to_swr_device(dev);
 
+	if (!pdev)
+		return;
+
 	wcd938x_slave = swr_get_dev_data(pdev);
 	if (!wcd938x_slave) {
 		dev_err_ratelimited(&pdev->dev, "%s: wcd938x_slave is NULL\n", __func__);
@@ -336,6 +341,7 @@ static const struct component_ops wcd938x_slave_comp_ops = {
 static int wcd938x_swr_probe(struct swr_device *pdev)
 {
 	struct wcd938x_slave_priv *wcd938x_slave = NULL;
+	int ret = 0;
 
 	wcd938x_slave = devm_kzalloc(&pdev->dev,
 				sizeof(struct wcd938x_slave_priv), GFP_KERNEL);
@@ -350,7 +356,7 @@ static int wcd938x_swr_probe(struct swr_device *pdev)
 	if (!wcd938x_slave->debugfs_wcd938x_dent) {
 		wcd938x_slave->debugfs_wcd938x_dent = debugfs_create_dir(
 						dev_name(&pdev->dev), 0);
-		if (!IS_ERR(wcd938x_slave->debugfs_wcd938x_dent)) {
+		if (!IS_ERR_OR_NULL(wcd938x_slave->debugfs_wcd938x_dent)) {
 			wcd938x_slave->debugfs_peek =
 					debugfs_create_file("swrslave_peek",
 					S_IFREG | 0444,
@@ -376,7 +382,15 @@ static int wcd938x_swr_probe(struct swr_device *pdev)
         }
 #endif
 
-	return component_add(&pdev->dev, &wcd938x_slave_comp_ops);
+	ret = component_add(&pdev->dev, &wcd938x_slave_comp_ops);
+	if (ret) {
+#ifdef CONFIG_DEBUG_FS
+		debugfs_remove_recursive(wcd938x_slave->debugfs_wcd938x_dent);
+		wcd938x_slave->debugfs_wcd938x_dent = NULL;
+#endif
+		swr_set_dev_data(pdev, NULL);
+	}
+	return ret;
 }
 
 static int wcd938x_swr_remove(struct swr_device *pdev)
