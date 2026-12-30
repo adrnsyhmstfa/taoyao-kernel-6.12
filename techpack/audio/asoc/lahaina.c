@@ -2217,7 +2217,12 @@ static int tdm_slot_map_put(struct snd_kcontrol *kcontrol,
 		interface, channel);
 
 	component = snd_soc_kcontrol_component(kcontrol);
+	if (!component || !component->card)
+		return -EINVAL;
 	pdata = snd_soc_card_get_drvdata(component->card);
+	if (!pdata || pdata->tdm_max_slots == 0 ||
+	    pdata->tdm_max_slots > TDM_MAX_SLOTS)
+		return -EINVAL;
 	config = ((struct tdm_dev_config *) tdm_cfg[interface / MAX_PATH]) +
 			((interface % MAX_PATH) * TDM_PORT_MAX) + channel;
 	if (!config) {
@@ -2998,6 +3003,13 @@ static int msm_mi2s_set_sclk(struct snd_pcm_substream *substream, bool enable)
 	/* Rx and Tx DAIs should use same clk index */
 	int index = (cpu_dai->id) / 2;
 
+	if (index < PRIM_MI2S || index >= MI2S_MAX) {
+		dev_err(rtd->card->dev, "%s: invalid MI2S index %d\n",
+			__func__, index);
+		ret = -EINVAL;
+		goto err;
+	}
+
 	port_id = msm_get_port_id(rtd->dai_link->id);
 	if (port_id < 0) {
 		dev_err(rtd->card->dev, "%s: Invalid port_id\n", __func__);
@@ -3090,7 +3102,7 @@ static int cdc_dma_rx_ch_get(struct snd_kcontrol *kcontrol,
 
 	if (ch_num < 0 || ch_num >= CDC_DMA_RX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	pr_debug("%s: cdc_dma_rx_ch  = %d\n", __func__,
@@ -3106,7 +3118,7 @@ static int cdc_dma_rx_ch_put(struct snd_kcontrol *kcontrol,
 
 	if (ch_num < 0 || ch_num >= CDC_DMA_RX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	cdc_dma_rx_cfg[ch_num].channels = ucontrol->value.integer.value[0] + 1;
@@ -3123,7 +3135,7 @@ static int cdc_dma_rx_format_get(struct snd_kcontrol *kcontrol,
 
 	if (ch_num < 0 || ch_num >= CDC_DMA_RX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	switch (cdc_dma_rx_cfg[ch_num].bit_format) {
@@ -3156,7 +3168,7 @@ static int cdc_dma_rx_format_put(struct snd_kcontrol *kcontrol,
 
 	if (ch_num < 0 || ch_num >= CDC_DMA_RX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	switch (ucontrol->value.integer.value[0]) {
@@ -3291,7 +3303,7 @@ static int cdc_dma_rx_sample_rate_get(struct snd_kcontrol *kcontrol,
 
 	if (ch_num < 0 || ch_num >= CDC_DMA_RX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	ucontrol->value.enumerated.item[0] =
@@ -3309,7 +3321,7 @@ static int cdc_dma_rx_sample_rate_put(struct snd_kcontrol *kcontrol,
 
 	if (ch_num < 0 || ch_num >= CDC_DMA_RX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	cdc_dma_rx_cfg[ch_num].sample_rate =
@@ -3327,9 +3339,9 @@ static int cdc_dma_tx_ch_get(struct snd_kcontrol *kcontrol,
 {
 	int ch_num = cdc_dma_get_port_idx(kcontrol);
 
-	if (ch_num < 0) {
+	if (ch_num < 0 || ch_num >= CDC_DMA_TX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	pr_debug("%s: cdc_dma_tx_ch  = %d\n", __func__,
@@ -3343,9 +3355,9 @@ static int cdc_dma_tx_ch_put(struct snd_kcontrol *kcontrol,
 {
 	int ch_num = cdc_dma_get_port_idx(kcontrol);
 
-	if (ch_num < 0) {
+	if (ch_num < 0 || ch_num >= CDC_DMA_TX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	cdc_dma_tx_cfg[ch_num].channels = ucontrol->value.integer.value[0] + 1;
@@ -3361,9 +3373,9 @@ static int cdc_dma_tx_sample_rate_get(struct snd_kcontrol *kcontrol,
 	int sample_rate_val;
 	int ch_num = cdc_dma_get_port_idx(kcontrol);
 
-	if (ch_num < 0) {
+	if (ch_num < 0 || ch_num >= CDC_DMA_TX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	switch (cdc_dma_tx_cfg[ch_num].sample_rate) {
@@ -3422,9 +3434,9 @@ static int cdc_dma_tx_sample_rate_put(struct snd_kcontrol *kcontrol,
 {
 	int ch_num = cdc_dma_get_port_idx(kcontrol);
 
-	if (ch_num < 0) {
+	if (ch_num < 0 || ch_num >= CDC_DMA_TX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	switch (ucontrol->value.integer.value[0]) {
@@ -3483,9 +3495,9 @@ static int cdc_dma_tx_format_get(struct snd_kcontrol *kcontrol,
 {
 	int ch_num = cdc_dma_get_port_idx(kcontrol);
 
-	if (ch_num < 0) {
+	if (ch_num < 0 || ch_num >= CDC_DMA_TX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	switch (cdc_dma_tx_cfg[ch_num].bit_format) {
@@ -3516,9 +3528,9 @@ static int cdc_dma_tx_format_put(struct snd_kcontrol *kcontrol,
 	int rc = 0;
 	int ch_num = cdc_dma_get_port_idx(kcontrol);
 
-	if (ch_num < 0) {
+	if (ch_num < 0 || ch_num >= CDC_DMA_TX_MAX) {
 		pr_err("%s: ch_num: %d is invalid\n", __func__, ch_num);
-		return ch_num;
+		return -EINVAL;
 	}
 
 	switch (ucontrol->value.integer.value[0]) {
@@ -4885,11 +4897,15 @@ done:
 
 static bool msm_usbc_swap_gnd_mic(struct snd_soc_component *component, bool active)
 {
-	struct snd_soc_card *card = component->card;
-	struct msm_asoc_mach_data *pdata =
-				snd_soc_card_get_drvdata(card);
+	struct snd_soc_card *card;
+	struct msm_asoc_mach_data *pdata;
 
-	if (!pdata->fsa_handle)
+	if (!component || !component->card)
+		return false;
+	card = component->card;
+	pdata = snd_soc_card_get_drvdata(card);
+
+	if (!pdata || !pdata->fsa_handle)
 		return false;
 
 	wcd_mbhc_cfg.flip_switch = true;
@@ -4952,7 +4968,15 @@ static int lahaina_tdm_snd_hw_params(struct snd_pcm_substream *substream,
 	pr_debug("%s: dai id = 0x%x\n", __func__, cpu_dai->id);
 
 	pdata = snd_soc_card_get_drvdata(rtd->card);
+	if (!pdata) {
+		pr_err("%s: pdata is NULL\n", __func__);
+		return -EINVAL;
+	}
 	slots = pdata->tdm_max_slots;
+	if (slots <= 0 || slots > TDM_MAX_SLOTS) {
+		pr_err("%s: invalid tdm_max_slots %d\n", __func__, slots);
+		return -EINVAL;
+	}
 	if (cpu_dai->id < AFE_PORT_ID_TDM_PORT_RANGE_START) {
 		pr_err("%s: dai id 0x%x not supported\n",
 			__func__, cpu_dai->id);
@@ -4965,6 +4989,10 @@ static int lahaina_tdm_snd_hw_params(struct snd_pcm_substream *substream,
 	/* PRI, SEC, TERT, QUAT, QUIN, ... */
 	interface = (cpu_dai->id - AFE_PORT_ID_TDM_PORT_RANGE_START)
 			/ (MAX_PATH * TDM_PORT_MAX);
+	if (interface >= TDM_INTERFACE_MAX) {
+		pr_err("%s: invalid TDM interface %u\n", __func__, interface);
+		return -EINVAL;
+	}
 
 	/* 0, 1, 2, .. 7 */
 	channel_interface =
@@ -5143,10 +5171,9 @@ static void lahaina_tdm_snd_shutdown(struct snd_pcm_substream *substream)
 		return;
 	}
 
-	if (pdata->mi2s_gpio_p[tdm_mode]) {
-		atomic_dec(&(pdata->mi2s_gpio_ref_count[tdm_mode]));
-		if (atomic_read(&(pdata->mi2s_gpio_ref_count[tdm_mode]))
-									== 0) {
+	if (pdata && pdata->mi2s_gpio_p[tdm_mode]) {
+		if (atomic_dec_if_positive(
+			&(pdata->mi2s_gpio_ref_count[tdm_mode])) == 0) {
 			ret = msm_cdc_pinctrl_select_sleep_state(
 				pdata->mi2s_gpio_p[tdm_mode]);
 			if (ret)
@@ -5207,10 +5234,9 @@ static void lahaina_aux_snd_shutdown(struct snd_pcm_substream *substream)
 		return;
 	}
 
-	if (pdata->mi2s_gpio_p[aux_mode]) {
-		atomic_dec(&(pdata->mi2s_gpio_ref_count[aux_mode]));
-		if (atomic_read(&(pdata->mi2s_gpio_ref_count[aux_mode]))
-									== 0) {
+	if (pdata && pdata->mi2s_gpio_p[aux_mode]) {
+		if (atomic_dec_if_positive(
+			&(pdata->mi2s_gpio_ref_count[aux_mode])) == 0) {
 			ret = msm_cdc_pinctrl_select_sleep_state(
 				pdata->mi2s_gpio_p[aux_mode]);
 			if (ret)
@@ -5295,8 +5321,8 @@ static void set_cps_config(struct snd_soc_pcm_runtime *rtd,
 
 	pdata->cps_config.lpass_hw_intf_cfg_mode = 1;
 
-	while (ch_configured < num_ch) {
-		if (!(ch_mask & (1 << i))) {
+	while (ch_configured < num_ch && (u32)i < pdata->wsa_max_devs && i < 32) {
+		if (!(ch_mask & (1U << i))) {
 			i++;
 			continue;
 		}
@@ -5354,6 +5380,12 @@ static void set_cps_config(struct snd_soc_pcm_runtime *rtd,
 		}
 		i++;
 		ch_configured++;
+	}
+
+	if (ch_configured < num_ch) {
+		pr_err("%s: insufficient WSA devs (%u) for ch_mask 0x%x\n",
+			__func__, pdata->wsa_max_devs, ch_mask);
+		return;
 	}
 
 	afe_set_cps_config(msm_get_port_id(dai_link->id),
@@ -5584,16 +5616,19 @@ static int msm_mi2s_snd_startup(struct snd_pcm_substream *substream)
 	struct msm_asoc_mach_data *pdata = snd_soc_card_get_drvdata(card);
 	int sample_rate = 0;
 	u32 bit_per_sample = 0;
+	bool first_ref = false;
+	bool vote_enabled = false;
+	bool gpio_enabled = false;
 
 	dev_dbg(rtd->card->dev,
 		"%s: substream = %s  stream = %d, dai name %s, dai ID %d\n",
 		__func__, substream->name, substream->stream,
 		cpu_dai->name, cpu_dai->id);
 
-	if (index < PRIM_MI2S || index >= MI2S_MAX) {
+	if (index < PRIM_MI2S || index >= MI2S_MAX || !pdata) {
 		ret = -EINVAL;
 		dev_err(rtd->card->dev,
-			"%s: CPU DAI id (%d) out of range\n",
+			"%s: CPU DAI id (%d) out of range or pdata NULL\n",
 			__func__, cpu_dai->id);
 		goto err;
 	}
@@ -5702,17 +5737,20 @@ static void msm_mi2s_snd_shutdown(struct snd_pcm_substream *substream)
 
 	pr_debug("%s(): substream = %s  stream = %d\n", __func__,
 		 substream->name, substream->stream);
-	if (index < PRIM_MI2S || index >= MI2S_MAX) {
+	if (index < PRIM_MI2S || index >= MI2S_MAX || !pdata) {
 		pr_err("%s:invalid MI2S DAI(%d)\n", __func__, index);
 		return;
 	}
 
 	mutex_lock(&mi2s_intf_conf[index].lock);
+	if (!mi2s_intf_conf[index].ref_cnt) {
+		mutex_unlock(&mi2s_intf_conf[index].lock);
+		return;
+	}
 	if (--mi2s_intf_conf[index].ref_cnt == 0) {
 		if (pdata->mi2s_gpio_p[index]) {
-			atomic_dec(&(pdata->mi2s_gpio_ref_count[index]));
-			if (atomic_read(&(pdata->mi2s_gpio_ref_count[index]))
-									== 0) {
+			if (atomic_dec_if_positive(
+				&(pdata->mi2s_gpio_ref_count[index])) == 0) {
 				ret = msm_cdc_pinctrl_select_sleep_state(
 						pdata->mi2s_gpio_p[index]);
 				if (ret)
@@ -5871,6 +5909,10 @@ static int msm_dmic_event(struct snd_soc_dapm_widget *w,
 	}
 
 	pdata = snd_soc_card_get_drvdata(component->card);
+	if (!pdata) {
+		dev_err(component->dev, "%s: pdata is NULL\n", __func__);
+		return -EINVAL;
+	}
 
 	switch (dmic_idx) {
 	case 0:
@@ -5904,6 +5946,7 @@ static int msm_dmic_event(struct snd_soc_dapm_widget *w,
 			ret = msm_cdc_pinctrl_select_active_state(
 						dmic_gpio);
 			if (ret < 0) {
+				(*dmic_gpio_cnt)--;
 				pr_err("%s: gpio set cannot be activated %sd",
 					__func__, "dmic_gpio");
 				return ret;
@@ -5912,6 +5955,8 @@ static int msm_dmic_event(struct snd_soc_dapm_widget *w,
 
 		break;
 	case SND_SOC_DAPM_POST_PMD:
+		if (*dmic_gpio_cnt <= 0)
+			return -EINVAL;
 		(*dmic_gpio_cnt)--;
 		if (*dmic_gpio_cnt == 0) {
 			ret = msm_cdc_pinctrl_select_sleep_state(
@@ -7693,6 +7738,7 @@ static int msm_populate_dai_link_component_of_node(
                                         dev_dbg(cdev, "%s: codec is disabled: %s\n",
 						__func__,
 						np->full_name);
+					of_node_put(np);
 					dai_link[i].codecs[j].of_node = NULL;
 					continue;
                                 }
@@ -8441,6 +8487,7 @@ done:
 
 err_hs_detect:
 	kfree(mbhc_calibration);
+	wcd_mbhc_cfg.calibration = NULL;
 	return ret;
 
 	msm_common_dai_link_init(rtd);
