@@ -3642,12 +3642,9 @@ static int swrm_probe(struct platform_device *pdev)
 		if (swrm_request_hw_vote(swrm, LPASS_AUDIO_CORE, true))
 			dev_dbg(&pdev->dev, "%s: Audio HW Vote is failed\n",
 				__func__);
-		else
-			audio_hw_voted = true;
 	}
 	mutex_lock(&swrm->mlock);
-	if (!swrm_clk_request(swrm, true))
-		clk_requested = true;
+	swrm_clk_request(swrm, true);
 
 	swrm->rd_fifo_depth = ((swr_master_read(swrm, SWRM_COMP_PARAMS)
 				& SWRM_COMP_PARAMS_RD_FIFO_DEPTH) >> 15);
