@@ -54,6 +54,9 @@ int cam_sync_create(int32_t *sync_obj, const char *name)
 	long idx;
 	bool bit;
 
+	if (!sync_dev || !sync_obj) /* COS17_R10_W1A_CAM_SYNC_FIX */
+		return -EINVAL;
+
 	do {
 		idx = find_first_zero_bit(sync_dev->bitmap, CAM_SYNC_MAX_OBJS);
 		if (idx >= CAM_SYNC_MAX_OBJS) {
@@ -92,7 +95,7 @@ int cam_sync_register_callback(sync_callback cb_func,
 	struct sync_table_row *row = NULL;
 	int status = 0;
 
-	if (sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0 || !cb_func)
+	if (!sync_dev || sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0 || !cb_func)
 		return -EINVAL;
 
 	spin_lock_bh(&sync_dev->row_spinlocks[sync_obj]);
@@ -133,6 +136,11 @@ int cam_sync_register_callback(sync_callback cb_func,
 			sync_cb->status = row->state;
 			CAM_DBG(CAM_SYNC, "Enqueue callback for sync object:%d",
 				sync_cb->sync_obj);
+			if (!sync_dev->work_queue) {
+				spin_unlock_bh(&sync_dev->row_spinlocks[sync_obj]);
+				kfree(sync_cb);
+				return -ENODEV;
+			}
 			sync_cb->workq_scheduled_ts = ktime_get();
 			queue_work(sync_dev->work_queue,
 				&sync_cb->cb_dispatch_work);
@@ -159,7 +167,7 @@ int cam_sync_deregister_callback(sync_callback cb_func,
 	struct sync_callback_info *sync_cb, *temp;
 	bool found = false;
 
-	if (sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0)
+	if (!sync_dev || sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0)
 		return -EINVAL;
 
 	spin_lock_bh(&sync_dev->row_spinlocks[sync_obj]);
@@ -195,6 +203,10 @@ int cam_sync_signal(int32_t sync_obj, uint32_t status, uint32_t event_cause)
 	struct sync_parent_info *parent_info, *temp_parent_info;
 	struct list_head parents_list;
 	int rc = 0;
+	int ref_rem;
+
+	if (!sync_dev)
+		return -ENODEV;
 
 	if (sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0) {
 		CAM_ERR(CAM_SYNC, "Error: Out of range sync obj (0 <= %d < %d)",
@@ -237,9 +249,14 @@ int cam_sync_signal(int32_t sync_obj, uint32_t status, uint32_t event_cause)
 		return -EINVAL;
 	}
 
-	if (!atomic_dec_and_test(&row->ref_cnt)) {
+	ref_rem = atomic_dec_if_positive(&row->ref_cnt);
+	if (ref_rem > 0) {
 		spin_unlock_bh(&sync_dev->row_spinlocks[sync_obj]);
 		return 0;
+	}
+	if (ref_rem < 0) {
+		spin_unlock_bh(&sync_dev->row_spinlocks[sync_obj]);
+		return -EINVAL;
 	}
 
 	row->state = status;
@@ -261,8 +278,23 @@ int cam_sync_signal(int32_t sync_obj, uint32_t status, uint32_t event_cause)
 		temp_parent_info,
 		&parents_list,
 		list) {
+		if (parent_info->sync_id <= 0 ||
+			parent_info->sync_id >= CAM_SYNC_MAX_OBJS) {
+			list_del_init(&parent_info->list);
+			kfree(parent_info);
+			continue;
+		}
 		parent_row = sync_dev->sync_table + parent_info->sync_id;
 		spin_lock_bh(&sync_dev->row_spinlocks[parent_info->sync_id]);
+		if (parent_row->state == CAM_SYNC_STATE_INVALID ||
+			parent_row->type != CAM_SYNC_TYPE_GROUP ||
+			!parent_row->remaining) {
+			spin_unlock_bh(
+				&sync_dev->row_spinlocks[parent_info->sync_id]);
+			list_del_init(&parent_info->list);
+			kfree(parent_info);
+			continue;
+		}
 		parent_row->remaining--;
 
 		rc = cam_sync_util_update_parent_state(
@@ -273,6 +305,7 @@ int cam_sync_signal(int32_t sync_obj, uint32_t status, uint32_t event_cause)
 				parent_row->state);
 			spin_unlock_bh(
 				&sync_dev->row_spinlocks[parent_info->sync_id]);
+			list_del_init(&parent_info->list);
 			kfree(parent_info);
 			continue;
 		}
@@ -297,7 +330,7 @@ int cam_sync_merge(int32_t *sync_obj, uint32_t num_objs, int32_t *merged_obj)
 	bool bit;
 	int i = 0;
 
-	if (!sync_obj || !merged_obj) {
+	if (!sync_dev || !sync_obj || !merged_obj) {
 		CAM_ERR(CAM_SYNC, "Invalid pointer(s)");
 		return -EINVAL;
 	}
@@ -350,7 +383,7 @@ int cam_sync_get_obj_ref(int32_t sync_obj)
 {
 	struct sync_table_row *row = NULL;
 
-	if (sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0)
+	if (!sync_dev || sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0)
 		return -EINVAL;
 
 	row = sync_dev->sync_table + sync_obj;
@@ -376,11 +409,17 @@ int cam_sync_put_obj_ref(int32_t sync_obj)
 {
 	struct sync_table_row *row = NULL;
 
-	if (sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0)
+	if (!sync_dev || sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0)
 		return -EINVAL;
 
+	spin_lock_bh(&sync_dev->row_spinlocks[sync_obj]);
 	row = sync_dev->sync_table + sync_obj;
-	atomic_dec(&row->ref_cnt);
+	if (row->state == CAM_SYNC_STATE_INVALID) {
+		spin_unlock_bh(&sync_dev->row_spinlocks[sync_obj]);
+		return -EINVAL;
+	}
+	atomic_dec_if_positive(&row->ref_cnt);
+	spin_unlock_bh(&sync_dev->row_spinlocks[sync_obj]);
 	CAM_DBG(CAM_SYNC, "put ref for obj %d", sync_obj);
 
 	return 0;
@@ -388,6 +427,8 @@ int cam_sync_put_obj_ref(int32_t sync_obj)
 
 int cam_sync_destroy(int32_t sync_obj)
 {
+	if (!sync_dev)
+		return -ENODEV;
 	CAM_DBG(CAM_SYNC, "sync_obj: %i", sync_obj);
 	return cam_sync_deinit_object(sync_dev->sync_table, sync_obj);
 }
@@ -396,7 +437,7 @@ int cam_sync_check_valid(int32_t sync_obj)
 {
 	struct sync_table_row *row = NULL;
 
-	if (sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0)
+	if (!sync_dev || sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0)
 		return -EINVAL;
 
 	row = sync_dev->sync_table + sync_obj;
@@ -420,19 +461,22 @@ int cam_sync_wait(int32_t sync_obj, uint64_t timeout_ms)
 {
 	unsigned long timeleft;
 	int rc = -EINVAL;
+	uint32_t state;
 	struct sync_table_row *row = NULL;
 
-	if (sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0)
+	if (!sync_dev || sync_obj >= CAM_SYNC_MAX_OBJS || sync_obj <= 0)
 		return -EINVAL;
 
+	spin_lock_bh(&sync_dev->row_spinlocks[sync_obj]);
 	row = sync_dev->sync_table + sync_obj;
-
 	if (row->state == CAM_SYNC_STATE_INVALID) {
+		spin_unlock_bh(&sync_dev->row_spinlocks[sync_obj]);
 		CAM_ERR(CAM_SYNC,
 			"Error: accessing an uninitialized sync obj = %d",
 			sync_obj);
 		return -EINVAL;
 	}
+	spin_unlock_bh(&sync_dev->row_spinlocks[sync_obj]);
 
 	timeleft = wait_for_completion_timeout(&row->signaled,
 		msecs_to_jiffies(timeout_ms));
@@ -442,7 +486,10 @@ int cam_sync_wait(int32_t sync_obj, uint64_t timeout_ms)
 			"Error: timed out for sync obj = %d", sync_obj);
 		rc = -ETIMEDOUT;
 	} else {
-		switch (row->state) {
+		spin_lock_bh(&sync_dev->row_spinlocks[sync_obj]);
+		state = row->state;
+		spin_unlock_bh(&sync_dev->row_spinlocks[sync_obj]);
+		switch (state) {
 		case CAM_SYNC_STATE_INVALID:
 		case CAM_SYNC_STATE_ACTIVE:
 		case CAM_SYNC_STATE_SIGNALED_ERROR:
@@ -484,12 +531,15 @@ static int cam_sync_handle_create(struct cam_private_ioctl_arg *k_ioctl)
 	result = cam_sync_create(&sync_create.sync_obj,
 		sync_create.name);
 
-	if (!result)
+	if (!result) {
 		if (copy_to_user(
 			u64_to_user_ptr(k_ioctl->ioctl_ptr),
 			&sync_create,
-			k_ioctl->size))
+			k_ioctl->size)) {
+			cam_sync_destroy(sync_create.sync_obj);
 			return -EFAULT;
+		}
+	}
 
 	return result;
 }
@@ -510,6 +560,11 @@ static int cam_sync_handle_signal(struct cam_private_ioctl_arg *k_ioctl)
 		k_ioctl->size))
 		return -EFAULT;
 
+	if (sync_signal.sync_state != CAM_SYNC_STATE_SIGNALED_SUCCESS &&
+		sync_signal.sync_state != CAM_SYNC_STATE_SIGNALED_ERROR &&
+		sync_signal.sync_state != CAM_SYNC_STATE_SIGNALED_CANCEL)
+		return -EINVAL;
+
 	/* need to get ref for UMD signaled fences */
 	rc = cam_sync_get_obj_ref(sync_signal.sync_obj);
 	if (rc) {
@@ -519,9 +574,13 @@ static int cam_sync_handle_signal(struct cam_private_ioctl_arg *k_ioctl)
 		return rc;
 	}
 
-	return cam_sync_signal(sync_signal.sync_obj,
+	rc = cam_sync_signal(sync_signal.sync_obj,
 		sync_signal.sync_state,
 		CAM_SYNC_COMMON_SYNC_SIGNAL_EVENT);
+	if (rc)
+		cam_sync_put_obj_ref(sync_signal.sync_obj);
+
+	return rc;
 }
 
 static int cam_sync_handle_merge(struct cam_private_ioctl_arg *k_ioctl)
@@ -529,7 +588,6 @@ static int cam_sync_handle_merge(struct cam_private_ioctl_arg *k_ioctl)
 	struct cam_sync_merge sync_merge;
 	uint32_t *sync_objs;
 	uint32_t num_objs;
-	uint32_t size;
 	int result;
 
 	if (k_ioctl->size != sizeof(struct cam_sync_merge))
@@ -543,11 +601,12 @@ static int cam_sync_handle_merge(struct cam_private_ioctl_arg *k_ioctl)
 		k_ioctl->size))
 		return -EFAULT;
 
-	if (sync_merge.num_objs >= CAM_SYNC_MAX_OBJS)
+	if (sync_merge.num_objs <= 1 ||
+		sync_merge.num_objs >= CAM_SYNC_MAX_OBJS)
 		return -EINVAL;
 
-	size = sizeof(uint32_t) * sync_merge.num_objs;
-	sync_objs = kzalloc(size, GFP_ATOMIC);
+	sync_objs = kcalloc(sync_merge.num_objs, sizeof(uint32_t),
+		GFP_KERNEL);
 
 	if (!sync_objs)
 		return -ENOMEM;
@@ -565,13 +624,15 @@ static int cam_sync_handle_merge(struct cam_private_ioctl_arg *k_ioctl)
 		num_objs,
 		&sync_merge.merged);
 
-	if (!result)
+	if (!result) {
 		if (copy_to_user(
 			u64_to_user_ptr(k_ioctl->ioctl_ptr),
 			&sync_merge,
 			k_ioctl->size)) {
+			cam_sync_destroy(sync_merge.merged);
 			kfree(sync_objs);
 			return -EFAULT;
+		}
 	}
 
 	kfree(sync_objs);
@@ -812,7 +873,7 @@ static unsigned int cam_sync_poll(struct file *f,
 	struct v4l2_fh *eventq = f->private_data;
 
 	if (!eventq)
-		return -EINVAL;
+		return 0;
 
 	poll_wait(f, &eventq->wait, pll_table);
 
@@ -864,6 +925,10 @@ static int cam_sync_close(struct file *filep)
 		return rc;
 	}
 	mutex_lock(&sync_dev->table_lock);
+	if (sync_dev->open_cnt <= 0) {
+		mutex_unlock(&sync_dev->table_lock);
+		return -EINVAL;
+	}
 	sync_dev->open_cnt--;
 	if (!sync_dev->open_cnt) {
 		for (i = 1; i < CAM_SYNC_MAX_OBJS; i++) {
@@ -890,7 +955,8 @@ static int cam_sync_close(struct file *filep)
 		 * Flush the work queue to wait for pending signal callbacks to
 		 * finish
 		 */
-		flush_workqueue(sync_dev->work_queue);
+		if (sync_dev->work_queue)
+			flush_workqueue(sync_dev->work_queue);
 
 		/*
 		 * Now that all callbacks worker threads have finished,
@@ -1028,6 +1094,7 @@ static void cam_sync_media_controller_cleanup(struct sync_device *sync_dev)
 	media_device_unregister(sync_dev->v4l2_dev.mdev);
 	media_device_cleanup(sync_dev->v4l2_dev.mdev);
 	kfree(sync_dev->v4l2_dev.mdev);
+	sync_dev->v4l2_dev.mdev = NULL;
 }
 
 static void cam_sync_init_entity(struct sync_device *sync_dev)
@@ -1058,9 +1125,13 @@ static int cam_sync_create_debugfs(void)
 	struct dentry *dbgfileptr = NULL;
 
 	dbgfileptr = debugfs_create_dir("camera_sync", NULL);
-	if (!dbgfileptr) {
-		CAM_ERR(CAM_SYNC,"DebugFS could not create directory!");
-		rc = -ENOENT;
+	if (IS_ERR_OR_NULL(dbgfileptr)) {
+		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {
+			CAM_WARN(CAM_SYNC, "DebugFS not enabled in kernel!");
+		} else {
+			CAM_ERR(CAM_SYNC, "DebugFS could not create directory!");
+			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
+		}
 		goto end;
 	}
 	/* Store parent inode for cleanup in caller */
@@ -1103,7 +1174,7 @@ int cam_synx_sync_signal(int32_t sync_obj, uint32_t synx_status)
 	if (rc) {
 		CAM_ERR(CAM_SYNC,
 			"synx signal failed with %d, sync_obj=%d, synx_status=%d, sync_status=%d",
-			sync_obj, synx_status, sync_status, rc);
+			rc, sync_obj, synx_status, sync_status);
 	}
 
 	return rc;
