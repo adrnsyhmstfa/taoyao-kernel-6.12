@@ -560,8 +560,6 @@ static int gsx_gesture_before_resume(struct goodix_ts_core *cd,
 	goodix_ts_irq_wake(cd, false);
 	hw_ops->reset(cd, GOODIX_NORMAL_RESET_DELAY_MS);
 	cd->work_status = TP_NORMAL;
-	if (cd->fod_finger)
-		goodix_ts_fod_report(cd, 0);
 
 	return EVT_CANCEL_RESUME;
 }
