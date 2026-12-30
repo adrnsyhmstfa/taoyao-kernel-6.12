@@ -19,8 +19,10 @@ static void cam_csiphy_subdev_handle_message(
 		enum cam_subdev_message_type_t message_type,
 		uint32_t data)
 {
-	struct csiphy_device *csiphy_dev = v4l2_get_subdevdata(sd);
+	struct csiphy_device *csiphy_dev = v4l2_get_subdevdata(sd); /* COS17_R10_W2_CAM_CSIPHY_DEV_FIX */
 
+	if (!csiphy_dev)
+		return;
 	switch (message_type) {
 	case CAM_SUBDEV_MESSAGE_IRQ_ERR:
 		CAM_INFO(CAM_CSIPHY, "subdev index : %d CSIPHY index: %d",
@@ -46,10 +48,14 @@ static int cam_csiphy_debug_register(struct csiphy_device *csiphy_dev)
 
 	if (!root_dentry) {
 		dbgfileptr = debugfs_create_dir("camera_csiphy", NULL);
-		if (!dbgfileptr) {
+		if (IS_ERR_OR_NULL(dbgfileptr)) {
+			if (PTR_ERR(dbgfileptr) == -ENODEV) {
+				CAM_WARN(CAM_CSIPHY, "DebugFS not enabled");
+				goto end;
+			}
 			CAM_ERR(CAM_CSIPHY,
 				"Debugfs could not create directory!");
-			rc = -ENOENT;
+			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
 			goto end;
 		}
 		/* Store parent inode for cleanup in caller */
@@ -309,6 +315,8 @@ static int cam_csiphy_component_bind(struct device *dev,
 
 csiphy_unregister_subdev:
 	cam_unregister_subdev(&(new_csiphy_dev->v4l2_dev_str));
+csiphy_soc_release:
+	cam_csiphy_soc_release(new_csiphy_dev);
 csiphy_no_resource:
 	mutex_destroy(&new_csiphy_dev->mutex);
 	kfree(new_csiphy_dev->ctrl_reg);
@@ -322,7 +330,13 @@ static void cam_csiphy_component_unbind(struct device *dev,
 	struct platform_device *pdev = to_platform_device(dev);
 
 	struct v4l2_subdev *subdev = platform_get_drvdata(pdev);
-	struct csiphy_device *csiphy_dev = v4l2_get_subdevdata(subdev);
+	struct csiphy_device *csiphy_dev;
+
+	if (!subdev)
+		return;
+	csiphy_dev = v4l2_get_subdevdata(subdev);
+	if (!csiphy_dev)
+		return;
 
 	cam_csiphy_debug_unregister();
 	CAM_INFO(CAM_CSIPHY, "Unbind CSIPHY component");
