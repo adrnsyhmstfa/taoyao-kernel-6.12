@@ -20,7 +20,9 @@ void cam_flash_put_source_node_data(struct cam_flash_ctrl *fctrl)
 		return;
 	}
 
-	soc_private = fctrl->soc_info.soc_private;
+	soc_private = fctrl->soc_info.soc_private; /* COS17_R10_W2_CAM_FLASH_SOC_FIX */
+	if (!soc_private)
+		return;
 
 	if (fctrl->switch_trigger) {
 		CAM_DBG(CAM_FLASH, "switch trigger: %s",
@@ -30,7 +32,8 @@ void cam_flash_put_source_node_data(struct cam_flash_ctrl *fctrl)
 
 	if (fctrl->flash_num_sources) {
 		if (fctrl->flash_num_sources > CAM_FLASH_MAX_LED_TRIGGERS) {
-			CAM_ERR(CAM_FLASH, "Invalid LED count: %d", count);
+			CAM_ERR(CAM_FLASH, "Invalid LED count: %d",
+				fctrl->flash_num_sources);
 			return;
 		}
 
@@ -46,7 +49,8 @@ void cam_flash_put_source_node_data(struct cam_flash_ctrl *fctrl)
 
 	if (fctrl->torch_num_sources) {
 		if (fctrl->torch_num_sources > CAM_FLASH_MAX_LED_TRIGGERS) {
-			CAM_ERR(CAM_FLASH, "Invalid LED count: %d", count);
+			CAM_ERR(CAM_FLASH, "Invalid LED count: %d",
+				fctrl->torch_num_sources);
 			return;
 		}
 
@@ -318,6 +322,7 @@ int cam_flash_get_dt_data(struct cam_flash_ctrl *fctrl,
 	return rc;
 
 free_soc_private:
+	cam_flash_put_source_node_data(fctrl);
 	kfree(soc_info->soc_private);
 	soc_info->soc_private = NULL;
 release_soc_res:
