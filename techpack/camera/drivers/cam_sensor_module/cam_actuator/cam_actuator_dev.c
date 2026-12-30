@@ -496,9 +496,24 @@ static void cam_actuator_component_unbind(struct device *dev,
 	mutex_unlock(&(a_ctrl->actuator_mutex));
 	cam_unregister_subdev(&(a_ctrl->v4l2_dev_str));
 
+	/* COS17_R10_W2_CAM_ACTUATOR_DEV_FIX */
+	if (a_ctrl->i2c_data.init_settings.is_settings_valid == 1)
+		delete_request(&a_ctrl->i2c_data.init_settings);
+	if (a_ctrl->i2c_data.per_frame) {
+		int i;
+
+		for (i = 0; i < MAX_PER_FRAME_ARRAY; i++) {
+			if (a_ctrl->i2c_data.per_frame[i].is_settings_valid == 1)
+				delete_request(&a_ctrl->i2c_data.per_frame[i]);
+		}
+	}
 	soc_private =
 		(struct cam_actuator_soc_private *)a_ctrl->soc_info.soc_private;
-	power_info = &soc_private->power_info;
+	if (soc_private) {
+		power_info = &soc_private->power_info;
+		kfree(power_info->gpio_num_info);
+		power_info->gpio_num_info = NULL;
+	}
 
 	kfree(a_ctrl->io_master_info.cci_client);
 	a_ctrl->io_master_info.cci_client = NULL;
@@ -588,8 +603,10 @@ int cam_actuator_driver_init(void)
 		return rc;
 	}
 	rc = i2c_add_driver(&cam_actuator_driver_i2c);
-	if (rc)
+	if (rc) {
 		CAM_ERR(CAM_ACTUATOR, "i2c_add_driver failed rc = %d", rc);
+		platform_driver_unregister(&cam_actuator_platform_driver);
+	}
 
 	return rc;
 }
