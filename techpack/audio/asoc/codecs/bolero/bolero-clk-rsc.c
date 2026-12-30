@@ -131,7 +131,8 @@ int bolero_rsc_clk_reset(struct device *dev, int clk_id)
 	}
 	mutex_lock(&priv->rsc_clk_lock);
 	while (__clk_is_enabled(priv->clk[clk_id])) {
-		clk_disable_unprepare(priv->clk[clk_id + NPL_CLK_OFFSET]);
+		if (priv->clk[clk_id + NPL_CLK_OFFSET])
+			clk_disable_unprepare(priv->clk[clk_id + NPL_CLK_OFFSET]);
 		clk_disable_unprepare(priv->clk[clk_id]);
 		count++;
 	}
@@ -140,7 +141,8 @@ int bolero_rsc_clk_reset(struct device *dev, int clk_id)
 
 	while (count--) {
 		clk_prepare_enable(priv->clk[clk_id]);
-		clk_prepare_enable(priv->clk[clk_id + NPL_CLK_OFFSET]);
+		if (priv->clk[clk_id + NPL_CLK_OFFSET])
+			clk_prepare_enable(priv->clk[clk_id + NPL_CLK_OFFSET]);
 	}
 	mutex_unlock(&priv->rsc_clk_lock);
 	return 0;
@@ -615,6 +617,12 @@ static int bolero_clk_rsc_probe(struct platform_device *pdev)
 		ret = -EINVAL;
 		goto err;
 	}
+	if (fs_gen_size <= 0 || (fs_gen_size % (3 * sizeof(u32)))) {
+		dev_err(&pdev->dev, "%s: invalid fs-gen-sequence size %d\n",
+			__func__, fs_gen_size);
+		ret = -EINVAL;
+		goto err;
+	}
 	priv->num_fs_reg = fs_gen_size/(3 * sizeof(u32));
 	priv->fs_gen_seq = devm_kzalloc(&pdev->dev, fs_gen_size, GFP_KERNEL);
 	if (!priv->fs_gen_seq) {
@@ -650,6 +658,11 @@ static int bolero_clk_rsc_probe(struct platform_device *pdev)
 
 	ret = of_property_read_string_array(pdev->dev.of_node, "clock-names",
 					clk_name_array, clk_cnt);
+	if (ret < 0) {
+		dev_err(&pdev->dev, "%s: failed to read clock-names: %d\n",
+			__func__, ret);
+		goto err;
+	}
 
 	for (i = 0; i < MAX_CLK; i++) {
 		priv->clk[i] = NULL;
@@ -708,18 +721,22 @@ static int bolero_clk_rsc_probe(struct platform_device *pdev)
 		}
 	}
 
-	ret = bolero_register_res_clk(&pdev->dev, bolero_clk_rsc_cb);
-	if (ret < 0) {
-		dev_err(&pdev->dev, "%s: Failed to register cb %d",
-				__func__, ret);
-		goto err;
-	}
 	priv->dev = &pdev->dev;
 	priv->dev_up = true;
 	priv->dev_up_gfmux = true;
 	mutex_init(&priv->rsc_clk_lock);
 	mutex_init(&priv->fs_gen_lock);
 	dev_set_drvdata(&pdev->dev, priv);
+
+	ret = bolero_register_res_clk(&pdev->dev, bolero_clk_rsc_cb);
+	if (ret < 0) {
+		dev_err(&pdev->dev, "%s: Failed to register cb %d\n",
+				__func__, ret);
+		dev_set_drvdata(&pdev->dev, NULL);
+		mutex_destroy(&priv->rsc_clk_lock);
+		mutex_destroy(&priv->fs_gen_lock);
+		goto err;
+	}
 
 err:
 	return ret;
