@@ -1509,10 +1509,10 @@ void cam_mem_put_cpu_buf(int32_t buf_handle)
 	}
 
 	if (!kref_read(&tbl.bufq[idx].krefcount)) {
-		mutex_unlock(&tbl.bufq[idx].ref_lock);
 		CAM_ERR(CAM_MEM, "Zero krefcount buf_handle: %u, idx: %d",
 			buf_handle, idx);
-		return;
+		_SPIN_UNLOCK_PROCESS_TO_BH(&tbl.bufq[idx].idx_lock);
+		goto end;
 	}
 	kref_put(&tbl.bufq[idx].krefcount, cam_mem_util_unmap_dummy);
 
