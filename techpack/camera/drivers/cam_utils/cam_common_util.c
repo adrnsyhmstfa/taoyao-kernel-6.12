@@ -14,9 +14,14 @@
 int cam_common_util_get_string_index(const char **strings,
 	uint32_t num_strings, const char *matching_string, uint32_t *index)
 {
-	int i;
+	int i; /* COS17_R10_W1A_CAM_COMMON_UTIL_FIX */
+
+	if (!strings || !matching_string || !index)
+		return -EINVAL;
 
 	for (i = 0; i < num_strings; i++) {
+		if (!strings[i])
+			continue;
 		if (strnstr(strings[i], matching_string, strlen(strings[i]))) {
 			CAM_DBG(CAM_UTIL, "matched %s : %d\n",
 				matching_string, i);
@@ -33,7 +38,7 @@ uint32_t cam_common_util_remove_duplicate_arr(int32_t *arr, uint32_t num)
 	int i, j;
 	uint32_t wr_idx = 1;
 
-	if (!arr) {
+	if (!arr || !num) {
 		CAM_ERR(CAM_UTIL, "Null input array");
 		return 0;
 	}
