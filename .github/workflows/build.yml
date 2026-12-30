@@ -787,10 +787,7 @@ jobs:
             DBG_TAG="bakasu-full"
           fi
 
-          {
-            printf 'Linux %s, KernelSU: %s, profile: %s, built %s\n' "$REL" "$KSU_DESC" "$BUILD_PROFILE" "$BUILD_UTC"
-            printf 'commit %s\n' "$GIT_SHA12"
-          } > "$STAGE/ak3/version"
+          rm -f "$STAGE/ak3/version"
 
           ZIPNAME="taoyao-6.12-COS17${PROF_SUFFIX}${KSU_SUFFIX}.zip"
           (cd "$STAGE/ak3" && zip -r9q "$GITHUB_WORKSPACE/$ZIPNAME" .)
