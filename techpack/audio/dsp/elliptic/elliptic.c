@@ -564,6 +564,8 @@ static __poll_t device_poll(struct file *file,
 
 	mask = 0;
 	device = (struct elliptic_device *)file->private_data;
+	if (!device)
+		return POLLERR;
 	elliptic_data = (struct elliptic_data *)&device->el_data;
 
 	poll_wait(file, &elliptic_data->fifo_isr_not_empty, poll_table);
