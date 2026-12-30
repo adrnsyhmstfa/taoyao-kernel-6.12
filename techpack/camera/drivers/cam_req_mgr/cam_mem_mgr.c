@@ -130,10 +130,14 @@ static int cam_mem_mgr_create_debug_fs(void)
 	int rc = 0;
 	struct dentry *dbgfileptr = NULL;
 
-	dbgfileptr = debugfs_create_dir("camera_memmgr", NULL);
-	if (!dbgfileptr) {
-		CAM_ERR(CAM_MEM,"DebugFS could not create directory!");
-		rc = -ENOENT;
+	dbgfileptr = debugfs_create_dir("camera_memmgr", NULL); /* COS17_R10_W1A_CAM_MEM_MGR_FIX */
+	if (IS_ERR_OR_NULL(dbgfileptr)) {
+		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {
+			CAM_WARN(CAM_MEM, "DebugFS not enabled in kernel!");
+		} else {
+			CAM_ERR(CAM_MEM, "DebugFS could not create directory!");
+			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
+		}
 		goto end;
 	}
 	/* Store parent inode for cleanup in caller */
@@ -244,6 +248,9 @@ int cam_mem_get_io_buf(int32_t buf_handle, int32_t mmu_handle,
 	dma_addr_t *iova_ptr, size_t *len_ptr)
 {
 	int rc = 0, idx;
+
+	if (!iova_ptr || !len_ptr)
+		return -EINVAL;
 
 	*len_ptr = 0;
 
@@ -821,9 +828,12 @@ static int cam_mem_util_map_hw_va(uint32_t flags,
 	bool is_internal)
 {
 	int i;
-	int rc = -1;
+	int rc = -EINVAL;
 	int dir = cam_mem_util_get_dma_dir(flags);
 	bool dis_delayed_unmap = false;
+
+	if (num_hdls <= 0)
+		return -EINVAL;
 
 	if (dir < 0) {
 		CAM_ERR(CAM_MEM, "fail to map DMA direction, dir=%d", dir);
@@ -1335,10 +1345,13 @@ void cam_mem_mgr_deinit(void)
 	atomic_set(&cam_mem_mgr_state, CAM_MEM_MGR_UNINITIALIZED);
 	cam_mem_mgr_cleanup_table();
 	debugfs_remove_recursive(tbl.dentry);
+	tbl.dentry = NULL;
 	mutex_lock(&tbl.m_lock);
-	bitmap_zero(tbl.bitmap, tbl.bits);
-	kfree(tbl.bitmap);
-	tbl.bitmap = NULL;
+	if (tbl.bitmap) {
+		bitmap_zero(tbl.bitmap, tbl.bits);
+		kfree(tbl.bitmap);
+		tbl.bitmap = NULL;
+	}
 	tbl.dbg_buf_idx = -1;
 #if IS_REACHABLE(CONFIG_DMABUF_HEAPS) && !IS_REACHABLE(CONFIG_ION)
 	cam_mem_mgr_put_dma_heaps();
@@ -1495,6 +1508,12 @@ void cam_mem_put_cpu_buf(int32_t buf_handle)
 		goto end;
 	}
 
+	if (!kref_read(&tbl.bufq[idx].krefcount)) {
+		mutex_unlock(&tbl.bufq[idx].ref_lock);
+		CAM_ERR(CAM_MEM, "Zero krefcount buf_handle: %u, idx: %d",
+			buf_handle, idx);
+		return;
+	}
 	kref_put(&tbl.bufq[idx].krefcount, cam_mem_util_unmap_dummy);
 
 	krefcount = kref_read(&tbl.bufq[idx].krefcount);
