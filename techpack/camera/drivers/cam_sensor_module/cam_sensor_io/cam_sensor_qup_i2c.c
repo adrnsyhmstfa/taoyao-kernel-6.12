@@ -14,26 +14,29 @@ static int32_t cam_qup_i2c_rxdata(
 	enum camera_sensor_i2c_type addr_type,
 	int data_length)
 {
-	int32_t rc = 0;
-	uint16_t saddr = dev_client->addr >> 1;
-	struct i2c_msg msgs[] = {
-		{
+	int32_t rc = 0; /* COS17_R10_W2_CAM_SENSOR_QUP_I2C_FIX */
+	uint16_t saddr;
+	struct i2c_msg msgs[2];
+
+	if (!dev_client || !dev_client->adapter || !rxdata)
+		return -EINVAL;
+	saddr = dev_client->addr >> 1;
+	msgs[0] = (struct i2c_msg){
 			.addr  = saddr,
 			.flags = 0,
 			.len   = addr_type,
 			.buf   = rxdata,
-		},
-		{
+	};
+	msgs[1] = (struct i2c_msg){
 			.addr  = saddr,
 			.flags = I2C_M_RD,
 			.len   = data_length,
 			.buf   = rxdata,
-		},
 	};
 	rc = i2c_transfer(dev_client->adapter, msgs, 2);
-	if (rc < 0) {
-		CAM_ERR(CAM_SENSOR, "failed 0x%x", saddr);
-		return rc;
+	if (rc != 2) {
+		CAM_ERR(CAM_SENSOR, "failed 0x%x rc %d", saddr, rc);
+		return rc < 0 ? rc : -EIO;
 	}
 	/* Returns negative errno */
 	/* else the number of messages executed. */
@@ -47,19 +50,23 @@ static int32_t cam_qup_i2c_txdata(
 	int length)
 {
 	int32_t rc = 0;
-	uint16_t saddr = dev_client->client->addr >> 1;
-	struct i2c_msg msg[] = {
-		{
+	uint16_t saddr;
+	struct i2c_msg msg[1];
+
+	if (!dev_client || !dev_client->client ||
+		!dev_client->client->adapter || !txdata)
+		return -EINVAL;
+	saddr = dev_client->client->addr >> 1;
+	msg[0] = (struct i2c_msg){
 			.addr = saddr,
 			.flags = 0,
 			.len = length,
 			.buf = txdata,
-		 },
 	};
 	rc = i2c_transfer(dev_client->client->adapter, msg, 1);
-	if (rc < 0) {
-		CAM_ERR(CAM_SENSOR, "failed 0x%x", saddr);
-		return rc;
+	if (rc != 1) {
+		CAM_ERR(CAM_SENSOR, "failed 0x%x rc %d", saddr, rc);
+		return rc < 0 ? rc : -EIO;
 	}
 	/* Returns negative errno, */
 	/* else the number of messages executed. */
@@ -74,6 +81,9 @@ int32_t cam_qup_i2c_read(struct i2c_client *client,
 {
 	int32_t rc = -EINVAL;
 	unsigned char *buf = NULL;
+
+	if (!client || !data)
+		return rc;
 
 	if (addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID
 		|| addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX
@@ -135,6 +145,9 @@ int32_t cam_qup_i2c_read_seq(struct i2c_client *client,
 	int32_t rc = -EFAULT;
 	unsigned char *buf = NULL;
 	int i;
+
+	if (!client || !data)
+		return -EINVAL;
 
 	if (addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID
 		|| addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {
@@ -346,6 +359,8 @@ int32_t cam_qup_i2c_write_table(struct camera_io_master *client,
 		return rc;
 
 	reg_setting = write_setting->reg_setting;
+	if (!reg_setting)
+		return -EINVAL;
 
 	for (i = 0; i < write_setting->size; i++) {
 		CAM_DBG(CAM_SENSOR, "addr 0x%x data 0x%x",
@@ -375,10 +390,14 @@ static int32_t cam_qup_i2c_write_seq(struct camera_io_master *client,
 	struct cam_sensor_i2c_reg_array *reg_setting;
 
 	reg_setting = write_setting->reg_setting;
+	if (!reg_setting)
+		return -EINVAL;
 
 	for (i = 0; i < write_setting->size; i++) {
-		reg_setting->reg_addr += i;
-		rc = cam_qup_i2c_write(client, reg_setting,
+		struct cam_sensor_i2c_reg_array tmp = *reg_setting;
+
+		tmp.reg_addr += i;
+		rc = cam_qup_i2c_write(client, &tmp,
 			write_setting->addr_type, write_setting->data_type);
 		if (rc < 0) {
 			CAM_ERR(CAM_SENSOR,
@@ -408,9 +427,23 @@ static int32_t cam_qup_i2c_write_burst(struct camera_io_master *client,
 	enum camera_sensor_i2c_type addr_type;
 	enum camera_sensor_i2c_type data_type;
 
-	buf = kzalloc((write_setting->addr_type +
-			(write_setting->size * write_setting->data_type)),
-			GFP_KERNEL);
+	{
+		size_t data_len = 0, buf_len = 0;
+
+		if (!client || !write_setting || !write_setting->size ||
+			!write_setting->reg_setting ||
+			write_setting->addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+			write_setting->addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX ||
+			write_setting->data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+			write_setting->data_type >= CAMERA_SENSOR_I2C_TYPE_MAX ||
+			check_mul_overflow((size_t)write_setting->size,
+				(size_t)write_setting->data_type, &data_len) ||
+			check_add_overflow((size_t)write_setting->addr_type,
+				data_len, &buf_len) ||
+			buf_len > KMALLOC_MAX_SIZE)
+			return -EINVAL;
+		buf = kzalloc(buf_len, GFP_KERNEL);
+	}
 
 	if (!buf) {
 		CAM_ERR(CAM_SENSOR, "BUF is NULL");
