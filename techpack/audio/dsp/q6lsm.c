@@ -152,9 +152,11 @@ static int q6lsm_callback(struct apr_client_data *data, void *priv)
 		wake_up(&client->cmd_wait);
 		cal_utils_clear_cal_block_q6maps(LSM_MAX_CAL_IDX,
 			lsm_common.cal_data);
-		mutex_lock(&lsm_common.cal_data[LSM_CUSTOM_TOP_IDX]->lock);
-		lsm_common.set_custom_topology = 1;
-		mutex_unlock(&lsm_common.cal_data[LSM_CUSTOM_TOP_IDX]->lock);
+		if (lsm_common.cal_data[LSM_CUSTOM_TOP_IDX]) { /* COS17_R9_W3A_Q6LSM_FIX */
+			mutex_lock(&lsm_common.cal_data[LSM_CUSTOM_TOP_IDX]->lock);
+			lsm_common.set_custom_topology = 1;
+			mutex_unlock(&lsm_common.cal_data[LSM_CUSTOM_TOP_IDX]->lock);
+		}
 		mutex_unlock(&session_lock);
 		return 0;
 	}
@@ -169,12 +171,13 @@ static int q6lsm_callback(struct apr_client_data *data, void *priv)
 	payload = data->payload;
 	pr_debug("%s: Session %d opcode 0x%x token 0x%x payload size %d\n"
 			 "payload [0] = 0x%x\n", __func__, client->session,
-		data->opcode, data->token, data->payload_size, payload[0]);
+		data->opcode, data->token, data->payload_size,
+		(payload && data->payload_size >= sizeof(uint32_t)) ? payload[0] : 0);
 	if (data->opcode == LSM_DATA_EVENT_READ_DONE) {
 		struct lsm_cmd_read_done read_done;
 
 		token = data->token;
-		if (data->payload_size > sizeof(read_done) ||
+		if (!payload || data->payload_size > sizeof(read_done) ||
 				data->payload_size < 6 * sizeof(payload[0])) {
 			pr_err("%s: read done error payload size %d expected size %zd\n",
 				__func__, data->payload_size,
@@ -182,6 +185,7 @@ static int q6lsm_callback(struct apr_client_data *data, void *priv)
 			spin_unlock_irqrestore(&lsm_session_lock, flags);
 			return -EINVAL;
 		}
+		memset(&read_done, 0, sizeof(read_done));
 		pr_debug("%s: opcode %x status %x lsw %x msw %x mem_map handle %x\n",
 			__func__, data->opcode, payload[0], payload[1],
 			payload[2], payload[3]);
@@ -202,7 +206,8 @@ static int q6lsm_callback(struct apr_client_data *data, void *priv)
 		data->opcode == LSM_SESSION_CMDRSP_GET_PARAMS_V2) {
 
 		uint32_t payload_min_size_expected = 0;
-		uint32_t param_size = 0, ret = 0;
+		uint32_t param_size = 0;
+		int ret = 0;
 		/*
 		 * sizeof(uint32_t) is added to accomodate the status field
 		 * in adsp response payload
@@ -215,7 +220,7 @@ static int q6lsm_callback(struct apr_client_data *data, void *priv)
 			payload_min_size_expected  =  sizeof(uint32_t) +
 						sizeof(struct param_hdr_v2);
 
-		if (data->payload_size < payload_min_size_expected) {
+		if (!payload || data->payload_size < payload_min_size_expected) {
 			pr_err("%s: invalid payload size %d expected size %d\n",
 				__func__, data->payload_size,
 				payload_min_size_expected);
@@ -228,7 +233,8 @@ static int q6lsm_callback(struct apr_client_data *data, void *priv)
 		else
 			param_size = payload[3];
 
-		if (data->payload_size != payload_min_size_expected + param_size) {
+		if (param_size > data->payload_size - payload_min_size_expected ||
+		    data->payload_size != payload_min_size_expected + param_size) {
 			pr_err("%s: cmdrsp_get_params error payload size %d expected size %d\n",
 				__func__, data->payload_size,
 				payload_min_size_expected + param_size);
@@ -257,6 +263,12 @@ done:
 		return ret;
 	} else if (data->opcode == APR_BASIC_RSP_RESULT) {
 		token = data->token;
+		if (!payload || data->payload_size < 2 * sizeof(payload[0])) {
+			pr_err("%s: basic rsp invalid payload size[%d]\n",
+				__func__, data->payload_size);
+			spin_unlock_irqrestore(&lsm_session_lock, flags);
+			return -EINVAL;
+		}
 		switch (payload[0]) {
 		case LSM_SESSION_CMD_START:
 		case LSM_SESSION_CMD_STOP:
@@ -365,14 +377,15 @@ static void *q6lsm_mmap_apr_reg(void)
 static int q6lsm_mmap_apr_dereg(void)
 {
 	if (lsm_common.apr) {
-		if (atomic_read(&lsm_common.apr_users) <= 0) {
-			WARN("%s: APR common port already closed\n", __func__);
-		} else {
-			if (atomic_dec_return(&lsm_common.apr_users) == 0) {
-				apr_deregister(lsm_common.apr);
-				pr_debug("%s: APR De-Register common port\n",
-					__func__);
-			}
+		int users = atomic_dec_if_positive(&lsm_common.apr_users);
+
+		if (users < 0) {
+			WARN(1, "%s: APR common port already closed\n", __func__);
+		} else if (users == 0) {
+			apr_deregister(lsm_common.apr);
+			lsm_common.apr = NULL;
+			pr_debug("%s: APR De-Register common port\n",
+				__func__);
 		}
 	}
 	return 0;
@@ -454,9 +467,12 @@ void q6lsm_client_free(struct lsm_client *client)
 		pr_err("%s: Invalid Session %d\n", __func__, client->session);
 		return;
 	}
-	apr_deregister(client->apr);
-	q6lsm_mmap_apr_dereg();
-	client->mmap_apr = NULL;
+	if (client->apr)
+		apr_deregister(client->apr);
+	if (client->mmap_apr) {
+		q6lsm_mmap_apr_dereg();
+		client->mmap_apr = NULL;
+	}
 	mutex_lock(&session_lock);
 	q6lsm_session_free(client);
 	mutex_destroy(&client->cmd_lock);
@@ -536,12 +552,16 @@ static int q6lsm_apr_send_pkt(struct lsm_client *client, void *handle,
 	} else {
 		ret = 0;
 	}
+	if (mmap_p) {
+		spin_lock_irqsave(&mmap_lock, flags);
+		mmap_handle_p = NULL;
+		spin_unlock_irqrestore(&mmap_lock, flags);
+	}
 	if (wait)
 		mutex_unlock(&lsm_common.apr_lock);
 
 	if (mmap_p && *mmap_p == 0)
 		ret = -ENOMEM;
-	mmap_handle_p = NULL;
 	pr_debug("%s: leave ret %d\n", __func__, ret);
 	return ret;
 }
@@ -612,7 +632,7 @@ static int q6lsm_pack_params(u8 *dest, struct param_hdr_v3 *param_info,
 	*final_length = hdr_size;
 
 	if (param_data != NULL) {
-		if (provided_size < hdr_size + param_size) {
+		if (param_size > provided_size - hdr_size) {
 			pr_err("%s: Provided size %zu is not large enough, need %zu\n",
 			       __func__, provided_size, hdr_size + param_size);
 			return -EINVAL;
@@ -634,8 +654,11 @@ static int q6lsm_set_params_v2(struct lsm_client *client,
 
 	pkt_size = sizeof(struct lsm_session_cmd_set_params_v2);
 	/* Only include param size in packet size when inband */
-	if (param_data != NULL)
+	if (param_data != NULL) {
+		if (param_size > U16_MAX - pkt_size)
+			return -EINVAL;
 		pkt_size += param_size;
+	}
 
 	lsm_set_param = kzalloc(pkt_size, GFP_KERNEL);
 	if (!lsm_set_param)
@@ -775,6 +798,8 @@ static int q6lsm_pack_and_set_params(struct lsm_client *client,
 	size_t total_size = 0;
 	int ret = 0;
 
+	if (param_info->param_size > U16_MAX - sizeof(union param_hdrs))
+		return -EINVAL;
 	total_size = sizeof(union param_hdrs) + param_info->param_size;
 	packed_data = kzalloc(total_size, GFP_KERNEL);
 	if (!packed_data)
@@ -951,6 +976,9 @@ static int q6lsm_do_open_v3(struct lsm_client *client)
 	int stage_idx = LSM_STAGE_INDEX_FIRST;
 	uint32_t topology_id = 0, *uint32_ptr = NULL;
 
+	if (!client->num_stages ||
+	    client->num_stages > ARRAY_SIZE(client->stage_cfg))
+		return -EINVAL;
 	cmd_size = sizeof(struct lsm_stream_cmd_open_tx_v3);
 	cmd_size += client->num_stages * sizeof(struct lsm_stream_stage_info);
 	open_v3 = kzalloc(cmd_size, GFP_KERNEL);
@@ -969,6 +997,7 @@ static int q6lsm_do_open_v3(struct lsm_client *client)
 		if (rc) {
 			pr_err("%s: failed to get topology for stage %d\n",
 				 __func__, stage_idx);
+			kfree(open_v3);
 			return -EINVAL;
 		}
 		*uint32_ptr++ = topology_id;
@@ -1139,7 +1168,7 @@ int q6lsm_open(struct lsm_client *client, uint16_t app_id)
 	default:
 		pr_err("%s:  default err 0x%x\n", __func__, client->app_id);
 		rc = -EINVAL;
-		break;
+		goto done;
 	}
 
 	open.sampling_rate = LSM_SAMPLE_RATE;
@@ -1165,12 +1194,15 @@ static int q6lsm_send_confidence_levels(struct lsm_client *client,
 	uint32_t num_conf_levels = client->num_confidence_levels;
 	struct lsm_param_multi_snd_model_conf_levels *multi_sm_conf_levels = NULL;
 	uint32_t num_keywords = client->num_keywords;
-	uint8_t i = 0;
+	uint32_t i = 0;
 	uint8_t padd_size = 0;
 	uint32_t param_size = 0;
 	int rc = 0;
 
 	if (model_id != 0) {
+		if (!client->multi_snd_model_confidence_levels ||
+		    !num_keywords || num_keywords > MAX_KEYWORDS_SUPPORTED)
+			return -EINVAL;
 		/* No padding is need since the structure is always 4 byte aligend.
 		 * The number "2" below represents the first two u32 variables in
 		 * struct lsm_param_multi_snd_model_conf_levels.
@@ -1203,6 +1235,9 @@ static int q6lsm_send_confidence_levels(struct lsm_client *client,
 			       __func__, rc);
 		kfree(multi_sm_conf_levels);
 	} else {
+		if (!client->confidence_levels || !num_conf_levels ||
+		    num_conf_levels > U8_MAX)
+			return -EINVAL;
 		/* Data must be 4 byte aligned so add any necessary padding. */
 		padd_size = (4 - (num_conf_levels % 4)) - 1;
 		param_size = (sizeof(uint8_t) + num_conf_levels + padd_size) *
@@ -1476,7 +1511,7 @@ static int q6lsm_arrange_mch_map(uint8_t *ch_map, int ch_cnt)
 			PCM_CHANNEL_LB, PCM_CHANNEL_RB, PCM_CHANNEL_CS};
 
 
-	if (ch_cnt > LSM_V3P0_MAX_NUM_CHANNELS) {
+	if (ch_cnt <= 0 || ch_cnt > LSM_V3P0_MAX_NUM_CHANNELS) {
 		pr_err("%s: invalid num_chan %d\n", __func__, ch_cnt);
 		return -EINVAL;
 	}
@@ -1528,6 +1563,11 @@ int q6lsm_set_media_fmt_params(struct lsm_client *client)
 	media_fmt.sample_rate = in_param.sample_rate;
 	media_fmt.num_channels = in_param.num_chs;
 	media_fmt.bit_width = in_param.sample_size;
+	if (!media_fmt.num_channels ||
+	    media_fmt.num_channels > LSM_MAX_NUM_CHANNELS) {
+		rc = -EINVAL;
+		goto err_ret;
+	}
 	rc = q6lsm_arrange_mch_map(media_fmt.channel_mapping,
 				   media_fmt.num_channels);
 	if (rc)
@@ -1564,6 +1604,10 @@ int q6lsm_set_media_fmt_v2_params(struct lsm_client *client)
 	int param_len = 0, rc = 0;
 
 	memset(&media_fmt_v2_hdr, 0, sizeof(media_fmt_v2_hdr));
+
+	if (!in_param->num_chs ||
+	    in_param->num_chs > LSM_V3P0_MAX_NUM_CHANNELS)
+		return -EINVAL;
 
 	param_len = sizeof(*media_fmt_v2) +
 		    (sizeof(uint8_t) * in_param->num_chs);
@@ -2155,8 +2199,10 @@ static int q6lsm_mmapcallback(struct apr_client_data *data, void *priv)
 
 		if (sid < LSM_MIN_SESSION_ID || sid > LSM_MAX_SESSION_ID)
 			pr_err("%s: Invalid session %d\n", __func__, sid);
-		apr_reset(lsm_common.apr);
-		lsm_common.apr = NULL;
+		if (lsm_common.apr) {
+			apr_reset(lsm_common.apr);
+			lsm_common.apr = NULL;
+		}
 		atomic_set(&lsm_common.apr_users, 0);
 		cal_utils_clear_cal_block_q6maps(LSM_MAX_CAL_IDX,
 			lsm_common.cal_data);
@@ -2173,14 +2219,14 @@ static int q6lsm_mmapcallback(struct apr_client_data *data, void *priv)
 	The opcode for 8 bytes is 0x110E8.
 
 */
-	if (data->payload_size < (2 * sizeof(uint16_t))) {
+	if (!payload || data->payload_size < (2 * sizeof(uint16_t))) {
 		pr_err("%s: payload has invalid size[%d]\n", __func__,
 			data->payload_size);
 		return -EINVAL;
 	}
 
 	command = payload[0];
-	retcode = payload[1];
+	retcode = (data->payload_size >= 2 * sizeof(uint32_t)) ? payload[1] : 0;
 	sid = (data->token >> 8) & 0x0F;
 	pr_debug("%s: opcode 0x%x command 0x%x return code 0x%x SID 0x%x\n",
 		 __func__, data->opcode, command, retcode, sid);
@@ -2203,6 +2249,8 @@ static int q6lsm_mmapcallback(struct apr_client_data *data, void *priv)
 		}
 		break;
 	case APR_BASIC_RSP_RESULT:
+		if (data->payload_size < 2 * sizeof(uint32_t))
+			return -EINVAL;
 		switch (command) {
 		case LSM_SESSION_CMD_SHARED_MEM_UNMAP_REGIONS:
 			atomic_set(&client->cmd_state, CMD_STATE_CLEARED);
@@ -2405,10 +2453,15 @@ int q6lsm_set_one_param(struct lsm_client *client,
 	struct param_hdr_v3 param_info;
 	int rc = 0;
 
+	if (!client || !p_info)
+		return -EINVAL;
+
 	memset(&param_info, 0, sizeof(param_info));
 
 	switch (param_type) {
 	case LSM_ENDPOINT_DETECT_THRESHOLD: {
+		if (!data)
+			return -EINVAL;
 		param_info.module_id = p_info->module_id;
 		param_info.instance_id = p_info->instance_id;
 		param_info.param_id = p_info->param_id;
@@ -2421,6 +2474,9 @@ int q6lsm_set_one_param(struct lsm_client *client,
 
 	case LSM_OPERATION_MODE: {
 		struct snd_lsm_detect_mode *det_mode = data;
+
+		if (!det_mode)
+			return -EINVAL;
 
 		if (det_mode->mode == LSM_MODE_KEYWORD_ONLY_DETECTION) {
 			client->mode = 0x01;
@@ -2448,6 +2504,9 @@ int q6lsm_set_one_param(struct lsm_client *client,
 
 	case LSM_GAIN: {
 		struct snd_lsm_gain *lsm_gain = (struct snd_lsm_gain *) data;
+
+		if (!lsm_gain)
+			return -EINVAL;
 		param_info.module_id = p_info->module_id;
 		param_info.instance_id = p_info->instance_id;
 		param_info.param_id = p_info->param_id;
@@ -2476,6 +2535,9 @@ int q6lsm_set_one_param(struct lsm_client *client,
 	case LSM_POLLING_ENABLE: {
 		struct snd_lsm_poll_enable *lsm_poll_enable =
 				(struct snd_lsm_poll_enable *) data;
+
+		if (!lsm_poll_enable)
+			return -EINVAL;
 		param_info.module_id = p_info->module_id;
 		param_info.instance_id = p_info->instance_id;
 		param_info.param_id = p_info->param_id;
@@ -2494,6 +2556,8 @@ int q6lsm_set_one_param(struct lsm_client *client,
 		u32 payload_size;
 		struct lsm_sound_model *sm = NULL;
 
+		if (p_info->stage_idx >= ARRAY_SIZE(client->stage_cfg))
+			return -EINVAL;
 		memset(&mem_hdr, 0, sizeof(mem_hdr));
 
 		if (q6common_is_instance_id_supported())
@@ -2554,6 +2618,8 @@ int q6lsm_set_one_param(struct lsm_client *client,
 		param_info.param_size = 0;
 
 		if (param_type == LSM_DEREG_MULTI_SND_MODEL) {
+			if (p_info->param_size > sizeof(p_info->model_id))
+				return -EINVAL;
 			param_info.param_size = p_info->param_size;
 			rc = q6lsm_pack_and_set_params(client, &param_info,
 							(uint8_t *)&p_info->model_id,
@@ -2573,7 +2639,7 @@ int q6lsm_set_one_param(struct lsm_client *client,
 		u32 param_size = p_info->param_size;
 
 		/* Check minimum size, V2 structure is smaller than V3 */
-		if (param_size < sizeof(struct param_hdr_v2)) {
+		if (!data || param_size < sizeof(struct param_hdr_v2)) {
 			pr_err("%s: Invalid param_size %d\n", __func__,
 			       param_size);
 			return -EINVAL;
@@ -2592,6 +2658,8 @@ int q6lsm_set_one_param(struct lsm_client *client,
 		struct snd_lsm_det_event_type *det_event_data =
 					(struct snd_lsm_det_event_type *)data;
 
+		if (!det_event_data)
+			return -EINVAL;
 		param_info.module_id = p_info->module_id;
 		param_info.instance_id = p_info->instance_id;
 		param_info.param_id = p_info->param_id;
@@ -2615,6 +2683,7 @@ int q6lsm_set_one_param(struct lsm_client *client,
 	default:
 		pr_err("%s: wrong param_type 0x%x\n",
 			__func__, p_info->param_type);
+		rc = -EINVAL;
 	}
 
 	return rc;
@@ -2629,6 +2698,8 @@ int q6lsm_get_one_param(struct lsm_client *client,
 	int rc = 0;
 	bool iid_supported = q6common_is_instance_id_supported();
 
+	if (!client || !p_info)
+		return -EINVAL;
 	memset(&param_info, 0, sizeof(param_info));
 
 	switch (param_type) {
@@ -2653,6 +2724,7 @@ int q6lsm_get_one_param(struct lsm_client *client,
 	default:
 		pr_err("%s: wrong param_type 0x%x\n",
 			__func__, p_info->param_type);
+		rc = -EINVAL;
 	}
 	return rc;
 }
@@ -2724,7 +2796,7 @@ int q6lsm_lab_control(struct lsm_client *client, u32 enable,
 	memset(&lab_config, 0, sizeof(lab_config));
 	memset(&lab_config_hdr, 0, sizeof(lab_config_hdr));
 
-	if (!client) {
+	if (!client || !p_info) {
 		pr_err("%s: invalid param client %pK\n", __func__, client);
 		return -EINVAL;
 	}
@@ -2914,12 +2986,16 @@ int q6lsm_lab_buffer_alloc(struct lsm_client *client, bool alloc)
 				out_params->buf_sz);
 			return -EINVAL;
 		}
-		allocate_size = out_params->period_count *
-				out_params->buf_sz;
+		if (!out_params->period_count || !out_params->buf_sz ||
+		    check_mul_overflow((size_t)out_params->period_count,
+				       (size_t)out_params->buf_sz,
+				       &allocate_size) ||
+		    PAGE_ALIGN(allocate_size) < allocate_size)
+			return -EINVAL;
 		allocate_size = PAGE_ALIGN(allocate_size);
 		client->lab_buffer =
-			kzalloc(sizeof(struct lsm_lab_buffer) *
-			out_params->period_count, GFP_KERNEL);
+			kcalloc(out_params->period_count,
+				sizeof(struct lsm_lab_buffer), GFP_KERNEL);
 		if (!client->lab_buffer) {
 			pr_err("%s: memory allocation for lab buffer failed count %d\n"
 				, __func__,
@@ -2970,6 +3046,8 @@ int q6lsm_lab_buffer_alloc(struct lsm_client *client, bool alloc)
 			}
 		}
 	} else {
+		if (!client->lab_buffer)
+			return 0;
 		ret = q6lsm_memory_unmap_regions(client,
 			client->lab_buffer[0].mem_map_handle);
 		if (!ret)
@@ -3085,7 +3163,8 @@ static int q6lsm_set_cal(int32_t cal_type,
 		goto done;
 	}
 
-	if (cal_index == LSM_CUSTOM_TOP_IDX) {
+	if (cal_index == LSM_CUSTOM_TOP_IDX &&
+	    lsm_common.cal_data[LSM_CUSTOM_TOP_IDX]) {
 		mutex_lock(&lsm_common.cal_data[LSM_CUSTOM_TOP_IDX]->lock);
 		lsm_common.set_custom_topology = 1;
 		mutex_unlock(&lsm_common.cal_data[LSM_CUSTOM_TOP_IDX]->lock);
