@@ -68,7 +68,7 @@ static int get_cdm_iommu_handle(struct cam_iommu_handle *cdm_handles,
 	int rc = -EPERM;
 	struct cam_hw_intf *hw = cdm_mgr.nodes[hw_idx].device;
 
-	if (hw->hw_ops.get_hw_caps) {
+	if (hw && hw->hw_ops.get_hw_caps) { /* COS17_R10_W1B_CAM_CDM_INTF_FIX */
 		rc = hw->hw_ops.get_hw_caps(hw->hw_priv, cdm_handles,
 			sizeof(struct cam_iommu_handle));
 	}
@@ -82,6 +82,9 @@ static int get_cdm_index_by_id(char *identifier,
 	int rc = -EPERM, i, j;
 	char client_name[128], name_index[160];
 
+	if (!identifier || !hw_index)
+		return -EINVAL;
+
 	snprintf(client_name, sizeof(client_name), "%s", identifier);
 	snprintf(name_index, sizeof(name_index), "%s%d",
 		identifier, cell_index);
@@ -90,8 +93,13 @@ static int get_cdm_index_by_id(char *identifier,
 		"Looking for HW id of =%s or %s and index=%d cdm_count %d",
 		identifier, name_index, cell_index, cdm_mgr.cdm_count);
 	mutex_lock(&cam_cdm_mgr_lock);
-	for (i = 0; i < cdm_mgr.cdm_count; i++) {
+	for (i = 0; i < cdm_mgr.cdm_count &&
+		i < CAM_CDM_INTF_MGR_MAX_SUPPORTED_CDM; i++) {
 		mutex_lock(&cdm_mgr.nodes[i].lock);
+		if (!cdm_mgr.nodes[i].data) {
+			mutex_unlock(&cdm_mgr.nodes[i].lock);
+			continue;
+		}
 		CAM_DBG(CAM_CDM, "dt_num_supported_clients=%d",
 			cdm_mgr.nodes[i].data->dt_num_supported_clients);
 
@@ -133,7 +141,9 @@ int cam_cdm_get_iommu_handle(char *identifier,
 	}
 	CAM_DBG(CAM_CDM, "Looking for Iommu handle of %s", identifier);
 
-	for (i = 0; i < cdm_mgr.cdm_count; i++) {
+	mutex_lock(&cam_cdm_mgr_lock);
+	for (i = 0; i < cdm_mgr.cdm_count &&
+		i < CAM_CDM_INTF_MGR_MAX_SUPPORTED_CDM; i++) {
 		mutex_lock(&cdm_mgr.nodes[i].lock);
 		if (!cdm_mgr.nodes[i].data) {
 			mutex_unlock(&cdm_mgr.nodes[i].lock);
@@ -158,6 +168,7 @@ int cam_cdm_get_iommu_handle(char *identifier,
 		if (rc == 0)
 			break;
 	}
+	mutex_unlock(&cam_cdm_mgr_lock);
 	put_cdm_mgr_refcount();
 
 	return rc;
@@ -188,14 +199,22 @@ int cam_cdm_acquire(struct cam_cdm_acquire_data *data)
 	}
 	rc = get_cdm_index_by_id(data->identifier, data->cell_index,
 		&hw_index);
-	if ((rc < 0) && (hw_index < CAM_CDM_INTF_MGR_MAX_SUPPORTED_CDM)) {
+	if (rc < 0) {
 		CAM_ERR(CAM_CDM, "Failed to identify associated hw id");
+		goto end;
+	} else if (hw_index >= CAM_CDM_INTF_MGR_MAX_SUPPORTED_CDM) {
+		CAM_ERR(CAM_CDM, "Invalid hw_index=%u", hw_index);
+		rc = -EINVAL;
 		goto end;
 	} else {
 		hw = cdm_mgr.nodes[hw_index].device;
-		if (hw && hw->hw_ops.process_cmd) {
+		if (hw && hw->hw_ops.process_cmd && hw->hw_priv) {
 			cdm_hw = hw->hw_priv;
 			core = (struct cam_cdm *)cdm_hw->core_info;
+			if (!core) {
+				rc = -EINVAL;
+				goto end;
+			}
 			data->id = core->id;
 			CAM_DBG(CAM_CDM,
 				"Device = %s, hw_index = %d, CDM id = %d",
@@ -554,11 +573,13 @@ int cam_cdm_intf_register_hw_cdm(struct cam_hw_intf *hw,
 		mutex_lock(&cdm_mgr.nodes[CAM_SW_CDM_INDEX].lock);
 		cdm_mgr.nodes[CAM_SW_CDM_INDEX].device = hw;
 		cdm_mgr.nodes[CAM_SW_CDM_INDEX].data = data;
-		*index = cdm_mgr.cdm_count;
+		*index = CAM_SW_CDM_INDEX;
 		mutex_unlock(&cdm_mgr.nodes[CAM_SW_CDM_INDEX].lock);
-		cdm_mgr.cdm_count++;
+		if (cdm_mgr.cdm_count == CAM_SW_CDM_INDEX)
+			cdm_mgr.cdm_count = 1;
 		rc = 0;
-	} else if ((type == CAM_HW_CDM) && (cdm_mgr.cdm_count > 0)) {
+	} else if ((type == CAM_HW_CDM) && (cdm_mgr.cdm_count > 0) &&
+		(cdm_mgr.cdm_count < CAM_CDM_INTF_MGR_MAX_SUPPORTED_CDM)) {
 		mutex_lock(&cdm_mgr.nodes[cdm_mgr.cdm_count].lock);
 		cdm_mgr.nodes[cdm_mgr.cdm_count].device = hw;
 		cdm_mgr.nodes[cdm_mgr.cdm_count].data = data;
@@ -595,18 +616,21 @@ int cam_cdm_intf_deregister_hw_cdm(struct cam_hw_intf *hw,
 	if ((type == CAM_VIRTUAL_CDM) &&
 		(hw == cdm_mgr.nodes[CAM_SW_CDM_INDEX].device) &&
 		(index == CAM_SW_CDM_INDEX)) {
-		mutex_lock(&cdm_mgr.nodes[cdm_mgr.cdm_count].lock);
+		mutex_lock(&cdm_mgr.nodes[CAM_SW_CDM_INDEX].lock);
 		cdm_mgr.nodes[CAM_SW_CDM_INDEX].device = NULL;
 		cdm_mgr.nodes[CAM_SW_CDM_INDEX].data = NULL;
-		mutex_unlock(&cdm_mgr.nodes[cdm_mgr.cdm_count].lock);
+		mutex_unlock(&cdm_mgr.nodes[CAM_SW_CDM_INDEX].lock);
 		rc = 0;
 	} else if ((type == CAM_HW_CDM) &&
+		(index > CAM_SW_CDM_INDEX) &&
+		(index < CAM_CDM_INTF_MGR_MAX_SUPPORTED_CDM) &&
 		(hw == cdm_mgr.nodes[index].device)) {
 		mutex_lock(&cdm_mgr.nodes[index].lock);
 		cdm_mgr.nodes[index].device = NULL;
 		cdm_mgr.nodes[index].data = NULL;
 		mutex_unlock(&cdm_mgr.nodes[index].lock);
-		cdm_mgr.cdm_count--;
+		if (cdm_mgr.cdm_count > 0)
+			cdm_mgr.cdm_count--;
 		rc = 0;
 	} else {
 		CAM_ERR(CAM_CDM, "CDM Deregistration failed type=%d index=%d",
@@ -674,6 +698,7 @@ static void cam_cdm_intf_component_unbind(struct device *dev,
 
 	if (cam_virtual_cdm_remove(pdev)) {
 		CAM_ERR(CAM_CDM, "Virtual CDM remove failed");
+		put_cdm_mgr_refcount();
 		return;
 	}
 	put_cdm_mgr_refcount();
@@ -696,6 +721,7 @@ static void cam_cdm_intf_component_unbind(struct device *dev,
 		cdm_mgr.nodes[i].data = NULL;
 		cdm_mgr.nodes[i].refcount = 0;
 	}
+	cdm_mgr.cdm_count = 0;
 	cdm_mgr.probe_done = false;
 
 end:
