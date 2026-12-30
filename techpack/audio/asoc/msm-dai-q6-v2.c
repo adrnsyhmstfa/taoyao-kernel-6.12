@@ -3746,33 +3746,6 @@ static int msm_dai_q6_cal_info_get(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
-static int msm_dai_q6_cdc_dma_cal_info_put(struct snd_kcontrol *kcontrol,
-					   struct snd_ctl_elem_value *ucontrol)
-{
-	struct msm_dai_q6_cdc_dma_dai_data *dai_data = kcontrol->private_data;
-	u16 port_id = ((struct soc_enum *)kcontrol->private_value)->reg;
-
-	if (!dai_data)
-		return -EINVAL;
-	dai_data->cal_mode = ucontrol->value.integer.value[0];
-	pr_debug("%s: setting cdc_dma cal_mode to %d\n",
-		 __func__, dai_data->cal_mode);
-	afe_set_cal_mode(port_id, dai_data->cal_mode);
-
-	return 0;
-}
-
-static int msm_dai_q6_cdc_dma_cal_info_get(struct snd_kcontrol *kcontrol,
-					   struct snd_ctl_elem_value *ucontrol)
-{
-	struct msm_dai_q6_cdc_dma_dai_data *dai_data = kcontrol->private_data;
-
-	if (!dai_data)
-		return -EINVAL;
-	ucontrol->value.integer.value[0] = dai_data->cal_mode;
-	return 0;
-}
-
 static int msm_dai_q6_cdc_dma_xt_logging_disable_put(
 					struct snd_kcontrol *kcontrol,
 					struct snd_ctl_elem_value *ucontrol)
