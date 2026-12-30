@@ -66,13 +66,14 @@ int32_t cam_csiphy_get_instance_offset(
 		return -EINVAL;
 	}
 
-	for (i = 0; i < csiphy_dev->acquire_count; i++) {
+	for (i = 0; i < csiphy_dev->session_max_device_support &&
+		i < CSIPHY_MAX_INSTANCES_PER_PHY; i++) { /* COS17_R10_W2_CAM_CSIPHY_CORE_FIX */
 		if (dev_handle ==
 			csiphy_dev->csiphy_info[i].hdl_data.device_hdl)
-			break;
+			return i;
 	}
 
-	return i;
+	return -EINVAL;
 }
 
 static void cam_csiphy_reset_phyconfig_param(struct csiphy_device *csiphy_dev,
@@ -1042,6 +1043,13 @@ static int32_t cam_csiphy_external_cmd(struct csiphy_device *csiphy_dev,
 			return -EINVAL;
 		}
 
+		rc = cam_csiphy_sanitize_lane_cnt(csiphy_dev, index,
+			cam_cmd_csiphy_info.lane_cnt);
+		if (rc) {
+			CAM_ERR(CAM_CSIPHY, "Wrong lane_cnt: %u",
+				cam_cmd_csiphy_info.lane_cnt);
+			return rc;
+		}
 		csiphy_dev->csiphy_info[index].lane_cnt =
 			cam_cmd_csiphy_info.lane_cnt;
 		csiphy_dev->csiphy_info[index].lane_assign =
@@ -1176,6 +1184,7 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 			sizeof(csiphy_acq_params))) {
 			CAM_ERR(CAM_CSIPHY,
 				"Failed copying from User");
+			rc = -EFAULT;
 			goto release_mutex;
 		}
 
@@ -1227,6 +1236,11 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 			goto release_mutex;
 		}
 
+		if (index < 0 || index >= CSIPHY_MAX_INSTANCES_PER_PHY) {
+			cam_destroy_device_hdl(csiphy_acq_dev.device_handle);
+			rc = -EINVAL;
+			goto release_mutex;
+		}
 		csiphy_dev->csiphy_info[index].hdl_data.device_hdl =
 			csiphy_acq_dev.device_handle;
 		csiphy_dev->csiphy_info[index].hdl_data.session_hdl =
@@ -1240,12 +1254,16 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 		if (copy_to_user(u64_to_user_ptr(cmd->handle),
 				&csiphy_acq_dev,
 				sizeof(struct cam_sensor_acquire_dev))) {
-			CAM_ERR(CAM_CSIPHY, "Failed copying from User");
-			rc = -EINVAL;
+			CAM_ERR(CAM_CSIPHY, "Failed copying to User");
+			cam_destroy_device_hdl(csiphy_acq_dev.device_handle);
+			csiphy_dev->csiphy_info[index].hdl_data.device_hdl = -1;
+			csiphy_dev->csiphy_info[index].hdl_data.session_hdl = -1;
+			rc = -EFAULT;
 			goto release_mutex;
 		}
 
-		if (!csiphy_dev->acquire_count) {
+		if (!csiphy_dev->acquire_count &&
+			csiphy_dev->soc_info.index < MAX_CSIPHY) {
 			g_phy_data[csiphy_dev->soc_info.index].is_3phase =
 					csiphy_acq_params.csiphy_3phase;
 			CAM_DBG(CAM_CSIPHY,
@@ -1287,6 +1305,7 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 		if (csiphy_dev->csiphy_state != CAM_CSIPHY_START) {
 			CAM_ERR(CAM_CSIPHY, "Not in right state to stop : %d",
 				csiphy_dev->csiphy_state);
+			rc = -EINVAL;
 			goto release_mutex;
 		}
 
@@ -1295,9 +1314,16 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 		if (offset < 0 ||
 			offset >= csiphy_dev->session_max_device_support) {
 			CAM_ERR(CAM_CSIPHY, "Index is invalid: %d", offset);
+			rc = -EINVAL;
 			goto release_mutex;
 		}
 
+		if (csiphy_dev->start_dev_count <= 0) {
+			CAM_ERR(CAM_CSIPHY, "Invalid start_dev_count: %d",
+				csiphy_dev->start_dev_count);
+			rc = -EINVAL;
+			goto release_mutex;
+		}
 		if (--csiphy_dev->start_dev_count) {
 			CAM_DBG(CAM_CSIPHY, "Stop Dev ref Cnt: %d",
 				csiphy_dev->start_dev_count);
@@ -1374,6 +1400,7 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 		if (offset < 0 ||
 			offset >= csiphy_dev->session_max_device_support) {
 			CAM_ERR(CAM_CSIPHY, "index is invalid: %d", offset);
+			rc = -EINVAL;
 			goto release_mutex;
 		}
 
@@ -1441,7 +1468,7 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 		}
 
 		if ((csiphy_dev->csiphy_state == CAM_CSIPHY_START) &&
-			(csiphy_dev->start_dev_count >
+			(csiphy_dev->start_dev_count >=
 			csiphy_dev->session_max_device_support)) {
 			CAM_ERR(CAM_CSIPHY,
 				"Invalid start count: %d, Max supported devices: %u",
@@ -1456,6 +1483,7 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 		if (offset < 0 ||
 			offset >= csiphy_dev->session_max_device_support) {
 			CAM_ERR(CAM_CSIPHY, "index is invalid: %d", offset);
+			rc = -EINVAL;
 			goto release_mutex;
 		}
 
@@ -1493,6 +1521,7 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 					CAM_CPAS_HW_IDX_ANY, NULL)) {
 					CAM_ERR(CAM_CSIPHY,
 						"sec_cam: camera fuse bit not set");
+					rc = -EINVAL;
 					goto release_mutex;
 				}
 
