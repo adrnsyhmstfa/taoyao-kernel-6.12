@@ -95,9 +95,12 @@ static int cam_ois_get_dev_handle(struct cam_ois_ctrl_t *o_ctrl,
 	o_ctrl->bridge_intf.session_hdl = ois_acq_dev.session_handle;
 
 	CAM_DBG(CAM_OIS, "Device Handle: %d", ois_acq_dev.device_handle);
-	if (copy_to_user(u64_to_user_ptr(cmd->handle), &ois_acq_dev,
+	if (copy_to_user(u64_to_user_ptr(cmd->handle), &ois_acq_dev, /* COS17_R10_W2_CAM_OIS_CORE_FIX */
 		sizeof(struct cam_sensor_acquire_dev))) {
 		CAM_ERR(CAM_OIS, "ACQUIRE_DEV: copy to user failed");
+		cam_destroy_device_hdl(ois_acq_dev.device_handle);
+		o_ctrl->bridge_intf.device_hdl = -1;
+		o_ctrl->bridge_intf.session_hdl = -1;
 		return -EFAULT;
 	}
 	return 0;
@@ -356,7 +359,7 @@ static int cam_ois_slaveInfo_pkt_parser(struct cam_ois_ctrl_t *o_ctrl,
 
 static int cam_ois_fw_download(struct cam_ois_ctrl_t *o_ctrl)
 {
-	uint16_t                           total_bytes = 0;
+	uint32_t                           total_bytes = 0;
 	uint8_t                           *ptr = NULL;
 	int32_t                            rc = 0, cnt;
 	uint32_t                           fw_size;
@@ -389,6 +392,11 @@ static int cam_ois_fw_download(struct cam_ois_ctrl_t *o_ctrl)
 		return rc;
 	}
 
+	if (!fw->size || fw->size > (U32_MAX /
+		sizeof(struct cam_sensor_i2c_reg_array))) {
+		release_firmware(fw);
+		return -EINVAL;
+	}
 	total_bytes = fw->size;
 	i2c_reg_setting.addr_type = CAMERA_SENSOR_I2C_TYPE_BYTE;
 	i2c_reg_setting.data_type = CAMERA_SENSOR_I2C_TYPE_BYTE;
@@ -432,6 +440,11 @@ static int cam_ois_fw_download(struct cam_ois_ctrl_t *o_ctrl)
 		return rc;
 	}
 
+	if (!fw->size || fw->size > (U32_MAX /
+		sizeof(struct cam_sensor_i2c_reg_array))) {
+		release_firmware(fw);
+		return -EINVAL;
+	}
 	total_bytes = fw->size;
 	i2c_reg_setting.addr_type = CAMERA_SENSOR_I2C_TYPE_BYTE;
 	i2c_reg_setting.data_type = CAMERA_SENSOR_I2C_TYPE_BYTE;
@@ -864,6 +877,7 @@ static int cam_ois_pkt_parse(struct cam_ois_ctrl_t *o_ctrl, void *arg)
 
 pwr_dwn:
 	cam_ois_power_down(o_ctrl);
+	o_ctrl->cam_ois_state = CAM_OIS_ACQUIRE;
 end:
 	cam_common_mem_free(csl_packet);
 put_ref:
@@ -1040,11 +1054,13 @@ int cam_ois_driver_cmd(struct cam_ois_ctrl_t *o_ctrl, void *arg)
 			CAM_WARN(CAM_OIS,
 			"Not in right state for stop : %d",
 			o_ctrl->cam_ois_state);
+			goto release_mutex;
 		}
 		o_ctrl->cam_ois_state = CAM_OIS_CONFIG;
 		break;
 	default:
 		CAM_ERR(CAM_OIS, "invalid opcode");
+		rc = -EINVAL;
 		goto release_mutex;
 	}
 release_mutex:
