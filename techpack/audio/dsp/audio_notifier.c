@@ -221,7 +221,16 @@ done:
 
 static int audio_notifier_dereg_service(int service, int domain)
 {
-	int ret;
+	int ret; /* COS17_R9_W3A_AUDIO_NOTIFIER_FIX */
+
+	if (service < 0 || service >= AUDIO_NOTIFIER_MAX_SERVICES ||
+	    domain < 0 || domain >= AUDIO_NOTIFIER_MAX_DOMAINS)
+		return -EINVAL;
+	if (IS_ERR_OR_NULL(service_data[service][domain].handle)) {
+		service_data[service][domain].state = AUDIO_NOTIFIER_SERVICE_DOWN;
+		service_data[service][domain].handle = NULL;
+		return 0;
+	}
 
 	switch (service) {
 	case AUDIO_NOTIFIER_SSR_SERVICE:
