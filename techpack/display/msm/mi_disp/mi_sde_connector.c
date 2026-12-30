@@ -37,6 +37,18 @@
 /* a latched edge fires as soon as the interrupt is re-enabled */
 #define MI_ESD_IRQ_SETTLE_MS	50
 
+bool mi_dsi_panel_skip_lp(struct dsi_panel *panel)
+{
+	struct dsi_display *display = mi_get_primary_dsi_display();
+	struct sde_connector *c_conn;
+
+	if (!panel || !display || display->panel != panel || !display->drm_conn)
+		return false;
+
+	c_conn = to_sde_connector(display->drm_conn);
+	return c_conn && !c_conn->allow_bl_update;
+}
+
 static struct dsi_display *mi_conn_dsi_display(struct sde_connector *c_conn)
 {
 	struct dsi_display *display = _sde_connector_get_display(c_conn);
