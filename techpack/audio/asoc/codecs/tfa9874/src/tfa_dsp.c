@@ -67,7 +67,9 @@
 #define TFA_MTPEX_POS           TFA98XX_KEY2_PROTECTED_MTP0_MTPEX_POS /**/
 
 int tfa_get_calibration_info(struct tfa_device *tfa, int channel)
-{
+{ /* COS17_R9_W1A_TFA_DSP_FIX */
+	if (!tfa || channel < 0 || (size_t)channel >= ARRAY_SIZE(tfa->mohm))
+		return -1;
 	return tfa->mohm[channel];
 }
 
@@ -97,7 +99,7 @@ int tfa_irq_clear(struct tfa_device *tfa, enum tfa9912_irq bit)
 		for (reg = TFA98XX_INTERRUPT_IN_REG1; reg < TFA98XX_INTERRUPT_IN_REG1 + 3; reg++)
 			reg_write(tfa, reg, 0xffff); /* all bits */
 	}
-	else if (bit < tfa9912_irq_max) {
+	else if (bit >= 0 && bit < tfa9912_irq_max) {
 		reg = (unsigned char)(TFA98XX_INTERRUPT_IN_REG1 + (bit >> 4));
 		reg_write(tfa, reg, 1 << (bit & 0x0f)); /* only this bit */
 	}
@@ -111,14 +113,15 @@ int tfa_irq_clear(struct tfa_device *tfa, enum tfa9912_irq bit)
  */
 int tfa_irq_get(struct tfa_device *tfa, enum tfa9912_irq bit)
 {
-	uint16_t value;
+	uint16_t value = 0;
 	int reg, mask;
 
-	if (bit < tfa9912_irq_max) {
+	if (bit >= 0 && bit < tfa9912_irq_max) {
 		/* only this bit */
 		reg = TFA98XX_INTERRUPT_OUT_REG1 + (bit >> 4);
 		mask = 1 << (bit & 0x0f);
-		reg_read(tfa, (unsigned char)reg, &value);
+		if (reg_read(tfa, (unsigned char)reg, &value) != Tfa98xx_Error_Ok)
+			return -1;
 	}
 	else
 		return -1;
@@ -131,7 +134,7 @@ int tfa_irq_get(struct tfa_device *tfa, enum tfa9912_irq bit)
 
 int tfa_irq_ena(struct tfa_device *tfa, enum tfa9912_irq bit, int state)
 {
-	uint16_t value, new_value;
+	uint16_t value = 0, new_value;
 	int reg = 0, mask;
 	/* */
 	if (bit == tfa9912_irq_all) {
@@ -141,11 +144,12 @@ int tfa_irq_ena(struct tfa_device *tfa, enum tfa9912_irq bit, int state)
 			tfa->interrupt_enable[reg - TFA98XX_INTERRUPT_ENABLE_REG1] = state ? 0xffff : 0; /* all bits */
 		}
 	}
-	else if (bit < tfa9912_irq_max) {
+	else if (bit >= 0 && bit < tfa9912_irq_max) {
 		/* only this bit */
 		reg = TFA98XX_INTERRUPT_ENABLE_REG1 + (bit >> 4);
 		mask = 1 << (bit & 0x0f);
-		reg_read(tfa, (unsigned char)reg, &value);
+		if (reg_read(tfa, (unsigned char)reg, &value) != Tfa98xx_Error_Ok)
+			return -1;
 		if (state) //set
 			new_value = (uint16_t)(value | mask);
 		else 		// clear
@@ -195,7 +199,7 @@ int tfa_irq_unmask(struct tfa_device *tfa)
 
 int tfa_irq_set_pol(struct tfa_device *tfa, enum tfa9912_irq bit, int state)
 {
-	uint16_t value, new_value;
+	uint16_t value = 0, new_value;
 	int reg = 0, mask;
 
 	if (bit == tfa9912_irq_all) {
@@ -204,11 +208,12 @@ int tfa_irq_set_pol(struct tfa_device *tfa, enum tfa9912_irq bit, int state)
 			reg_write(tfa, (unsigned char)reg, state ? 0xffff : 0); /* all bits */
 		}
 	}
-	else if (bit < tfa9912_irq_max) {
+	else if (bit >= 0 && bit < tfa9912_irq_max) {
 		/* only this bit */
 		reg = TFA98XX_STATUS_POLARITY_REG1 + (bit >> 4);
 		mask = 1 << (bit & 0x0f);
-		reg_read(tfa, (unsigned char)reg, &value);
+		if (reg_read(tfa, (unsigned char)reg, &value) != Tfa98xx_Error_Ok)
+			return -1;
 		if (state) /* Active High */
 			new_value = (uint16_t)(value | mask);
 		else       /* Active Low */
@@ -232,6 +237,10 @@ int tfa987x_irq_enable(struct tfa_device *tfa, int bit, int status)
 		tfa->interrupt_enable[0] = status ? 0xffff : 0; /* all bits */
 	} else {
 		uint16_t value = 0, new_value = 0;
+		if (bit < 0 || bit >= 16) {
+			pr_err("tfa987x invalid irq bit(%d)\n", bit);
+			return -1;
+		}
 		if (((tfa->rev & 0xff) == 0x74) && (bit >= tfa9874_irq_max)) {
 			pr_err("tfa9874 un-supported bit(0x%x)\n", bit);
 			return -1;
@@ -242,6 +251,8 @@ int tfa987x_irq_enable(struct tfa_device *tfa, int bit, int status)
 		}
 
 		err = reg_read(tfa, TFA98XX_INTERRUPT_ENABLE_REG1, &value);
+		if (err != Tfa98xx_Error_Ok)
+			return -1;
 		if (status)
 			new_value = value | (1<<bit);
 		else
@@ -279,6 +290,10 @@ int tfa987x_irq_clear(struct tfa_device *tfa, int bit)
 		err = reg_write(tfa, TFA98XX_INTERRUPT_IN_REG1, 0xffff); /* all bits */
 	} else {
 		uint16_t value = 0, new_value = 0;
+		if (bit < 0 || bit >= 16) {
+			pr_err("tfa987x invalid irq bit(%d)\n", bit);
+			return -1;
+		}
 		if (((tfa->rev & 0xff) == 0x74) && (bit >= tfa9874_irq_max)) {
 			pr_err("tfa9874 un-supported bit(0x%x)\n", bit);
 			return -1;
@@ -289,6 +304,8 @@ int tfa987x_irq_clear(struct tfa_device *tfa, int bit)
 		}
 
 		err = reg_read(tfa, TFA98XX_INTERRUPT_IN_REG1, &value);
+		if (err != Tfa98xx_Error_Ok)
+			return -1;
 		new_value = value | (1<<bit);
 
 		pr_debug("value=0x%x  new_value=0x%x\n", value, new_value);
@@ -303,7 +320,7 @@ int tfa987x_irq_clear(struct tfa_device *tfa, int bit)
 int tfa987x_irq_handle(struct tfa_device *tfa)
 {
 	enum Tfa98xx_Error err = Tfa98xx_Error_Ok;
-	uint16_t value, offset;
+	uint16_t value = 0, offset;
 	const char * irq_msg[tfa9873_irq_max] = {
 		"POR detected",
 		"DCDC current is too high",
@@ -598,6 +615,8 @@ void tfa98xx_rev(int *major, int *minor, int *revision)
  */
 enum Tfa98xx_Error tfa_supported_speakers(struct tfa_device *tfa, int* spkr_count)
 {
+	if (!tfa || !spkr_count)
+		return Tfa98xx_Error_Bad_Parameter;
 	if (tfa->in_use == 0)
 		return Tfa98xx_Error_NotOpen;
 	else
@@ -637,7 +656,7 @@ enum Tfa98xx_Error tfa98xx_compare_features(struct tfa_device *tfa, int features
 	uint32_t value;
 	uint16_t mtpbf;
 	unsigned char bytes[3 * 2];
-	int status;
+	int status = 0;
 
 	tfa98xx_dsp_system_stable(tfa, &status);
 	if (!status)
@@ -873,7 +892,7 @@ enum Tfa98xx_Error tfa98xx_dsp_set_memory(struct tfa_device *tfa, int memoryType
  */
 enum Tfa98xx_Error tfa98xx_get_mtp(struct tfa_device *tfa, uint16_t *value)
 {
-	int status;
+	int status = 0;
 	int result;
 
 	/* not possible if PLL in powerdown */
@@ -916,7 +935,7 @@ void tfa98xx_key2(struct tfa_device *tfa, int lock)
 }
 static void tfa2_manual_mtp_cpy(struct tfa_device *tfa, uint16_t reg_row_to_keep, uint16_t reg_row_to_set, uint8_t row)///MCH_TO_TEST
 {
-	uint16_t value;
+	uint16_t value = 0;
 	int loop = 0;
 	enum Tfa98xx_Error error;
 	/* Assure FAIM is enabled (enable it when neccesery) */
@@ -927,7 +946,12 @@ static void tfa2_manual_mtp_cpy(struct tfa_device *tfa, uint16_t reg_row_to_keep
 			pr_debug("FAIM enabled (err:%d).\n", error);
 		}
 	}
-	reg_read(tfa, (unsigned char)reg_row_to_keep, &value);
+	error = reg_read(tfa, (unsigned char)reg_row_to_keep, &value);
+	if (error != Tfa98xx_Error_Ok) {
+		if (tfa->is_probus_device)
+			tfa98xx_faim_protect(tfa, 0);
+		return;
+	}
 	if (!row)
 	{
 		reg_write(tfa, 0xA7, value);
@@ -956,8 +980,8 @@ static void tfa2_manual_mtp_cpy(struct tfa_device *tfa, uint16_t reg_row_to_keep
 
 enum Tfa98xx_Error tfa98xx_set_mtp(struct tfa_device *tfa, uint16_t value, uint16_t mask)
 {
-	unsigned short mtp_old, mtp_new;
-	int loop, status;
+	unsigned short mtp_old = 0, mtp_new;
+	int loop, status = 0;
 	enum Tfa98xx_Error error;
 
 	error = tfa98xx_get_mtp(tfa, &mtp_old);
@@ -979,6 +1003,7 @@ enum Tfa98xx_Error tfa98xx_set_mtp(struct tfa_device *tfa, uint16_t value, uint1
 	/* Assure FAIM is enabled (enable it when neccesery) */
 	error = tfa98xx_faim_protect(tfa, 1);
 	if (error) {
+		tfa98xx_update_lpm(tfa, 0);
 		return error;
 	}
 	if (tfa->verbose) {
@@ -988,9 +1013,13 @@ enum Tfa98xx_Error tfa98xx_set_mtp(struct tfa_device *tfa, uint16_t value, uint1
 	/* assure that the clock is up, else we can't write MTP */
 	error = tfa98xx_dsp_system_stable(tfa, &status);
 	if (error) {
+		tfa98xx_faim_protect(tfa, 0);
+		tfa98xx_update_lpm(tfa, 0);
 		return error;
 	}
 	if (status == 0) {
+		tfa98xx_faim_protect(tfa, 0);
+		tfa98xx_update_lpm(tfa, 0);
 		return Tfa98xx_Error_NoClock;
 	}
 
@@ -1014,6 +1043,7 @@ enum Tfa98xx_Error tfa98xx_set_mtp(struct tfa_device *tfa, uint16_t value, uint1
 	/* MTP setting failed due to timeout ?*/
 	if (error) {
 		tfa98xx_faim_protect(tfa, 0);
+		tfa98xx_update_lpm(tfa, 0);
 		return error;
 	}
 
@@ -1208,6 +1238,8 @@ tfa98xx_process_patch_file(struct tfa_device *tfa, int length,
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
 
 	while (index < length) {
+		if (index + 2 > length)
+			return Tfa98xx_Error_Bad_Parameter;
 		size = bytes[index] + bytes[index + 1] * 256;
 		index += 2;
 		if ((index + size) > length) {
@@ -1297,7 +1329,7 @@ enum Tfa98xx_Error
 		const unsigned char *patchBytes)
 {
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
-	int status;
+	int status = 0;
 	if (tfa->in_use == 0)
 		return Tfa98xx_Error_NotOpen;
 
@@ -1435,6 +1467,8 @@ enum Tfa98xx_Error tfa_dsp_msg_write(struct tfa_device *tfa, int length, const c
 	uint16_t cfctl;
 	int value;
 
+	if (chunk_size <= 0 || length < 0 || (length > 0 && !buffer))
+		return Tfa98xx_Error_Bad_Parameter;
 	value = TFA_READ_REG(tfa, DMEM);
 	if (value < 0) {
 		error = -value;
@@ -1485,6 +1519,8 @@ enum Tfa98xx_Error tfa_dsp_msg_write_id(struct tfa_device *tfa, int length, cons
 	uint16_t cfctl;
 	int value;
 
+	if (chunk_size <= 0 || length < 0 || (length > 0 && !buffer))
+		return Tfa98xx_Error_Bad_Parameter;
 	value = TFA_READ_REG(tfa, DMEM);
 	if (value < 0) {
 		error = -value;
@@ -1606,7 +1642,9 @@ enum Tfa98xx_Error tfa_dsp_msg_read(struct tfa_device *tfa, int length, unsigned
 	int offset = 0;
 	unsigned short start_offset = 2; /* msg starts @xmem[2] ,[1]=cmd */
 
-	if (length > TFA2_MAX_PARAM_SIZE)
+	if (length < 0 || length > TFA2_MAX_PARAM_SIZE || (length > 0 && !bytes))
+		return Tfa98xx_Error_Bad_Parameter;
+	if (ROUND_DOWN(tfa->buffer_size, bytes_per_word) <= 0)
 		return Tfa98xx_Error_Bad_Parameter;
 
 	TFA_SET_BF(tfa, DMEM, (uint16_t)Tfa98xx_DMEM_XMEM);
@@ -1640,10 +1678,15 @@ enum Tfa98xx_Error dsp_msg(struct tfa_device *tfa, int length24, const char *buf
 	char* buf = (char *)buf24;
 	int length = length24;
 
+	if (!tfa || length24 < 0 || (length24 > 0 && !buf24))
+		return Tfa98xx_Error_Bad_Parameter;
+
 	if (tfa->convert_dsp32) {
 		int idx = 0;
 
 		length = 4 * length24 / 3;
+		if (!tfa->cachep || length > (int)PAGE_SIZE)
+			return Tfa98xx_Error_Bad_Parameter;
 		intbuf = kmem_cache_alloc(tfa->cachep, GFP_KERNEL);
 		if (!intbuf) {
 			pr_err("%s: kmem alloc fail! \n", __func__);
@@ -1652,7 +1695,7 @@ enum Tfa98xx_Error dsp_msg(struct tfa_device *tfa, int length24, const char *buf
 		buf = (char *)intbuf;
 
 		/* convert 24 bit DSP messages to a 32 bit integer */
-		for (i = 0; i < length24; i += 3) {
+		for (i = 0; i + 2 < length24; i += 3) {
 			int tmp = (buf24[i] << 16) + (buf24[i + 1] << 8) + buf24[i + 2];
 			/* Sign extend to 32-bit from 24-bit */
 			intbuf[idx++] = ((int32_t)tmp << 8) >> 8;
@@ -1760,8 +1803,13 @@ enum Tfa98xx_Error dsp_msg_read(struct tfa_device *tfa, int length24, unsigned c
 	int length = length24;
 	unsigned char *bytes = bytes24;
 
+	if (!tfa || length24 < 0 || (length24 > 0 && !bytes24))
+		return Tfa98xx_Error_Bad_Parameter;
+
 	if (tfa->convert_dsp32) {
 		length = 4 * length24 / 3;
+		if (!tfa->cachep || length > (int)PAGE_SIZE)
+			return Tfa98xx_Error_Bad_Parameter;
 		bytes = kmem_cache_alloc(tfa->cachep, GFP_KERNEL);
 		if (!bytes) {
 			pr_err("%s: kmem alloc for bytes fail \n", __func__);
@@ -1791,7 +1839,7 @@ enum Tfa98xx_Error dsp_msg_read(struct tfa_device *tfa, int length24, unsigned c
 		int idx = 0;
 
 		/* convert 32 bit LE to 24 bit BE */
-		for (i = 0; i < length; i += 4) {
+		for (i = 0; i + 3 < length && idx + 2 < length24; i += 4) {
 			bytes24[idx++] = bytes[i + 2];
 			bytes24[idx++] = bytes[i + 1];
 			bytes24[idx++] = bytes[i + 0];
@@ -1964,6 +2012,12 @@ enum Tfa98xx_Error
 	int num_bytes;
 	int *p;
 
+	if (!tfa || !tfa->cachep || !pValues || num_words <= 0)
+		return Tfa98xx_Error_Bad_Parameter;
+	burst_size = ROUND_DOWN(min_t(int, tfa->buffer_size, (int)PAGE_SIZE), bytes_per_word);
+	if (burst_size <= 0)
+		return Tfa98xx_Error_Bad_Parameter;
+
 	bytes = (unsigned char *)kmem_cache_alloc(tfa->cachep, GFP_KERNEL);
 	if (bytes == NULL)
 		return Tfa98xx_Error_Fail;
@@ -1985,7 +2039,7 @@ enum Tfa98xx_Error
 		goto tfa98xx_dsp_read_mem_exit;
 
 	for (; num_bytes > 0;) {
-		burst_size = ROUND_DOWN(tfa->buffer_size, bytes_per_word);
+		burst_size = ROUND_DOWN(min_t(int, tfa->buffer_size, (int)PAGE_SIZE), bytes_per_word);
 		if (num_bytes < burst_size)
 			burst_size = num_bytes;
 
@@ -2093,6 +2147,9 @@ enum Tfa98xx_Error tfa_dsp_cmd_id_write(struct tfa_device *tfa,
 	unsigned char *buffer;
 	int nr = 0;
 
+	if (!tfa || !tfa->cachep || num_bytes < 0 ||
+	    num_bytes > (int)(PAGE_SIZE - 3) || (num_bytes > 0 && !data))
+		return Tfa98xx_Error_Bad_Parameter;
 	buffer = kmem_cache_alloc(tfa->cachep, GFP_KERNEL);
 	if (buffer == NULL)
 		return Tfa98xx_Error_Fail;
@@ -2127,7 +2184,7 @@ enum Tfa98xx_Error tfa_dsp_cmd_id_write_read(struct tfa_device *tfa,
 		return Tfa98xx_Error_Fail;
 	}
 
-	if ((tfa->is_probus_device) && (tfa->cnt->ndev == 1) &&
+	if ((tfa->is_probus_device) && tfa->cnt && (tfa->cnt->ndev == 1) &&
 		(param_id == SB_PARAM_GET_RE25C ||
 			param_id == SB_PARAM_GET_LSMODEL ||
 			param_id == SB_PARAM_GET_ALGO_PARAMS)) {
@@ -2240,7 +2297,7 @@ enum Tfa98xx_Error
 	else {
 		/* for tfa1 check if we have clock */
 		if (tfa->tfa_family == 1) {
-			int status;
+			int status = 0;
 			tfa98xx_dsp_system_stable(tfa, &status);
 			if (!status) {
 				get_hw_features_from_cnt(tfa, features);
@@ -2273,7 +2330,7 @@ enum Tfa98xx_Error
 	else {
 		/* for tfa1 check if we have clock */
 		if (tfa->tfa_family == 1) {
-			int status;
+			int status = 0;
 			tfa98xx_dsp_system_stable(tfa, &status);
 			if (!status) {
 				get_sw_features_from_cnt(tfa, features);
@@ -2323,6 +2380,8 @@ enum Tfa98xx_Error tfa98xx_dsp_support_drc(struct tfa_device *tfa, int *pbSuppor
 {
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
 
+	if (!tfa || !pbSupportDrc)
+		return Tfa98xx_Error_Bad_Parameter;
 	*pbSupportDrc = 0;
 
 	if (tfa->in_use == 0)
@@ -2360,7 +2419,8 @@ enum Tfa98xx_Error
 	int featureBits[2] = { 0, 0 };
 	enum Tfa98xx_Error error = Tfa98xx_Error_Ok;
 
-	_ASSERT(pbSupportFramework != 0);
+	if (!tfa || !pbSupportFramework)
+		return Tfa98xx_Error_Bad_Parameter;
 
 	if (tfa->in_use == 0)
 		return Tfa98xx_Error_NotOpen;
@@ -2700,7 +2760,7 @@ int tfa_read_reg(struct tfa_device *tfa, const uint16_t bf)
 enum Tfa98xx_Error tfa_cf_powerup(struct tfa_device *tfa)
 {
 	enum Tfa98xx_Error err = Tfa98xx_Error_Ok;
-	int tries, status;
+	int tries, status = 0;
 
 	/* power on the sub system */
 	TFA_SET_BF_VOLATILE(tfa, PWDN, 0);
@@ -3181,7 +3241,7 @@ enum Tfa98xx_Error tfaRunUnmute(struct tfa_device *tfa)
 
 static void individual_calibration_results(struct tfa_device *tfa)
 {
-	int value_P, value_S;
+	int value_P = 0, value_S = 0;
 
 	/* Read the calibration result in xmem (529=primary channel) (530=secondary channel) */
 	mem_read(tfa, 529, 1, &value_P);
@@ -3548,7 +3608,7 @@ int tfa_reset(struct tfa_device *tfa)
 				else
 					state = TFA_GET_BF(tfa, MANSTATE);
 				if (state < 0) {
-					return err;
+					return (enum Tfa98xx_Error)(-state);
 				}
 
 				/* Check for MANSTATE=Powerdown (0) */
@@ -3579,7 +3639,8 @@ enum Tfa98xx_Error
 	const int bytes2write = num_bytes + 1;
 	unsigned char *write_data;
 
-	if (num_bytes > TFA2_MAX_PARAM_SIZE)
+	if (!tfa || !tfa->cachep || num_bytes < 0 ||
+	    num_bytes > TFA2_MAX_PARAM_SIZE || (num_bytes > 0 && !data))
 		return Tfa98xx_Error_Bad_Parameter;
 
 	write_data = (unsigned char *)kmem_cache_alloc(tfa->cachep, GFP_KERNEL);
@@ -3614,7 +3675,7 @@ enum Tfa98xx_Error tfa_dsp_get_calibration_impedance(struct tfa_device *tfa)
 		pr_debug("Getting calibration values from MTP\n");
 
 		if ((tfa->rev & 0xFF) == 0x88) {
-			for (i = 0; i < spkr_count; i++) {
+			for (i = 0; i < spkr_count && (size_t)i < ARRAY_SIZE(tfa->mohm); i++) {
 				if (i == 0)
 					tfa->mohm[i] = tfa_dev_mtp_get(tfa, TFA_MTP_RE25_PRIM);
 				else
@@ -3661,11 +3722,13 @@ enum Tfa98xx_Error tfa_dsp_get_calibration_impedance(struct tfa_device *tfa)
 		}
 		
 		/* SoftDSP interface differs from hw-dsp interfaces */
-		if (tfa->is_probus_device && tfa->cnt->ndev > 1) {
+		if (tfa->is_probus_device && tfa->cnt && tfa->cnt->ndev > 1) {
 			spkr_count = tfa->cnt->ndev;
 		}
+		if (spkr_count > (int)ARRAY_SIZE(data))
+			spkr_count = (int)ARRAY_SIZE(data);
 
-		if (1 == calibrateDone) {
+		if (1 == calibrateDone && spkr_count > 0) {
 			nr_bytes = spkr_count * 3;
 			error = tfa_dsp_cmd_id_write_read(tfa, MODULE_SPEAKERBOOST, SB_PARAM_GET_RE25C, nr_bytes, bytes);
 			if (error == Tfa98xx_Error_Ok) {
@@ -3691,7 +3754,7 @@ enum Tfa98xx_Error tfa_dsp_get_calibration_impedance(struct tfa_device *tfa)
 			}
 		}
 	} else {
-		for(i=0; i<spkr_count; i++) {
+		for (i = 0; i < spkr_count && (size_t)i < ARRAY_SIZE(tfa->mohm); i++) {
 			tfa->mohm[i] = 0;
 		}
 		pr_err("Please run calibration command first.\n");
@@ -4163,7 +4226,9 @@ int tfa_dev_mtp_get(struct tfa_device *tfa, enum tfa_mtp item)
 				value = TFA_GET_BF(tfa, R25C);
 		}
 		else {
-			reg_read(tfa, 0x83, (unsigned short*)&value);
+			unsigned short regval = 0;
+			if (reg_read(tfa, 0x83, &regval) == Tfa98xx_Error_Ok)
+				value = regval;
 		}
 		break;
 	case TFA_MTP_RE25_SEC:
