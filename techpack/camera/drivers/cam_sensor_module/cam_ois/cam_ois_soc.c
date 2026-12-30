@@ -102,19 +102,21 @@ int cam_ois_driver_soc_init(struct cam_ois_ctrl_t *o_ctrl)
 	if (o_ctrl->ois_device_type == MSM_CAMERA_PLATFORM_DEVICE) {
 		rc = of_property_read_u32(of_node, "cci-master",
 			&o_ctrl->cci_i2c_master);
-		if (rc < 0) {
-			CAM_DBG(CAM_OIS, "failed rc %d", rc);
-			return rc;
+		if (rc < 0 || o_ctrl->cci_i2c_master >= MASTER_MAX) { /* COS17_R10_W2_CAM_OIS_SOC_FIX */
+			CAM_DBG(CAM_OIS, "failed rc %d master %d", rc,
+				o_ctrl->cci_i2c_master);
+			return rc < 0 ? rc : -EINVAL;
 		}
 
 		of_parent = of_get_parent(of_node);
-		if (of_property_read_u32(of_parent, "cell-index",
+		if (!of_parent || of_property_read_u32(of_parent, "cell-index",
 				&o_ctrl->cci_num) < 0)
 			/* Set default master 0 */
 			o_ctrl->cci_num = CCI_DEVICE_0;
+		of_node_put(of_parent);
 
 		o_ctrl->io_master_info.cci_client->cci_device = o_ctrl->cci_num;
-		CAM_DBG(CAM_OIS, "cci-device %d", o_ctrl->cci_num, rc);
+		CAM_DBG(CAM_OIS, "cci-device %d", o_ctrl->cci_num);
 
 	}
 
