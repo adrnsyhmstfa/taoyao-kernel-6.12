@@ -97,19 +97,23 @@ EXPORT_SYMBOL(swr_device_handle_interrupt);
  */
 void swr_remove_device(struct swr_device *swr_dev)
 {
-	struct swr_device *swr_dev_loop, *safe;
+	struct swr_device *swr_dev_loop, *safe; /* COS17_R9_W4_SOUNDWIRE_FIX */
 
+	if (!swr_dev || !swr_dev->master)
+		return;
 	/*
 	 * master still has reference to all nodes and deletes
 	 * at platform_unregister, so need to init the deleted
 	 * entry
 	 */
+	mutex_lock(&swr_dev->master->mlock);
 	list_for_each_entry_safe(swr_dev_loop, safe,
 				 &swr_dev->master->devices,
 				 dev_list) {
 		if (swr_dev == swr_dev_loop)
 			list_del_init(&swr_dev_loop->dev_list);
 	}
+	mutex_unlock(&swr_dev->master->mlock);
 }
 EXPORT_SYMBOL(swr_remove_device);
 
@@ -492,12 +496,15 @@ int swr_get_logical_dev_num(struct swr_device *dev, u64 dev_id,
 			u8 *dev_num)
 {
 	int ret = 0;
-	struct swr_master *master = dev->master;
+	struct swr_master *master;
 
-	if (!master) {
-		pr_err("%s: Master is NULL\n", __func__);
+	if (!dev || !dev->master || !dev_num) {
+		pr_err("%s: Invalid arguments\n", __func__);
 		return -EINVAL;
 	}
+	master = dev->master;
+	if (!master->get_logical_dev_num)
+		return -EINVAL;
 	mutex_lock(&master->mlock);
 	ret = master->get_logical_dev_num(master, dev_id, dev_num);
 	mutex_unlock(&master->mlock);
@@ -541,12 +548,13 @@ EXPORT_SYMBOL(swr_init_port_params);
 int swr_device_wakeup_vote(struct swr_device *dev)
 {
 	int ret = 0;
-	struct swr_master *master = dev->master;
+	struct swr_master *master;
 
-	if (!master) {
-		pr_err("%s: Master is NULL\n", __func__);
+	if (!dev || !dev->master) {
+		pr_err("%s: dev or master is NULL\n", __func__);
 		return -EINVAL;
 	}
+	master = dev->master;
 	mutex_lock(&master->mlock);
 	if (master->device_wakeup_vote)
 		master->device_wakeup_vote(master);
@@ -569,12 +577,13 @@ EXPORT_SYMBOL(swr_device_wakeup_vote);
 int swr_device_wakeup_unvote(struct swr_device *dev)
 {
 	int ret = 0;
-	struct swr_master *master = dev->master;
+	struct swr_master *master;
 
-	if (!master) {
-		pr_err("%s: Master is NULL\n", __func__);
+	if (!dev || !dev->master) {
+		pr_err("%s: dev or master is NULL\n", __func__);
 		return -EINVAL;
 	}
+	master = dev->master;
 	mutex_lock(&master->mlock);
 	if (master->device_wakeup_unvote)
 		master->device_wakeup_unvote(master);
@@ -600,10 +609,11 @@ EXPORT_SYMBOL(swr_device_wakeup_unvote);
 int swr_read(struct swr_device *dev, u8 dev_num, u16 reg_addr,
 	     void *buf, u32 len)
 {
-	struct swr_master *master = dev->master;
+	struct swr_master *master;
 
-	if (!master)
+	if (!dev || !dev->master || !dev->master->read)
 		return -EINVAL;
+	master = dev->master;
 	return master->read(master, dev_num, reg_addr, buf, len);
 }
 EXPORT_SYMBOL(swr_read);
@@ -657,10 +667,11 @@ EXPORT_SYMBOL(swr_bulk_write);
 int swr_write(struct swr_device *dev, u8 dev_num, u16 reg_addr,
 	      const void *buf)
 {
-	struct swr_master *master = dev->master;
+	struct swr_master *master;
 
-	if (!master)
+	if (!dev || !dev->master || !dev->master->write)
 		return -EINVAL;
+	master = dev->master;
 
 	if (dev->group_id) {
 		if (master->gr_sid != dev_num) {
@@ -866,7 +877,7 @@ static void swr_match_ctrl_to_boardinfo(struct swr_master *master,
 	swr = swr_new_device(master, bi);
 	if (!swr)
 		dev_err(&master->dev, "can't create new device for %s\n",
-			bi->swr_slave->name);
+			bi->name);
 }
 
 /**
@@ -947,9 +958,11 @@ static int __unregister(struct device *dev, void *null)
  */
 void swr_unregister_master(struct swr_master *master)
 {
-	int dummy;
+	int dummy, i;
 	struct swr_master *m_ctrl;
 
+	if (!master)
+		return;
 	mutex_lock(&swr_lock);
 	m_ctrl = idr_find(&master_idr, master->bus_num);
 	mutex_unlock(&swr_lock);
@@ -957,7 +970,7 @@ void swr_unregister_master(struct swr_master *master)
 		return;
 
 	mutex_lock(&board_lock);
-	list_del(&master->list);
+	list_del_init(&master->list);
 	mutex_unlock(&board_lock);
 
 	/* free bus id */
@@ -966,6 +979,15 @@ void swr_unregister_master(struct swr_master *master)
 	mutex_unlock(&swr_lock);
 
 	dummy = device_for_each_child(&master->dev, NULL, __unregister);
+	mutex_lock(&master->mlock);
+	if (master->port_txn) {
+		for (i = 0; i < master->last_tid; i++)
+			kfree(master->port_txn[i]);
+		kfree(master->port_txn);
+		master->port_txn = NULL;
+		master->last_tid = 0;
+	}
+	mutex_unlock(&master->mlock);
 	device_unregister(&master->dev);
 }
 EXPORT_SYMBOL(swr_unregister_master);
@@ -983,6 +1005,8 @@ int swr_register_master(struct swr_master *master)
 	int id;
 	int status = 0;
 
+	if (!master)
+		return -EINVAL;
 	mutex_lock(&swr_lock);
 	id = of_alias_get_id(master->dev.of_node, "swr");
 
@@ -1000,17 +1024,22 @@ int swr_register_master(struct swr_master *master)
 	master->dev.bus = &soundwire_type;
 	master->dev.type = &swr_master_type;
 	mutex_init(&master->mlock);
-	status = device_register(&master->dev);
-	if (status < 0)
-		goto done;
-
 	INIT_LIST_HEAD(&master->devices);
+	INIT_LIST_HEAD(&master->list);
+	status = device_register(&master->dev);
+	if (status < 0) {
+		put_device(&master->dev);
+		goto done;
+	}
+
 	pr_debug("%s: SWR master registered successfully %s\n",
 		__func__, dev_name(&master->dev));
 	return 0;
 
 done:
+	mutex_lock(&swr_lock);
 	idr_remove(&master_idr, master->bus_num);
+	mutex_unlock(&swr_lock);
 	return status;
 }
 EXPORT_SYMBOL(swr_register_master);
@@ -1044,12 +1073,12 @@ static int swr_device_match(struct device *dev, struct device_driver *driver)
 	struct swr_driver *drv = to_swr_driver(driver);
 
 	if (!drv)
-		return -EINVAL;
+		return 0;
 
 	if (dev->type == &swr_dev_type) {
 		swr_dev = to_swr_device(dev);
 		if (!swr_dev)
-			return -EINVAL;
+			return 0;
 	} else {
 		return 0;
 	}
@@ -1154,11 +1183,14 @@ static int __init soundwire_init(void)
 	int retval;
 
 	retval = bus_register(&soundwire_type);
-	if (!retval)
-		retval = device_register(&soundwire_dev);
-
 	if (retval)
+		return retval;
+
+	retval = device_register(&soundwire_dev);
+	if (retval) {
+		put_device(&soundwire_dev);
 		bus_unregister(&soundwire_type);
+	}
 
 	return retval;
 }
