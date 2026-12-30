@@ -1911,6 +1911,14 @@ static void mi_dsi_panel_set_local_hbm(struct dsi_panel *panel, int value)
 	bool l9 = mi_dsi_panel_is_l9(mi_cfg);
 	int type;
 
+	/* Avoid redundant DCS writes that cause visible OLED flicker */
+	if (mi_cfg->feature_val[DISP_FEATURE_LOCAL_HBM] == value &&
+	    (value == LOCAL_HBM_OFF_TO_NORMAL ||
+	     value == LOCAL_HBM_NORMAL_WHITE_1000NIT)) {
+		DISP_DEBUG("LOCAL_HBM state %d already active, skip\n", value);
+		return;
+	}
+
 	switch (value) {
 	case LOCAL_HBM_OFF_TO_NORMAL:
 		if (mi_cfg->feature_val[DISP_FEATURE_HBM] == FEATURE_ON) {
