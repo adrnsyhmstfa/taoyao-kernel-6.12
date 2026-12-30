@@ -288,7 +288,7 @@ static enum Tfa98xx_Error tfaContWriteVstep(struct tfa_device *tfa, TfaVolumeSte
 	enum Tfa98xx_Error err;
 	unsigned short vol;
 
-	if (vstep < vp->vsteps) {
+	if (vstep >= 0 && vstep < vp->vsteps) {
 		/* vol = (unsigned short)(voldB / (-0.5f)); */
 		vol = (unsigned short)(-2 * float_to_int(*((uint32_t *)&vp->vstep[vstep].attenuation)));
 		if (vol > 255)	/* restricted to 8 bits */
@@ -393,8 +393,13 @@ static enum Tfa98xx_Error tfaContWriteVstepMax2_One(struct tfa_device *tfa, stru
 	uint8_t cmdid[3];
 	int use_partial_coeff = 0;
 
+	if (len < 0 || len > (int)(PAGE_SIZE - 3))
+		return Tfa98xx_Error_Bad_Parameter;
 	if (enable_partial_update) {
-		if (new_msg->MessageType != old_msg->MessageType) {
+		if (!old_msg || len <= 3 ||
+		    len > (int)(PAGE_SIZE - sizeof(struct tfa_partial_msg_block) - 3)) {
+			enable_partial_update = 0;
+		} else if (new_msg->MessageType != old_msg->MessageType) {
 			pr_debug("Message type differ - Disable Partial Update\n");
 			enable_partial_update = 0;
 		}
@@ -547,7 +552,7 @@ static enum Tfa98xx_Error tfaContWriteVstepMax2(struct tfa_device *tfa, TfaVolum
 	TfaBitfield_t bitF;
 	int i, nrMessages, enp = tfa->partial_enable;
 
-	if (vstep_idx >= vp->NrOfVsteps) {
+	if (vstep_idx < 0 || vstep_idx >= vp->NrOfVsteps) {
 		pr_debug("Volumestep %d is not available \n", vstep_idx);
 		return Tfa98xx_Error_Bad_Parameter;
 	}
@@ -627,6 +632,8 @@ enum Tfa98xx_Error tfaContWriteDrcFile(struct tfa_device *tfa, int size, uint8_t
 	enum Tfa98xx_Error err = Tfa98xx_Error_Ok;
 	uint8_t *msg = NULL;
 
+	if (!tfa || !tfa->cachep || !data || size < 3 || size > (int)PAGE_SIZE)
+		return Tfa98xx_Error_Bad_Parameter;
 	msg = kmem_cache_alloc(tfa->cachep, GFP_KERNEL);
 	if (msg == NULL)
 		return Tfa98xx_Error_Fail;
@@ -661,12 +668,15 @@ enum Tfa98xx_Error tfaContWriteDrcFile(struct tfa_device *tfa, int size, uint8_t
 enum Tfa98xx_Error tfaContWriteFile(struct tfa_device *tfa, TfaFileDsc_t *file, int vstep_idx, int vstep_msg_idx)
 {
 	enum Tfa98xx_Error err = Tfa98xx_Error_Ok;
-	TfaHeader_t *hdr = (TfaHeader_t *)file->data;
+	TfaHeader_t *hdr;
 	TfaHeaderType_t type;
 	int size, i;
 	char subVerString[8] = { 0 };
 	int subversion = 0;
 
+	if (!tfa || !file)
+		return Tfa98xx_Error_Bad_Parameter;
+	hdr = (TfaHeader_t *)file->data;
 	if (tfa->verbose) {
 		tfaContShowHeader(hdr);
 	}
@@ -724,6 +734,8 @@ enum Tfa98xx_Error tfaContWriteFile(struct tfa_device *tfa, TfaFileDsc_t *file, 
 
 	switch (type) {
 	case msgHdr: /* generic DSP message */
+		if (hdr->size < sizeof(TfaMsgFile_t))
+			return Tfa98xx_Error_Bad_Parameter;
 		size = hdr->size - sizeof(TfaMsgFile_t);
 		err = dsp_msg(tfa, size, (const char *)((TfaMsgFile_t *)hdr)->data);
 		break;
@@ -738,18 +750,24 @@ enum Tfa98xx_Error tfaContWriteFile(struct tfa_device *tfa, TfaFileDsc_t *file, 
 	case speakerHdr:
 		if (tfa->tfa_family == 2) {
 			/* Remove header and xml_id */
+			if (hdr->size < sizeof(struct TfaSpkHeader) + sizeof(struct TfaFWVer))
+				return Tfa98xx_Error_Bad_Parameter;
 			size = hdr->size - sizeof(struct TfaSpkHeader) - sizeof(struct TfaFWVer);
 
 			err = dsp_msg(tfa, size,
 				(const char *)(((TfaSpeakerFile_t *)hdr)->data + (sizeof(struct TfaFWVer))));
 		}
 		else {
+			if (hdr->size < sizeof(TfaSpeakerFile_t))
+				return Tfa98xx_Error_Bad_Parameter;
 			size = hdr->size - sizeof(TfaSpeakerFile_t);
 			err = tfa98xx_dsp_write_speaker_parameters(tfa, size,
 				(const unsigned char *)((TfaSpeakerFile_t *)hdr)->data);
 		}
 		break;
 	case presetHdr:
+		if (hdr->size < sizeof(TfaPreset_t))
+			return Tfa98xx_Error_Bad_Parameter;
 		size = hdr->size - sizeof(TfaPreset_t);
 		err = tfa98xx_dsp_write_preset(tfa, size, (const unsigned char *)((TfaPreset_t *)hdr)->data);
 		break;
@@ -757,16 +775,22 @@ enum Tfa98xx_Error tfaContWriteFile(struct tfa_device *tfa, TfaFileDsc_t *file, 
 		err = tfa_cont_write_filterbank(tfa, ((TfaEqualizerFile_t *)hdr)->filter);
 		break;
 	case patchHdr:
+		if (hdr->size < sizeof(TfaPatch_t))
+			return Tfa98xx_Error_Bad_Parameter;
 		size = hdr->size - sizeof(TfaPatch_t); // size is total length
 		err = tfa_dsp_patch(tfa, size, (const unsigned char *)((TfaPatch_t *)hdr)->data);
 		break;
 	case configHdr:
+		if (hdr->size < sizeof(TfaConfig_t))
+			return Tfa98xx_Error_Bad_Parameter;
 		size = hdr->size - sizeof(TfaConfig_t);
 		err = tfa98xx_dsp_write_config(tfa, size, (const unsigned char *)((TfaConfig_t *)hdr)->data);
 		break;
 	case drcHdr:
 		if (hdr->version[0] == TFA_DR3_VERSION) {
 			/* Size is total size - hdrsize(36) - xmlversion(3) */
+			if (hdr->size < sizeof(TfaDrc2_t))
+				return Tfa98xx_Error_Bad_Parameter;
 			size = hdr->size - sizeof(TfaDrc2_t);
 			err = tfaContWriteDrcFile(tfa, size, ((TfaDrc2_t *)hdr)->data);
 		}
@@ -870,9 +894,13 @@ int tfa_cnt_get_patch_version(struct tfa_device *tfa)
 		return -1;
 
 	patchdsc = tfa_cnt_get_dsc(tfa->cnt, dscPatch, tfa->dev_idx);
+	if (!patchdsc)
+		return -1;
 	patchdsc += 2; /* first the filename dsc and filesize, so skip them */
 	patchfile = (TfaPatch_t *)patchdsc;
 
+	if (patchfile->hdr.size < sizeof(TfaPatch_t) + 3)
+		return -1;
 	size = patchfile->hdr.size - sizeof(TfaPatch_t);
 	data = patchfile->data;
 
@@ -923,9 +951,11 @@ int tfa_cont_get_idx(struct tfa_device *tfa)
 	TfaDeviceList_t *dev = NULL;
 	int i;
 
+	if (!tfa || !tfa->cnt)
+		return -1;
 	for (i = 0; i < tfa->cnt->ndev; i++) {
 		dev = tfaContDevice(tfa->cnt, i);
-		if (dev->dev == tfa->slave_address)
+		if (dev && dev->dev == tfa->slave_address)
 			break;
 
 	}
@@ -1050,6 +1080,7 @@ static enum Tfa98xx_Error tfaRunWriteFilter(struct tfa_device *tfa, TfaContBiqua
 				pr_debug("Warning: XFilter settings are applied via msg file (ini filter[x] format is skipped).\n");
 			}
 			/* Dont exit with an error here, We could continue without problems */
+			bq->aa.index = saved_index;
 			return Tfa98xx_Error_Ok;
 		}
 
@@ -1228,8 +1259,8 @@ static void create_dsp_buffer_msg(struct tfa_device *tfa, TfaMsg_t *msg, char *b
 	buffer[nr++] = msg->cmdId[0];
 
 	/* Copy the data to the buffer */
-	for (i = 0; i < msg->msg_size; i++) {
-		buffer[nr++] = (uint8_t)((msg->data[i] >> 16) & 0xffff);
+	for (i = 0; i < msg->msg_size && i < MEMTRACK_MAX_WORDS; i++) {
+		buffer[nr++] = (uint8_t)((msg->data[i] >> 16) & 0xff);
 		buffer[nr++] = (uint8_t)((msg->data[i] >> 8) & 0xff);
 		buffer[nr++] = (uint8_t)(msg->data[i] & 0xff);
 	}
@@ -1460,7 +1491,7 @@ enum Tfa98xx_Error tfa_write_filters(struct tfa_device *tfa, int prof_idx)
 	enum Tfa98xx_Error err = Tfa98xx_Error_Ok;
 	TfaProfileList_t *prof = tfaContGetDevProfList(tfa->cnt, tfa->dev_idx, prof_idx);
 	unsigned int i;
-	int status;
+	int status = 0;
 
 	if (!prof) {
 		return Tfa98xx_Error_Bad_Parameter;
@@ -1580,7 +1611,7 @@ static enum Tfa98xx_Error get_sample_rate_info(struct tfa_device *tfa, TfaProfil
 	for (i = 0; i < previous_prof->length; i++) {
 		/* Search for the default section */
 		if (i == 0) {
-			while (previous_prof->list[i].type != dscDefault && i < previous_prof->length) {
+			while (i < previous_prof->length && previous_prof->list[i].type != dscDefault) {
 				i++;
 			}
 			i++;
@@ -1657,7 +1688,7 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 	char buffer[(MEMTRACK_MAX_WORDS * 4) + 4] = { 0 }; //every word requires 3 or 4 bytes, and 3 or 4 is the msg
 	unsigned int i, k = 0, j = 0, tries = 0;
 	TfaFileDsc_t *file;
-	int size = 0, ready, fs_previous_profile = 8; /* default fs is 48kHz*/
+	int size = 0, ready = 0, fs_previous_profile = 8; /* default fs is 48kHz*/
 
 	if (!prof || !previous_prof) {
 		pr_err("Error trying to get the (previous) swprofile \n");
@@ -1729,7 +1760,7 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 	for (i = 0; i < previous_prof->length; i++) {
 		/* Search for the default section */
 		if (i == 0) {
-			while (previous_prof->list[i].type != dscDefault && i < previous_prof->length) {
+			while (i < previous_prof->length && previous_prof->list[i].type != dscDefault) {
 				i++;
 			}
 			i++;
@@ -1812,7 +1843,7 @@ enum Tfa98xx_Error tfaContWriteProfile(struct tfa_device *tfa, int prof_idx, int
 			for (i = 0; i < previous_prof->length; i++) {
 				/* Search for the default section */
 				if (i == 0) {
-					while (previous_prof->list[i].type != dscDefault && i < previous_prof->length) {
+					while (i < previous_prof->length && previous_prof->list[i].type != dscDefault) {
 						i++;
 					}
 					i++;
@@ -2022,6 +2053,8 @@ int tfa_cnt_get_app_name(struct tfa_device *tfa, char *name)
 	unsigned int i;
 	int len = 0;
 
+	if (!tfa || !tfa->cnt || !name)
+		return 0;
 	for (i = 0; i < sizeof(tfa->cnt->application); i++) {
 		if (isalnum(tfa->cnt->application[i])) /* copy char if valid */
 			name[len++] = tfa->cnt->application[i];
@@ -2042,7 +2075,7 @@ int tfaContGetCalProfile(struct tfa_device *tfa)
 {
 	int prof, cal_idx = -2;
 
-	if ((tfa->dev_idx < 0) || (tfa->dev_idx >= tfa->cnt->ndev))
+	if (!tfa || !tfa->cnt || (tfa->dev_idx < 0) || (tfa->dev_idx >= tfa->cnt->ndev))
 		return -1;
 
 	/* search for the calibration profile in the list of profiles */
@@ -2062,7 +2095,7 @@ int tfaContGetCalProfile(struct tfa_device *tfa)
  */
 int tfaContIsTapProfile(struct tfa_device *tfa, int prof_idx)
 {
-	if ((tfa->dev_idx < 0) || (tfa->dev_idx >= tfa->cnt->ndev))
+	if (!tfa || !tfa->cnt || (tfa->dev_idx < 0) || (tfa->dev_idx >= tfa->cnt->ndev))
 		return -1;
 
 	/* Check if next profile is tap profile */
@@ -2103,6 +2136,8 @@ TfaProfileList_t *tfaContGet1stProfList(TfaContainer_t * cont)
 	int maxdev = 0;
 	TfaDeviceList_t *dev;
 
+	if (!cont)
+		return NULL;
 	// get nr of devlists
 	maxdev = cont->ndev;
 	// get last devlist
@@ -2126,6 +2161,8 @@ TfaLiveDataList_t *tfaContGet1stLiveDataList(TfaContainer_t * cont)
 	uint8_t *b = (uint8_t *)cont;
 	int maxdev, maxprof;
 
+	if (!cont)
+		return NULL;
 	// get nr of devlists+1
 	maxdev = cont->ndev;
 	// get nr of proflists
@@ -2133,6 +2170,8 @@ TfaLiveDataList_t *tfaContGet1stLiveDataList(TfaContainer_t * cont)
 
 	// get last devlist
 	dev = tfaContGetDevList(cont, maxdev - 1);
+	if (dev == NULL)
+		return NULL;
 	// the 1st livedata starts after the last device list
 	b = (uint8_t *)dev + sizeof(TfaDeviceList_t) +
 		dev->length * (sizeof(TfaDescPtr_t));
@@ -2194,7 +2233,11 @@ TfaProfileList_t* tfaContNextProfile(TfaProfileList_t* prof) {
  * return the next livedata
  */
 TfaLiveDataList_t* tfaContNextLiveData(TfaLiveDataList_t* livedata) {
-	TfaLiveDataList_t* nextlivedata = (TfaLiveDataList_t *)((char*)livedata + (livedata->length * 4) +
+	TfaLiveDataList_t *nextlivedata;
+
+	if (!livedata)
+		return NULL;
+	nextlivedata = (TfaLiveDataList_t *)((char*)livedata + (livedata->length * 4) +
 		sizeof(TfaLiveDataList_t) - 4);
 
 	if (nextlivedata->ID == TFA_LIVEDATAID)
@@ -2273,6 +2316,8 @@ void get_sw_features_from_cnt(struct tfa_device *tfa, int sw_feature_register[2]
 
 enum Tfa98xx_Error tfa98xx_factory_trimmer(struct tfa_device *tfa)
 {
+	if (!tfa || !tfa->dev_ops.factory_trimmer)
+		return Tfa98xx_Error_Not_Supported;
 	return (tfa->dev_ops.factory_trimmer)(tfa);
 }
 
@@ -2297,7 +2342,8 @@ enum Tfa98xx_Error tfa_set_filters(struct tfa_device *tfa, int prof_idx)
 
 		/* write all filter settings */
 		if (prof->list[i].type == dscFilter) {
-			if (tfaContWriteItem(tfa, &prof->list[i]) != Tfa98xx_Error_Ok)
+			err = tfaContWriteItem(tfa, &prof->list[i]);
+			if (err != Tfa98xx_Error_Ok)
 				return err;
 		}
 	}
