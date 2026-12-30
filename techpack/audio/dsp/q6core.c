@@ -126,12 +126,14 @@ done:
 	return ret;
 }
 
-static void q6core_destroy_uevent_kset(void)
+static void q6core_destroy_uevent_kset(void) /* COS17_R9_W3B_Q6CORE_FIX */
 {
+	mutex_lock(&kset_lock);
 	if (audio_uevent_kset) {
 		kset_unregister(audio_uevent_kset);
 		audio_uevent_kset = NULL;
 	}
+	mutex_unlock(&kset_lock);
 }
 
 /**
@@ -292,7 +294,7 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 
 	case APR_BASIC_RSP_RESULT:{
 
-		if (data->payload_size == 0) {
+		if (data->payload_size == 0 || !data->payload) {
 			pr_err("%s: APR_BASIC_RSP_RESULT No Payload ",
 					__func__);
 			return 0;
@@ -437,7 +439,7 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 		break;
 	}
 	case AVCS_CMDRSP_SHARED_MEM_MAP_REGIONS:
-		if (data->payload_size < sizeof(uint32_t)) {
+		if (!data->payload || data->payload_size < sizeof(uint32_t)) {
 			pr_err("%s: payload has invalid size %d\n",
 				__func__, data->payload_size);
 			return -EINVAL;
@@ -456,7 +458,7 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 		}
 		break;
 	case AVCS_CMDRSP_CREATE_LPASS_NPA_CLIENT:
-		if (data->payload_size < 2 * sizeof(uint32_t)) {
+		if (!data->payload || data->payload_size < 2 * sizeof(uint32_t)) {
 			pr_err("%s: payload has invalid size %d\n",
 				__func__, data->payload_size);
 			return -EINVAL;
@@ -464,13 +466,13 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 		payload1 = data->payload;
 		pr_debug("%s: AVCS_CMDRSP_CREATE_LPASS_NPA_CLIENT handle %d\n",
 			__func__, payload1[1]);
-		q6core_lcl.adsp_status = payload1[0];
+		q6core_lcl.adsp_status = -payload1[0];
 		q6core_lcl.npa_client_handle = payload1[1];
 		q6core_lcl.lpass_npa_rsc_rsp_rcvd = 1;
 		wake_up(&q6core_lcl.lpass_npa_rsc_wait);
 		break;
 	case AVCS_CMDRSP_ADSP_EVENT_GET_STATE:
-		if (data->payload_size < sizeof(uint32_t)) {
+		if (!data->payload || data->payload_size < sizeof(uint32_t)) {
 			pr_err("%s: payload has invalid size %d\n",
 				__func__, data->payload_size);
 			return -EINVAL;
@@ -485,7 +487,7 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 		wake_up(&q6core_lcl.bus_bw_req_wait);
 		break;
 	case AVCS_CMDRSP_GET_LICENSE_VALIDATION_RESULT:
-		if (data->payload_size < sizeof(uint32_t)) {
+		if (!data->payload || data->payload_size < sizeof(uint32_t)) {
 			pr_err("%s: payload has invalid size %d\n",
 				__func__, data->payload_size);
 			return -EINVAL;
@@ -517,7 +519,7 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 	case AVCS_CMD_RSP_LOAD_MODULES:
 		pr_debug("%s: Received AVCS_CMD_RSP_LOAD_MODULES\n",
 			 __func__);
-		if (!rsp_payload)
+		if (!rsp_payload || !data->payload)
 			return -EINVAL;
 		if (data->payload_size != ((sizeof(struct avcs_load_unload_modules_sec_payload)
 			* rsp_payload->num_modules) + sizeof(uint32_t))) {
@@ -532,7 +534,7 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 	default:
 		pr_err("%s: Message id from adsp core svc: 0x%x\n",
 			__func__, data->opcode);
-		if (generic_get_data) {
+		if (generic_get_data && data->payload) {
 			generic_get_data->valid = 1;
 			generic_get_data->size_in_ints =
 				data->payload_size/sizeof(int);
@@ -567,6 +569,9 @@ struct cal_block_data *cal_utils_get_cal_block_by_key(
 	struct cal_block_data           *cal_block = NULL;
 	struct audio_cal_info_metainfo  *metainfo;
 
+	if (!cal_type)
+		return NULL;
+
 	list_for_each_safe(ptr, next,
 		&cal_type->cal_blocks) {
 
@@ -574,6 +579,8 @@ struct cal_block_data *cal_utils_get_cal_block_by_key(
 			struct cal_block_data, list);
 		metainfo = (struct audio_cal_info_metainfo *)
 			cal_block->cal_info;
+		if (!metainfo)
+			continue;
 		if (metainfo->nKey != key) {
 			pr_debug("%s: metainfo key mismatch!!! found:%x, needed:%x\n",
 				__func__, metainfo->nKey, key);
@@ -591,6 +598,7 @@ static int q6core_send_get_avcs_fwk_ver_cmd(void)
 	int ret;
 
 	mutex_lock(&q6core_lcl.cmd_lock);
+	memset(&avcs_ver_cmd, 0, sizeof(avcs_ver_cmd));
 	avcs_ver_cmd.hdr_field =
 		APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD, APR_HDR_LEN(APR_HDR_SIZE),
 			      APR_PKT_VER);
@@ -630,7 +638,7 @@ static int q6core_send_get_avcs_fwk_ver_cmd(void)
 		 */
 		pr_err("%s: DSP returned error[%s]\n", __func__,
 		       adsp_err_get_err_str(-q6core_lcl.adsp_status));
-		ret = adsp_err_get_lnx_err_code(q6core_lcl.adsp_status);
+		ret = adsp_err_get_lnx_err_code(-q6core_lcl.adsp_status);
 		goto done;
 	}
 
@@ -831,6 +839,8 @@ int q6core_get_avcs_avs_build_version_info(
 		return ret;
 
 	cached_ver_info = q6core_lcl.q6core_avcs_ver_info.ver_info;
+	if (!cached_ver_info)
+		return -EINVAL;
 
 	*build_major_version =
 			cached_ver_info->avcs_fwk_version.build_major_version;
@@ -878,6 +888,13 @@ int32_t core_set_license(uint32_t key, uint32_t module_id)
 		goto cal_data_unlock;
 	}
 
+	if (cal_block->cal_data.size >
+	    U16_MAX - sizeof(struct avcs_cmd_set_license) - 3) {
+		pr_err("%s: license size %zu exceeds APR limit\n",
+		       __func__, cal_block->cal_data.size);
+		rc = -EINVAL;
+		goto cal_data_unlock;
+	}
 	packet_size = sizeof(struct avcs_cmd_set_license) +
 					cal_block->cal_data.size;
 	/*round up total packet_size to next 4 byte boundary*/
@@ -962,6 +979,7 @@ int32_t core_get_license_status(uint32_t module_id)
 	get_lvr_cmd.hdr.opcode = AVCS_CMD_GET_LICENSE_VALIDATION_RESULT;
 	get_lvr_cmd.id = module_id;
 
+	q6core_lcl.cmd_resp_received_flag &= ~(FLAG_CMDRSP_LICENSE_RESULT);
 	ret = apr_send_pkt(q6core_lcl.core_handle_q, (uint32_t *) &get_lvr_cmd);
 	if (ret < 0) {
 		pr_err("%s: license_validation request failed, err %d\n",
@@ -969,8 +987,6 @@ int32_t core_get_license_status(uint32_t module_id)
 		ret = -EREMOTE;
 		goto fail_cmd;
 	}
-
-	q6core_lcl.cmd_resp_received_flag &= ~(FLAG_CMDRSP_LICENSE_RESULT);
 	mutex_unlock(&(q6core_lcl.cmd_lock));
 	ret = wait_event_timeout(q6core_lcl.cmd_req_wait,
 			(q6core_lcl.cmd_resp_received_flag ==
@@ -1087,6 +1103,13 @@ int32_t q6core_avcs_load_unload_modules(struct avcs_load_unload_modules_payload
 	}
 	mutex_lock(&(q6core_lcl.cmd_lock));
 	num_modules = payload->num_modules;
+	if (num_modules <= 0 ||
+	    num_modules > (int)((U16_MAX - sizeof(struct avcs_cmd_dynamic_modules)) /
+	    sizeof(struct avcs_load_unload_modules_sec_payload))) {
+		pr_err("%s: invalid num_modules %d\n", __func__, num_modules);
+		mutex_unlock(&(q6core_lcl.cmd_lock));
+		return -EINVAL;
+	}
 	ocm_core_open();
 
 	if (q6core_lcl.core_handle_q == NULL) {
@@ -1172,6 +1195,7 @@ int32_t q6core_avcs_load_unload_modules(struct avcs_load_unload_modules_payload
 	} else {
 		if (mod->hdr.opcode == AVCS_CMD_LOAD_MODULES)
 			memcpy(payload, rsp_payload, payload_size);
+		ret = 0;
 	}
 done:
 	kfree(mod);
@@ -1283,7 +1307,7 @@ int q6core_create_lpass_npa_client(uint32_t node_id, char *client_name,
 						&create_lpass_npa_client;
 	int ret = 0;
 
-	if (!client_name) {
+	if (!client_name || !client_handle) {
 		pr_err("%s: Invalid params\n", __func__);
 		return -EINVAL;
 	}
@@ -1481,6 +1505,9 @@ int q6core_map_memory_regions(phys_addr_t *buf_add, uint32_t mempool_id,
 	int i = 0;
 	int cmd_size = 0;
 
+	if (!buf_add || !bufsz || !map_handle || !bufcnt || bufcnt > 0xFF)
+		return -EINVAL;
+
 	cmd_size = sizeof(struct avs_cmd_shared_mem_map_regions)
 			+ sizeof(struct avs_shared_map_region_payload)
 			* bufcnt;
@@ -1574,6 +1601,9 @@ int q6core_map_mdf_memory_regions(uint64_t *buf_add, uint32_t mempool_id,
 	int ret = 0;
 	int i = 0;
 	int cmd_size = 0;
+
+	if (!buf_add || !bufsz || !map_handle || !bufcnt || bufcnt > 0xFF)
+		return -EINVAL;
 
 	mutex_lock(&q6core_lcl.cmd_lock);
 
@@ -1720,6 +1750,9 @@ int q6core_map_mdf_shared_memory(uint32_t map_handle, uint64_t *buf_add,
 	int i = 0;
 	int cmd_size = 0;
 
+	if (!buf_add || !bufsz || !bufcnt || bufcnt > 0xFF)
+		return -EINVAL;
+
 	mutex_lock(&q6core_lcl.cmd_lock);
 	cmd_size = sizeof(struct avs_cmd_map_mdf_shared_memory)
 			+ sizeof(struct avs_shared_map_region_payload)
@@ -1787,7 +1820,8 @@ int q6core_map_mdf_shared_memory(uint32_t map_handle, uint64_t *buf_add,
 	 * will map the memory with remote DSP when it is ready. HLOS should
 	 * not treat APR_ENOTREADY as an error.
 	 */
-	if (q6core_lcl.adsp_status != -APR_ENOTREADY) {
+	if (q6core_lcl.adsp_status < 0 &&
+	    q6core_lcl.adsp_status != -APR_ENOTREADY) {
 		pr_err("%s: DSP returned error %d\n",
 			__func__, q6core_lcl.adsp_status);
 		ret = q6core_lcl.adsp_status;
@@ -1841,8 +1875,10 @@ static int q6core_dereg_all_custom_topologies(void)
 	if (!ret) {
 		pr_err("%s: wait_event timeout for Deregister topologies\n",
 			__func__);
+		ret = -ETIMEDOUT;
 		goto done;
 	}
+	ret = 0;
 done:
 	return ret;
 }
@@ -1882,6 +1918,8 @@ static int q6core_send_custom_topologies(void)
 		}
 	}
 
+	if (!q6core_lcl.cal_data[CUST_TOP_CAL])
+		return -EINVAL;
 	memset(&reg_top, 0, sizeof(reg_top));
 	mutex_lock(&q6core_lcl.cal_data[CUST_TOP_CAL]->lock);
 	mutex_lock(&q6core_lcl.cmd_lock);
@@ -1947,8 +1985,10 @@ static int q6core_send_custom_topologies(void)
 	if (!ret) {
 		pr_err("%s: wait_event timeout for Register topologies\n",
 			__func__);
+		ret = -ETIMEDOUT;
 		goto unmap;
 	}
+	ret = 0;
 
 	if (q6core_lcl.adsp_status < 0)
 		ret = q6core_lcl.adsp_status;
@@ -2258,11 +2298,13 @@ int __init core_init(void)
 
 void core_exit(void)
 {
-	mutex_destroy(&q6core_lcl.cmd_lock);
-	mutex_destroy(&q6core_lcl.ver_lock);
+	platform_driver_unregister(&q6core_driver);
 	q6core_delete_cal_data();
 	q6core_destroy_uevent_kset();
-	platform_driver_unregister(&q6core_driver);
+	kfree(q6core_lcl.q6core_avcs_ver_info.ver_info);
+	q6core_lcl.q6core_avcs_ver_info.ver_info = NULL;
+	mutex_destroy(&q6core_lcl.cmd_lock);
+	mutex_destroy(&q6core_lcl.ver_lock);
 }
 MODULE_DESCRIPTION("ADSP core driver");
 MODULE_LICENSE("GPL v2");
