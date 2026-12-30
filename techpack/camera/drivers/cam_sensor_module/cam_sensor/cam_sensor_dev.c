@@ -461,9 +461,19 @@ static void cam_sensor_component_unbind(struct device *dev,
 	mutex_unlock(&(s_ctrl->cam_sensor_mutex));
 	cam_unregister_subdev(&(s_ctrl->v4l2_dev_str));
 	soc_info = &s_ctrl->soc_info;
-	for (i = 0; i < soc_info->num_clk; i++)
-		devm_clk_put(soc_info->dev, soc_info->clk[i]);
+	for (i = 0; i < soc_info->num_clk; i++) /* COS17_R10_W2_CAM_SENSOR_DEV_FIX */
+		if (soc_info->clk[i])
+			devm_clk_put(soc_info->dev, soc_info->clk[i]);
 
+	if (s_ctrl->sensordata) {
+		kfree(s_ctrl->sensordata->power_info.gpio_num_info);
+		kfree(s_ctrl->sensordata);
+		s_ctrl->sensordata = NULL;
+	}
+	if (s_ctrl->io_master_info.master_type == CCI_MASTER) {
+		kfree(s_ctrl->io_master_info.cci_client);
+		s_ctrl->io_master_info.cci_client = NULL;
+	}
 	kfree(s_ctrl->i2c_data.per_frame);
 	kfree(s_ctrl->i2c_data.frame_skip);
 	platform_set_drvdata(pdev, NULL);
@@ -515,8 +525,14 @@ int cam_sensor_driver_i2c_remove_common(struct i2c_client *client)
 	soc_info = &s_ctrl->soc_info;
 
 	for (i = 0; i < soc_info->num_clk; i++)
-		devm_clk_put(soc_info->dev, soc_info->clk[i]);
+		if (soc_info->clk[i])
+			devm_clk_put(soc_info->dev, soc_info->clk[i]);
 
+	if (s_ctrl->sensordata) {
+		kfree(s_ctrl->sensordata->power_info.gpio_num_info);
+		kfree(s_ctrl->sensordata);
+		s_ctrl->sensordata = NULL;
+	}
 	kfree(s_ctrl->i2c_data.per_frame);
 	kfree(s_ctrl->i2c_data.frame_skip);
 	v4l2_set_subdevdata(&(s_ctrl->v4l2_dev_str.sd), NULL);
@@ -582,8 +598,10 @@ int cam_sensor_driver_init(void)
 	}
 
 	rc = i2c_add_driver(&cam_sensor_driver_i2c);
-	if (rc)
+	if (rc) {
 		CAM_ERR(CAM_SENSOR, "i2c_add_driver failed rc = %d", rc);
+		platform_driver_unregister(&cam_sensor_platform_driver);
+	}
 
 	return rc;
 }
