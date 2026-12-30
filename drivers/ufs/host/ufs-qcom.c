@@ -4188,7 +4188,7 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 	host->ufs_ipc_log_ctx = ipc_log_context_create(UFS_QCOM_MAX_LOG_SZ,
 							"ufs-qcom", 0);
 	if (!host->ufs_ipc_log_ctx)
-		dev_warn(dev, "IPC Log init - failed\n");
+		dev_dbg(dev, "IPC Log init - failed\n");
 
 	/* register minidump */
 	if (msm_minidump_enabled()) {
