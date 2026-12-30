@@ -364,7 +364,8 @@ static struct reg_default wsa883x_defaults[] = {
 
 static bool wsa883x_readable_register(struct device *dev, unsigned int reg)
 {
-	if (reg <= WSA883X_BASE)
+	/* COS17_R9_W1B_WSA883X_REGMAP_FIX */
+	if (reg <= WSA883X_BASE || reg >= WSA883X_NUM_REGISTERS)
 		return 0;
 
 	return wsa883x_reg_access[WSA883X_REG(reg)] & RD_REG;
@@ -372,7 +373,7 @@ static bool wsa883x_readable_register(struct device *dev, unsigned int reg)
 
 static bool wsa883x_writeable_register(struct device *dev, unsigned int reg)
 {
-	if (reg <= WSA883X_BASE)
+	if (reg <= WSA883X_BASE || reg >= WSA883X_NUM_REGISTERS)
 		return 0;
 
 	return wsa883x_reg_access[WSA883X_REG(reg)] & WR_REG;
@@ -380,7 +381,7 @@ static bool wsa883x_writeable_register(struct device *dev, unsigned int reg)
 
 static bool wsa883x_volatile_register(struct device *dev, unsigned int reg)
 {
-	if (reg <= WSA883X_BASE)
+	if (reg <= WSA883X_BASE || reg >= WSA883X_NUM_REGISTERS)
 		return 0;
 
 	return ((wsa883x_reg_access[WSA883X_REG(reg)] & RD_REG) &&
