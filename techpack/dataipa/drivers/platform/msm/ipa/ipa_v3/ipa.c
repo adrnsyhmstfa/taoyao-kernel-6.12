@@ -11094,7 +11094,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 			"qcom,wan-rx-ring-size",
 			&ipa_drv_res->wan_rx_ring_size);
 	if (result)
-		IPAERR_BOOTUP("using default for wan-rx-ring-size = %u\n",
+		IPADBG_BOOTUP("using default for wan-rx-ring-size = %u\n",
 				ipa_drv_res->wan_rx_ring_size);
 	else
 		IPADBG_BOOTUP(": found ipa_drv_res->wan-rx-ring-size = %u",
@@ -11104,7 +11104,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 			"qcom,lan-rx-ring-size",
 			&ipa_drv_res->lan_rx_ring_size);
 	if (result)
-		IPAERR_BOOTUP("using default for lan-rx-ring-size = %u\n",
+		IPADBG_BOOTUP("using default for lan-rx-ring-size = %u\n",
 			ipa_drv_res->lan_rx_ring_size);
 	else
 		IPADBG_BOOTUP(": found ipa_drv_res->lan-rx-ring-size = %u",
@@ -11208,7 +11208,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 			"qcom,ipa-holb-monitor-poll-period",
 			&ipa_holb_monitor_poll_period);
 	if (result) {
-		IPAERR_BOOTUP("ipa holb monitor poll period = %u\n",
+		IPADBG_BOOTUP("ipa holb monitor poll period = %u\n",
 			IPA_HOLB_POLLING_PERIOD_MS);
 		ipa_holb_monitor_poll_period = IPA_HOLB_POLLING_PERIOD_MS;
 	} else
@@ -11223,7 +11223,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 			"qcom,ipa-holb-monitor-max-cnt-wlan",
 			&ipa_holb_monitor_max_cnt_wlan);
 	if (result) {
-		IPAERR_BOOTUP("ipa holb monitor max count wlan = %u\n",
+		IPADBG_BOOTUP("ipa holb monitor max count wlan = %u\n",
 			IPA_HOLB_MONITOR_MAX_STUCK_COUNT);
 		ipa_holb_monitor_max_cnt_wlan =
 				IPA_HOLB_MONITOR_MAX_STUCK_COUNT;
@@ -11238,7 +11238,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 			"qcom,ipa-holb-monitor-max-cnt-usb",
 			&ipa_holb_monitor_max_cnt_usb);
 	if (result) {
-		IPAERR_BOOTUP("ipa holb monitor max count usb = %u\n",
+		IPADBG_BOOTUP("ipa holb monitor max count usb = %u\n",
 			IPA_HOLB_MONITOR_MAX_STUCK_COUNT);
 		ipa_holb_monitor_max_cnt_usb =
 				IPA_HOLB_MONITOR_MAX_STUCK_COUNT;
@@ -11253,7 +11253,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 			"qcom,ipa-holb-monitor-max-cnt-11ad",
 			&ipa_holb_monitor_max_cnt_11ad);
 	if (result) {
-		IPAERR_BOOTUP("ipa holb monitor max count 11ad = %u\n",
+		IPADBG_BOOTUP("ipa holb monitor max count 11ad = %u\n",
 			IPA_HOLB_MONITOR_MAX_STUCK_COUNT);
 		ipa_holb_monitor_max_cnt_11ad =
 			IPA_HOLB_MONITOR_MAX_STUCK_COUNT;
@@ -11369,7 +11369,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 	result = of_property_read_string(pdev->dev.of_node,
 			"qcom,use-gsi-ipa-fw", &ipa_drv_res->gsi_fw_file_name);
 	if (!result)
-		IPAERR_BOOTUP("GSI IPA FW name %s\n", ipa_drv_res->gsi_fw_file_name);
+		IPADBG_BOOTUP("GSI IPA FW name %s\n", ipa_drv_res->gsi_fw_file_name);
 	else
 		IPADBG_BOOTUP("GSI IPA FW file not defined. Using default one\n");
 	result = of_property_read_string(pdev->dev.of_node,
@@ -11463,7 +11463,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 	resource = platform_get_resource_byname(pdev, IORESOURCE_MEM,
 			"ipa-pipe-mem");
 	if (!resource) {
-		IPAERR_BOOTUP(":not using pipe memory - resource nonexisting\n");
+		IPADBG_BOOTUP(":not using pipe memory - resource nonexisting\n");
 	} else {
 		ipa_drv_res->ipa_pipe_mem_start_ofst = resource->start;
 		ipa_drv_res->ipa_pipe_mem_size = resource_size(resource);
@@ -11601,7 +11601,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 			"qcom,ipa-wdi3-holb-2g",
 			&ipa_drv_res->ipa_wdi3_2g_holb_timeout);
 	if (result)
-		IPAERR_BOOTUP("Not able to get the holb for 2g pipe = %u\n",
+		IPADBG_BOOTUP("Not able to get the holb for 2g pipe = %u\n",
 			ipa_drv_res->ipa_wdi3_2g_holb_timeout);
 	else
 		IPADBG_BOOTUP(": found ipa_drv_res->ipa_wdi3_2g_holb_timeout = %u",
@@ -11612,7 +11612,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 			"qcom,ipa-wdi3-holb-5g",
 			&ipa_drv_res->ipa_wdi3_5g_holb_timeout);
 	if (result)
-		IPAERR_BOOTUP("Not able to get the holb for 5g pipe = %u\n",
+		IPADBG_BOOTUP("Not able to get the holb for 5g pipe = %u\n",
 			ipa_drv_res->ipa_wdi3_5g_holb_timeout);
 	else
 		IPADBG_BOOTUP(": found ipa_drv_res->ipa_wdi3_2g_holb_timeout = %u",
@@ -11722,7 +11722,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 		&ipa_wan_aggr_pkt_cnt);
 	if (result) {
 		ipa_wan_aggr_pkt_cnt = IPA_WAN_AGGR_PKT_CNT;
-		IPAERR_BOOTUP("ipa wan aggr pkt cnt = %u\n", ipa_wan_aggr_pkt_cnt);
+		IPADBG_BOOTUP("ipa wan aggr pkt cnt = %u\n", ipa_wan_aggr_pkt_cnt);
 	} else
 		IPADBG_BOOTUP("ipa wan aggr pkt cnt = %u\n", ipa_wan_aggr_pkt_cnt);
 
@@ -11752,7 +11752,7 @@ static int get_ipa_dts_configuration(struct platform_device *pdev,
 					"qcom,coal-ipv4-id-ignore",
 					&ipa_drv_res->coal_ipv4_id_ignore);
 	if (result || ipa_drv_res->coal_ipv4_id_ignore > 1) {
-		IPAERR_BOOTUP(":Resource not present for coal-ipv4-id-ignore, use def\n");
+		IPADBG_BOOTUP(":Resource not present for coal-ipv4-id-ignore, use def\n");
 		ipa_drv_res->coal_ipv4_id_ignore = true;
 	}
 	IPADBG_BOOTUP(": coal-ipv4-id-ignore = %s\n",
@@ -11785,7 +11785,7 @@ static int ipa_smmu_perph_cb_probe(struct device *dev,
 	IPADBG_BOOTUP("CB %d PROBE dev=%pK\n", cb_type, dev);
 
 	if (!smmu_info.present[cb_type]) {
-		IPAERR_BOOTUP("cb %d is disabled\n", cb_type);
+		IPADBG_BOOTUP("cb %d is disabled\n", cb_type);
 		return 0;
 	}
 
@@ -12142,7 +12142,7 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
 		cb->geometry_start = geometry_ap_mapping[0];
 		cb->geometry_end  = geometry_ap_mapping[1];
 	} else {
-		IPAERR_BOOTUP("AP CB PROBE Geometry not defined using max!\n");
+		IPADBG_BOOTUP("AP CB PROBE Geometry not defined using max!\n");
 		cb->geometry_start = 0;
 		cb->geometry_end = 0xF0000000;
 	}
@@ -12302,7 +12302,7 @@ static int ipa_smmu_rtp_cb_probe(struct device *dev)
 	IPADBG("RTP CB PROBE dev=%pK\n", dev);
 
 	if (!smmu_info.present[IPA_SMMU_CB_RTP]) {
-		IPAERR("RTP SMMU is disabled\n");
+		IPADBG("RTP SMMU is disabled\n");
 		return 0;
 	}
 
@@ -12438,7 +12438,7 @@ static int ipa_smmu_11ad_cb_probe(struct device *dev)
 	IPADBG_BOOTUP("11AD CB probe: dev=%pK\n", dev);
 
 	if (!smmu_info.present[IPA_SMMU_CB_11AD]) {
-		IPAERR_BOOTUP("11AD SMMU is disabled");
+		IPADBG_BOOTUP("11AD SMMU is disabled");
 		return 0;
 	}
 
@@ -12534,7 +12534,7 @@ static int ipa3_attach_to_smmu(void)
 	int i, result;
 
 	if (smmu_info.arm_smmu) {
-		IPAERR_BOOTUP("smmu is enabled\n");
+		IPADBG_BOOTUP("smmu is enabled\n");
 		for (i = 0; i < IPA_SMMU_CB_MAX; i++) {
 			cb = ipa3_get_smmu_ctx(i);
 			result = ipa_smmu_cb_probe(cb->dev, i);
@@ -12689,11 +12689,11 @@ int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 
 	ipa3_ctx->logbuf_boot = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa_bootup", MINIDUMP_MASK);
 	if (ipa3_ctx->logbuf_boot == NULL)
-		IPADBG("failed to create IPC ipa_bootup log, continue...\n");
+		pr_err("failed to create IPC ipa_bootup log, continue...\n");
 
 	ipa3_ctx->logbuf_crit = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa_crit", MINIDUMP_MASK);
 	if (ipa3_ctx->logbuf_crit == NULL)
-		IPADBG("failed to create IPC ipa_crit log, continue...\n");
+		pr_err("failed to create IPC ipa_crit log, continue...\n");
 
 	if (ipa3_ctx->ipa_hw_type == 0) {
 
@@ -13332,11 +13332,11 @@ int ipa3_pci_drv_probe(struct pci_dev *pci_dev, const struct pci_device_id *ent)
 
 	ipa3_ctx->logbuf_boot = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa_bootup", MINIDUMP_MASK);
 	if (ipa3_ctx->logbuf_boot == NULL)
-		IPADBG("failed to create IPC ipa_bootup log, continue...\n");
+		pr_err("failed to create IPC ipa_bootup log, continue...\n");
 
 	ipa3_ctx->logbuf_crit = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa_crit", MINIDUMP_MASK);
 	if (ipa3_ctx->logbuf_crit == NULL)
-		IPADBG("failed to create IPC ipa_crit log, continue...\n");
+		pr_err("failed to create IPC ipa_crit log, continue...\n");
 
 	if (ipa3_ctx->ipa_hw_type == 0) {
 		/* Get IPA HW Version */
