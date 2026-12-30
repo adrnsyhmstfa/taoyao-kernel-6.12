@@ -131,10 +131,12 @@ static int msm_audio_ion_dma_buf_map(struct dma_buf *dma_buf,
 	unsigned long ionflag = 0;
 	int rc = 0;
 
-	if (cma_mem)
+	if (cma_mem) /* COS17_R9_W3A_MSM_AUDIO_ION_FIX */
 		cb_dev = msm_audio_ion_data.cb_cma_dev;
 	else
 		cb_dev = msm_audio_ion_data.cb_dev;
+	if (!cb_dev)
+		return -ENODEV;
 
 	/* Data required per buffer mapping */
 	alloc_data = kzalloc(sizeof(*alloc_data), GFP_KERNEL);
@@ -594,8 +596,10 @@ int msm_audio_ion_alloc(void **handle, size_t bufsz,
 		*vaddr, bufsz);
 
 	memset(*vaddr, 0, bufsz);
+	return 0;
 
 err:
+	*dma_buf = NULL;
 	return rc;
 }
 EXPORT_SYMBOL(msm_audio_ion_alloc);
@@ -616,7 +620,7 @@ int msm_audio_ion_dma_map(dma_addr_t *phys_addr, dma_addr_t *iova_base,
 	dma_addr_t iova;
 	struct device *cb_dev = msm_audio_ion_data.cb_dev;
 
-	if (!phys_addr || !iova_base || !size)
+	if (!phys_addr || !iova_base || !size || !cb_dev)
 		return -EINVAL;
 
 	iova = dma_map_resource(cb_dev, *phys_addr, size,
@@ -859,14 +863,21 @@ int msm_audio_ion_mmap(struct audio_buffer *abuff,
 {
 	struct msm_audio_alloc_data *alloc_data = NULL;
 	struct sg_table *table;
-	unsigned long addr = vma->vm_start;
-	unsigned long offset = vma->vm_pgoff * PAGE_SIZE;
+	unsigned long addr;
+	unsigned long offset;
 	struct scatterlist *sg;
 	unsigned int i;
 	struct page *page;
 	int ret = 0;
 	bool found = false;
 	struct device *cb_dev = msm_audio_ion_data.cb_dev;
+
+	if (!abuff || !abuff->dma_buf || !vma ||
+	    vma->vm_end <= vma->vm_start ||
+	    vma->vm_pgoff > (ULONG_MAX >> PAGE_SHIFT))
+		return -EINVAL;
+	addr = vma->vm_start;
+	offset = vma->vm_pgoff * PAGE_SIZE;
 
 	mutex_lock(&(msm_audio_ion_data.list_mutex));
 	list_for_each_entry(alloc_data, &(msm_audio_ion_data.alloc_list),
@@ -1057,11 +1068,14 @@ static int msm_audio_ion_probe(struct platform_device *pdev)
 
 	rc = of_parse_phandle_with_args(dev->of_node, "iommus",
 					"#iommu-cells", 0, &iommuspec);
-	if (rc)
+	if (rc) {
 		dev_err(dev, "%s: could not get smmu SID, ret = %d\n",
 			__func__, rc);
-	else
-		smmu_sid = (iommuspec.args[0] & smmu_sid_mask);
+	} else {
+		if (iommuspec.args_count > 0)
+			smmu_sid = (iommuspec.args[0] & smmu_sid_mask);
+		of_node_put(iommuspec.np);
+	}
 
 	msm_audio_ion_data.smmu_sid_bits =
 		smmu_sid << MSM_AUDIO_SMMU_SID_OFFSET;
@@ -1078,10 +1092,10 @@ static int msm_audio_ion_probe(struct platform_device *pdev)
 			__func__, rc);
 
 exit:
-	if (!rc)
+	if (!rc) {
+		msm_audio_ion_data.cb_dev = dev;
 		msm_audio_ion_data.device_status |= MSM_AUDIO_ION_PROBED;
-
-	msm_audio_ion_data.cb_dev = dev;
+	}
 	INIT_LIST_HEAD(&msm_audio_ion_data.alloc_list);
 	mutex_init(&(msm_audio_ion_data.list_mutex));
 
