@@ -18,7 +18,8 @@ static int cam_context_handle_hw_event(void *context, uint32_t evt_id,
 	int rc = 0;
 	struct cam_context *ctx = (struct cam_context *)context;
 
-	if (!ctx || !ctx->state_machine) {
+	if (!ctx || !ctx->state_machine || /* COS17_R10_W1A_CAM_CONTEXT_FIX */
+		(unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -37,6 +38,9 @@ int cam_context_shutdown(struct cam_context *ctx)
 {
 	int rc = 0;
 	struct cam_release_dev_cmd cmd;
+
+	if (!ctx)
+		return -EINVAL;
 
 	if (ctx->state > CAM_CTX_AVAILABLE && ctx->state < CAM_CTX_STATE_MAX) {
 		cmd.session_handle = ctx->session_hdl;
@@ -73,7 +77,7 @@ int cam_context_handle_crm_get_dev_info(struct cam_context *ctx,
 {
 	int rc;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -84,6 +88,10 @@ int cam_context_handle_crm_get_dev_info(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].crm_ops.get_dev_info) {
 		rc = ctx->state_machine[ctx->state].crm_ops.get_dev_info(
 			ctx, info);
@@ -102,7 +110,7 @@ int cam_context_handle_crm_link(struct cam_context *ctx,
 {
 	int rc;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -113,6 +121,10 @@ int cam_context_handle_crm_link(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].crm_ops.link) {
 		rc = ctx->state_machine[ctx->state].crm_ops.link(ctx, link);
 	} else {
@@ -130,7 +142,7 @@ int cam_context_handle_crm_unlink(struct cam_context *ctx,
 {
 	int rc;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -141,6 +153,10 @@ int cam_context_handle_crm_unlink(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].crm_ops.unlink) {
 		rc = ctx->state_machine[ctx->state].crm_ops.unlink(
 			ctx, unlink);
@@ -159,7 +175,7 @@ int cam_context_handle_crm_apply_req(struct cam_context *ctx,
 {
 	int rc;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -170,6 +186,10 @@ int cam_context_handle_crm_apply_req(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].crm_ops.apply_req) {
 		rc = ctx->state_machine[ctx->state].crm_ops.apply_req(ctx,
 			apply);
@@ -189,7 +209,7 @@ int cam_context_handle_crm_notify_frame_skip(
 {
 	int rc = 0;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -200,6 +220,10 @@ int cam_context_handle_crm_notify_frame_skip(
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].crm_ops.notify_frame_skip)
 		rc = ctx->state_machine[ctx->state].crm_ops.notify_frame_skip(
 			ctx, apply);
@@ -243,12 +267,16 @@ int cam_context_handle_crm_process_evt(struct cam_context *ctx,
 {
 	int rc = 0;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].crm_ops.process_evt) {
 		rc = ctx->state_machine[ctx->state].crm_ops.process_evt(ctx,
 			process_evt);
@@ -277,6 +305,10 @@ int cam_context_handle_crm_dump_req(struct cam_context *ctx,
 		return -EINVAL;
 	}
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 
 	if (ctx->state_machine[ctx->state].crm_ops.dump_req)
 		rc = ctx->state_machine[ctx->state].crm_ops.dump_req(ctx,
@@ -295,7 +327,7 @@ int cam_context_dump_pf_info(struct cam_context *ctx,
 {
 	int rc = 0;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -321,7 +353,7 @@ int cam_context_handle_message(struct cam_context *ctx,
 {
 	int rc = 0;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -347,7 +379,7 @@ int cam_context_handle_acquire_dev(struct cam_context *ctx,
 	int rc;
 	int i;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -358,6 +390,10 @@ int cam_context_handle_acquire_dev(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].ioctl_ops.acquire_dev) {
 		rc = ctx->state_machine[ctx->state].ioctl_ops.acquire_dev(
 			ctx, cmd);
@@ -367,14 +403,16 @@ int cam_context_handle_acquire_dev(struct cam_context *ctx,
 		rc = -EPROTO;
 	}
 
-	INIT_LIST_HEAD(&ctx->active_req_list);
-	INIT_LIST_HEAD(&ctx->wait_req_list);
-	INIT_LIST_HEAD(&ctx->pending_req_list);
-	INIT_LIST_HEAD(&ctx->free_req_list);
+	if (!rc) {
+		INIT_LIST_HEAD(&ctx->active_req_list);
+		INIT_LIST_HEAD(&ctx->wait_req_list);
+		INIT_LIST_HEAD(&ctx->pending_req_list);
+		INIT_LIST_HEAD(&ctx->free_req_list);
 
-	for (i = 0; i < ctx->req_size; i++) {
-		INIT_LIST_HEAD(&ctx->req_list[i].list);
-		list_add_tail(&ctx->req_list[i].list, &ctx->free_req_list);
+		for (i = 0; i < ctx->req_size; i++) {
+			INIT_LIST_HEAD(&ctx->req_list[i].list);
+			list_add_tail(&ctx->req_list[i].list, &ctx->free_req_list);
+		}
 	}
 
 	mutex_unlock(&ctx->ctx_mutex);
@@ -387,7 +425,7 @@ int cam_context_handle_acquire_hw(struct cam_context *ctx,
 {
 	int rc;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -398,6 +436,10 @@ int cam_context_handle_acquire_hw(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].ioctl_ops.acquire_hw) {
 		rc = ctx->state_machine[ctx->state].ioctl_ops.acquire_hw(
 			ctx, args);
@@ -417,7 +459,7 @@ int cam_context_handle_release_dev(struct cam_context *ctx,
 {
 	int rc;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -428,6 +470,10 @@ int cam_context_handle_release_dev(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].ioctl_ops.release_dev) {
 		rc = ctx->state_machine[ctx->state].ioctl_ops.release_dev(
 			ctx, cmd);
@@ -446,7 +492,7 @@ int cam_context_handle_release_hw(struct cam_context *ctx,
 {
 	int rc;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -457,6 +503,10 @@ int cam_context_handle_release_hw(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].ioctl_ops.release_hw) {
 		rc = ctx->state_machine[ctx->state].ioctl_ops.release_hw(
 			ctx, args);
@@ -475,7 +525,7 @@ int cam_context_handle_flush_dev(struct cam_context *ctx,
 {
 	int rc = 0;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "Context is not ready");
 		return -EINVAL;
 	}
@@ -486,6 +536,10 @@ int cam_context_handle_flush_dev(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].ioctl_ops.flush_dev) {
 		rc = ctx->state_machine[ctx->state].ioctl_ops.flush_dev(
 			ctx, cmd);
@@ -503,7 +557,7 @@ int cam_context_handle_config_dev(struct cam_context *ctx,
 {
 	int rc;
 
-	if (!ctx->state_machine) {
+	if (!ctx || !ctx->state_machine) {
 		CAM_ERR(CAM_CORE, "context is not ready");
 		return -EINVAL;
 	}
@@ -514,6 +568,10 @@ int cam_context_handle_config_dev(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].ioctl_ops.config_dev) {
 		rc = ctx->state_machine[ctx->state].ioctl_ops.config_dev(
 			ctx, cmd);
@@ -543,6 +601,10 @@ int cam_context_handle_start_dev(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].ioctl_ops.start_dev)
 		rc = ctx->state_machine[ctx->state].ioctl_ops.start_dev(
 			ctx, cmd);
@@ -572,6 +634,10 @@ int cam_context_handle_stop_dev(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].ioctl_ops.stop_dev)
 		rc = ctx->state_machine[ctx->state].ioctl_ops.stop_dev(
 			ctx, cmd);
@@ -601,6 +667,9 @@ int cam_context_handle_shutdown_dev(struct cam_context *ctx,
 		return -EINVAL;
 	}
 
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX)
+		return -EINVAL;
+
 	if (ctx->state_machine[ctx->state].ioctl_ops.shutdown_dev)
 		rc = ctx->state_machine[ctx->state].ioctl_ops.shutdown_dev(
 			(struct v4l2_subdev *)cmd->handle, fh);
@@ -623,6 +692,10 @@ int cam_context_handle_info_dump(void *context,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	if (ctx->state_machine[ctx->state].dumpinfo_ops)
 		rc = ctx->state_machine[ctx->state].dumpinfo_ops(ctx,
 			id);
@@ -660,6 +733,10 @@ int cam_context_handle_dump_dev(struct cam_context *ctx,
 	}
 
 	mutex_lock(&ctx->ctx_mutex);
+	if ((unsigned int)ctx->state >= CAM_CTX_STATE_MAX) {
+		mutex_unlock(&ctx->ctx_mutex);
+		return -EINVAL;
+	}
 	CAM_DBG(CAM_CORE, "dump device in dev %d, name %s state %d",
 		ctx->dev_hdl, ctx->dev_name, ctx->state);
 	if (ctx->state_machine[ctx->state].ioctl_ops.dump_dev)
@@ -685,7 +762,7 @@ int cam_context_init(struct cam_context *ctx,
 	int i;
 
 	/* crm_node_intf is optinal */
-	if (!ctx || !hw_mgr_intf || !req_list) {
+	if (!ctx || !dev_name || !hw_mgr_intf || !req_list) {
 		CAM_ERR(CAM_CORE, "Invalid input parameters");
 		return -EINVAL;
 	}
