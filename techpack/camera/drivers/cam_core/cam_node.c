@@ -199,10 +199,16 @@ static int __cam_node_handle_acquire_hw_v2(struct cam_node *node,
 		return -EINVAL;
 	}
 
-	ctx = (struct cam_context *)cam_get_device_priv(acquire->dev_handle);
+	ctx = (struct cam_context *)cam_get_device_priv(acquire->dev_handle); /* COS17_R10_W1A_CAM_NODE_FIX */
 	if (!ctx) {
 		CAM_ERR(CAM_CORE, "Can not get context for handle %d",
 			acquire->dev_handle);
+		return -EINVAL;
+	}
+
+	if (strcmp(node->name, ctx->dev_name)) {
+		CAM_ERR(CAM_CORE, "node name %s dev name:%s not matching",
+			node->name, ctx->dev_name);
 		return -EINVAL;
 	}
 
@@ -305,8 +311,14 @@ int cam_node_handle_shutdown_dev(struct cam_node *node,
 	int32_t dev_index = -1;
 	int rc = 0, ret = 0;
 
+	if (!node || !cmd)
+		return -EINVAL;
+
 	while ((dev_index = cam_get_dev_handle_info(cmd->handle,
-		&ctx, dev_index)) < CAM_REQ_MGR_MAX_HANDLES_V2) {
+		&ctx, dev_index)) >= 0 &&
+		dev_index < CAM_REQ_MGR_MAX_HANDLES_V2) {
+		if (!ctx)
+			continue;
 		ret = cam_context_handle_shutdown_dev(ctx, cmd, fh);
 		if (ret) {
 			rc = ret;
@@ -405,7 +417,7 @@ static int __cam_node_handle_flush_dev(struct cam_node *node,
 static int __cam_node_handle_release_dev(struct cam_node *node,
 	struct cam_release_dev_cmd *release)
 {
-	int rc = 0;
+	int rc = 0, destroy_rc;
 	struct cam_context *ctx = NULL;
 
 	if (!release)
@@ -443,18 +455,21 @@ static int __cam_node_handle_release_dev(struct cam_node *node,
 		CAM_WARN(CAM_CORE,
 			"node %s context id %u state %d invalid to release hdl",
 			node->name, ctx->ctx_id, ctx->state);
+		rc = -EINVAL;
 		goto destroy_dev_hdl;
 	}
 
 	cam_context_putref(ctx);
 
 destroy_dev_hdl:
-	rc = cam_destroy_device_hdl(release->dev_handle);
-	if (rc)
+	destroy_rc = cam_destroy_device_hdl(release->dev_handle);
+	if (destroy_rc)
 		CAM_ERR(CAM_CORE, "destroy device hdl failed for node %s",
 			node->name);
 	else
 		ctx->dev_hdl = -1;
+	if (!rc)
+		rc = destroy_rc;
 
 	CAM_DBG(CAM_CORE, "[%s] Release ctx_id=%d, refcount=%d",
 		node->name, ctx->ctx_id,
@@ -489,6 +504,13 @@ static int __cam_node_handle_dump_dev(struct cam_node *node,
 		CAM_ERR_RATE_LIMIT(CAM_CORE,
 			"Can not get context for handle %d",
 			dump->dev_handle);
+		return -EINVAL;
+	}
+
+	if (strcmp(node->name, ctx->dev_name)) {
+		CAM_ERR_RATE_LIMIT(CAM_CORE,
+			"node name %s dev name:%s not matching",
+			node->name, ctx->dev_name);
 		return -EINVAL;
 	}
 
@@ -694,7 +716,7 @@ int cam_node_shutdown(struct cam_node *node)
 	int i = 0;
 	int rc = 0;
 
-	if (!node)
+	if (!node || (node->ctx_size && !node->ctx_list))
 		return -EINVAL;
 
 	for (i = 0; i < node->ctx_size; i++) {
@@ -719,7 +741,8 @@ int cam_node_init(struct cam_node *node, struct cam_hw_mgr_intf *hw_mgr_intf,
 	int rc = 0;
 	int i;
 
-	if (!node || !hw_mgr_intf ||
+	if (!node || !name || !hw_mgr_intf ||
+		(ctx_size && !ctx_list) ||
 		sizeof(node->hw_mgr_intf) != sizeof(*hw_mgr_intf)) {
 		return -EINVAL;
 	}
@@ -764,7 +787,7 @@ int cam_node_handle_ioctl(struct cam_node *node, struct cam_control *cmd)
 {
 	int rc = 0;
 
-	if (!cmd)
+	if (!node || !cmd)
 		return -EINVAL;
 
 	CAM_DBG(CAM_CORE, "handle cmd %d", cmd->op_code);
@@ -807,8 +830,15 @@ int cam_node_handle_ioctl(struct cam_node *node, struct cam_control *cmd)
 			break;
 		}
 		if (copy_to_user(u64_to_user_ptr(cmd->handle), &acquire,
-			sizeof(acquire)))
+			sizeof(acquire))) {
+			struct cam_release_dev_cmd release;
+
+			memset(&release, 0, sizeof(release));
+			release.session_handle = acquire.session_handle;
+			release.dev_handle = acquire.dev_handle;
+			__cam_node_handle_release_dev(node, &release);
 			rc = -EFAULT;
+		}
 		break;
 	}
 	case CAM_ACQUIRE_HW: {
@@ -817,7 +847,7 @@ int cam_node_handle_ioctl(struct cam_node *node, struct cam_control *cmd)
 		void *acquire_ptr = NULL;
 		size_t acquire_size;
 
-		if (copy_from_user(&api_version, (void __user *)cmd->handle,
+		if (copy_from_user(&api_version, u64_to_user_ptr(cmd->handle),
 			sizeof(api_version))) {
 			rc = -EFAULT;
 			break;
@@ -841,7 +871,7 @@ int cam_node_handle_ioctl(struct cam_node *node, struct cam_control *cmd)
 			break;
 		}
 
-		if (copy_from_user(acquire_ptr, (void __user *)cmd->handle,
+		if (copy_from_user(acquire_ptr, u64_to_user_ptr(cmd->handle),
 			acquire_size)) {
 			rc = -EFAULT;
 			goto acquire_kfree;
@@ -883,7 +913,7 @@ int cam_node_handle_ioctl(struct cam_node *node, struct cam_control *cmd)
 			}
 		}
 
-		if (copy_to_user((void __user *)cmd->handle, acquire_ptr,
+		if (copy_to_user(u64_to_user_ptr(cmd->handle), acquire_ptr,
 			acquire_size))
 			rc = -EFAULT;
 
@@ -952,7 +982,7 @@ acquire_kfree:
 		size_t release_size;
 		void *release_ptr = NULL;
 
-		if (copy_from_user(&api_version, (void __user *)cmd->handle,
+		if (copy_from_user(&api_version, u64_to_user_ptr(cmd->handle),
 			sizeof(api_version))) {
 			rc = -EFAULT;
 			break;
@@ -974,7 +1004,7 @@ acquire_kfree:
 			break;
 		}
 
-		if (copy_from_user(release_ptr, (void __user *)cmd->handle,
+		if (copy_from_user(release_ptr, u64_to_user_ptr(cmd->handle),
 			release_size)) {
 			rc = -EFAULT;
 			goto release_kfree;
