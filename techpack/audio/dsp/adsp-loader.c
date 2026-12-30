@@ -536,6 +536,7 @@ static int adsp_loader_probe(struct platform_device *pdev)
 		}
 	}
 wqueue:
+	INIT_WORK(&adsp_ldr_work, adsp_load_fw);
 	if (adsp_fw_bit_values)
 		devm_kfree(&pdev->dev, adsp_fw_bit_values);
 	if (adsp_fw_name_array)
