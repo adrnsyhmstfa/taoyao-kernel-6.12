@@ -81,7 +81,8 @@ static void msm_pcm_route_event_handler(enum msm_pcm_routing_event event,
 {
 	struct msm_pcm_loopback *pcm = priv_data;
 
-	WARN_ON(!pcm);
+	if (WARN_ON(!pcm) || !pcm->audio_client) /* COS17_R9_W2A_PCM_LOOPBACK_FIX */
+		return;
 
 	pr_debug("%s: event 0x%x\n", __func__, event);
 
@@ -107,6 +108,8 @@ static void msm_pcm_loopback_event_handler(uint32_t opcode, uint32_t token,
 	int ret = 0;
 
 	pr_debug("%s:\n", __func__);
+	if (!pcm)
+		return;
 
 	if (pcm->playback_substream != NULL)
 		substream = pcm->playback_substream;
@@ -138,6 +141,8 @@ static void msm_pcm_loopback_event_handler(uint32_t opcode, uint32_t token,
 	}
 
 	case APR_BASIC_RSP_RESULT: {
+		if (!payload)
+			return;
 		switch (payload[0]) {
 		case ASM_STREAM_CMD_REGISTER_PP_EVENTS:
 			pr_debug("%s: ASM_STREAM_CMD_REGISTER_PP_EVENTS:\n",
@@ -421,6 +426,11 @@ static int msm_pcm_open(struct snd_soc_component *component, struct snd_pcm_subs
 		if (!pdata) {
 			dev_err(component->dev,
 				"%s: platform data not populated\n", __func__);
+			pcm->instance--;
+			if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+				pcm->playback_substream = NULL;
+			else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+				pcm->capture_substream = NULL;
 			mutex_unlock(&pcm->lock);
 			return -EINVAL;
 		}
@@ -430,6 +440,11 @@ static int msm_pcm_open(struct snd_soc_component *component, struct snd_pcm_subs
 		if (!pcm->audio_client) {
 			dev_err(component->dev,
 				"%s: Could not allocate memory\n", __func__);
+			pcm->instance--;
+			if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+				pcm->playback_substream = NULL;
+			else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+				pcm->capture_substream = NULL;
 			mutex_unlock(&pcm->lock);
 			return -ENOMEM;
 		}
@@ -463,6 +478,11 @@ static int msm_pcm_open(struct snd_soc_component *component, struct snd_pcm_subs
 				"%s: pcm out open failed\n", __func__);
 			q6asm_audio_client_free(pcm->audio_client);
 			pcm->audio_client = NULL;
+			pcm->instance--;
+			if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+				pcm->playback_substream = NULL;
+			else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+				pcm->capture_substream = NULL;
 			mutex_unlock(&pcm->lock);
 			return -ENOMEM;
 		}
@@ -536,8 +556,8 @@ static int msm_pcm_close(struct snd_soc_component *component, struct snd_pcm_sub
 	int ret = 0, n;
 	bool found = false;
 
-	if (!component) {
-		pr_err("%s: component is NULL\n", __func__);
+	if (!component || !pcm) {
+		pr_err("%s: component or pcm is NULL\n", __func__);
 		return -EINVAL;
 	}
 
@@ -550,12 +570,19 @@ static int msm_pcm_close(struct snd_soc_component *component, struct snd_pcm_sub
 	else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
 		pcm->capture_start = 0;
 
-	pcm->instance--;
+	if (pcm->instance > 0)
+		pcm->instance--;
 	if (!pcm->playback_start || !pcm->capture_start) {
 		dev_dbg(component->dev, "%s: end pcm call\n", __func__);
 		stop_pcm(pcm);
 	}
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+		pcm->playback_substream = NULL;
+	else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+		pcm->capture_substream = NULL;
 
+	msm_adsp_clean_mixer_ctl_pp_event_queue(substream->private_data);
+	runtime->private_data = NULL;
 	if (!pcm->instance) {
 		mutex_lock(&loopback_session_lock);
 		for (n = 0; n < LOOPBACK_SESSION_MAX; n++) {
@@ -579,7 +606,6 @@ static int msm_pcm_close(struct snd_soc_component *component, struct snd_pcm_sub
 		}
 		mutex_unlock(&loopback_session_lock);
 	}
-	msm_adsp_clean_mixer_ctl_pp_event_queue(substream->private_data);
 	mutex_unlock(&pcm->lock);
 	return ret;
 }
@@ -592,8 +618,8 @@ static int msm_pcm_prepare(struct snd_soc_component *component, struct snd_pcm_s
 	struct msm_pcm_routing_evt event;
 
 	memset(&event, 0, sizeof(event));
-	if (!component) {
-		pr_err("%s: component is NULL\n", __func__);
+	if (!component || !pcm) {
+		pr_err("%s: component or pcm is NULL\n", __func__);
 		return -EINVAL;
 	}
 
@@ -615,7 +641,8 @@ static int msm_pcm_prepare(struct snd_soc_component *component, struct snd_pcm_s
 			pcm->capture_start = 1;
 	}
 
-	if (pcm->playback_start && pcm->capture_start) {
+	if (pcm->playback_start && pcm->capture_start &&
+	    pcm->playback_substream && pcm->capture_substream) {
 		struct snd_soc_pcm_runtime *soc_pcm_rx =
 				pcm->playback_substream->private_data;
 		struct snd_soc_pcm_runtime *soc_pcm_tx =
@@ -652,8 +679,8 @@ static int msm_pcm_trigger(struct snd_soc_component *component,
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct msm_pcm_loopback *pcm = runtime->private_data;
 
-	if (!component) {
-		pr_err("%s: component is NULL\n", __func__);
+	if (!component || !pcm) {
+		pr_err("%s: component or pcm is NULL\n", __func__);
 		return -EINVAL;
 	}
 
@@ -664,7 +691,7 @@ static int msm_pcm_trigger(struct snd_soc_component *component,
 		dev_dbg(component->dev,
 			"%s: playback_start:%d,capture_start:%d\n", __func__,
 			pcm->playback_start, pcm->capture_start);
-		if (pcm->playback_start && pcm->capture_start)
+		if (pcm->playback_start && pcm->capture_start && pcm->audio_client)
 			q6asm_run_nowait(pcm->audio_client, 0, 0, 0);
 		break;
 	case SNDRV_PCM_TRIGGER_SUSPEND:
@@ -673,7 +700,7 @@ static int msm_pcm_trigger(struct snd_soc_component *component,
 		dev_dbg(component->dev,
 			"%s:Pause/Stop - playback_start:%d,capture_start:%d\n",
 			__func__, pcm->playback_start, pcm->capture_start);
-		if (pcm->playback_start && pcm->capture_start)
+		if (pcm->playback_start && pcm->capture_start && pcm->audio_client)
 			q6asm_cmd_nowait(pcm->audio_client, CMD_PAUSE);
 		break;
 	default:
@@ -690,10 +717,13 @@ static int msm_pcm_volume_ctl_put(struct snd_kcontrol *kcontrol,
 {
 	int rc = 0;
 	struct snd_pcm_volume *vol = kcontrol->private_data;
-	struct snd_pcm_substream *substream = vol->pcm->streams[0].substream;
+	struct snd_pcm_substream *substream;
 	struct msm_pcm_loopback *prtd;
 	int volume = ucontrol->value.integer.value[0];
 
+	if (!vol || !vol->pcm)
+		return -ENODEV;
+	substream = vol->pcm->streams[0].substream;
 	pr_debug("%s: volume : 0x%x\n", __func__, volume);
 	if ((!substream) || (!substream->runtime)) {
 		pr_err("%s substream or runtime not found\n", __func__);
@@ -724,7 +754,7 @@ static int msm_pcm_volume_ctl_get(struct snd_kcontrol *kcontrol,
 	struct msm_pcm_loopback *prtd;
 
 	pr_debug("%s\n", __func__);
-	if (!vol) {
+	if (!vol || !vol->pcm) {
 		pr_err("%s: vol is NULL\n", __func__);
 		return -ENODEV;
 	}
@@ -989,6 +1019,11 @@ static int msm_pcm_channel_mixer_cfg_ctl_put(struct snd_kcontrol *kcontrol,
 	u8 asm_ch_map[PCM_FORMAT_MAX_NUM_CHANNEL_V8] = {0};
 	bool reset_override_out_ch_map = false;
 	bool reset_override_in_ch_map = false;
+
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s: invalid pdata or fe_id %llu\n", __func__, fe_id);
+		return -EINVAL;
+	}
 
 	pcm = pdata->pcm_device[fe_id];
 	if (!pcm) {
@@ -1469,8 +1504,10 @@ static int msm_pcm_add_channel_mixer_cfg_controls(
 	}
 	pdata = (struct msm_pcm_pdata *)
 		dev_get_drvdata(component->dev);
-	if (pdata == NULL) {
-		pr_err("%s: platform data not populated\n", __func__);
+	if (pdata == NULL || rtd->dai_link->id < 0 ||
+	    rtd->dai_link->id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s: platform data not populated or invalid id %d\n",
+		       __func__, rtd->dai_link->id);
 		return -EINVAL;
 	}
 
@@ -1576,8 +1613,8 @@ static int msm_pcm_chmixer_ec_ref_cfg_ctl_get(
 	struct msm_pcm_pdata *pdata = dev_get_drvdata(component->dev);
 	struct msm_pcm_channel_mixer *chmixer_ec_ref = NULL;
 
-	if (!pdata) {
-		pr_err("%s missing pdata\n", __func__);
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s missing pdata or invalid fe_id %u\n", __func__, fe_id);
 		return -EINVAL;
 	}
 
@@ -1602,8 +1639,8 @@ static int msm_pcm_chmixer_ec_ref_cfg_ctl_put(
 	struct msm_pcm_pdata *pdata = dev_get_drvdata(component->dev);
 	struct msm_pcm_channel_mixer *chmixer_ec_ref = NULL;
 
-	if (!pdata) {
-		pr_err("%s missing pdata\n", __func__);
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s missing pdata or invalid fe_id %u\n", __func__, fe_id);
 		return -EINVAL;
 	}
 
@@ -1613,18 +1650,18 @@ static int msm_pcm_chmixer_ec_ref_cfg_ctl_put(
 		return -EINVAL;
 	}
 
-	chmixer_ec_ref->input_channel = ucontrol->value.integer.value[0];
-	chmixer_ec_ref->output_channel = ucontrol->value.integer.value[1];
-
-	if (chmixer_ec_ref->input_channel < 0 ||
-		chmixer_ec_ref->input_channel > PCM_FORMAT_MAX_NUM_CHANNEL_V8 ||
-		chmixer_ec_ref->output_channel < 0 ||
-		chmixer_ec_ref->output_channel > PCM_FORMAT_MAX_NUM_CHANNEL_V8) {
-		pr_err("%s: Invalid channels, in %d, out %d\n",
-				__func__, chmixer_ec_ref->input_channel,
-				chmixer_ec_ref->output_channel);
+	if (ucontrol->value.integer.value[0] < 0 ||
+	    ucontrol->value.integer.value[0] > PCM_FORMAT_MAX_NUM_CHANNEL_V8 ||
+	    ucontrol->value.integer.value[1] < 0 ||
+	    ucontrol->value.integer.value[1] > PCM_FORMAT_MAX_NUM_CHANNEL_V8) {
+		pr_err("%s: Invalid channels, in %ld, out %ld\n",
+				__func__, ucontrol->value.integer.value[0],
+				ucontrol->value.integer.value[1]);
 		return -EINVAL;
 	}
+
+	chmixer_ec_ref->input_channel = ucontrol->value.integer.value[0];
+	chmixer_ec_ref->output_channel = ucontrol->value.integer.value[1];
 
 	/* cache value and take effect during adm open stage */
 	msm_pcm_routing_set_stream_ec_ref_chmix_cfg(fe_id, chmixer_ec_ref);
@@ -1659,6 +1696,12 @@ static int msm_pcm_add_chmixer_ec_ref_controls(
 
 	pdata = (struct msm_pcm_pdata *)
 		dev_get_drvdata(component->dev);
+	if (!pdata || rtd->dai_link->id < 0 ||
+	    rtd->dai_link->id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s: invalid pdata or dai_link id %d\n",
+		       __func__, rtd->dai_link->id);
+		return -EINVAL;
+	}
 
 	pdata->pcm_device[rtd->dai_link->id] = rtd->pcm;
 
@@ -1703,8 +1746,8 @@ static int msm_pcm_chmixer_ec_ref_weight_ctl_get(
 	struct msm_pcm_channel_mixer *chmixer_ec_ref = NULL;
 	int i = 0;
 
-	if (!pdata) {
-		pr_err("%s missing pdata\n", __func__);
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s missing pdata or invalid fe_id %u\n", __func__, fe_id);
 		return -EINVAL;
 	}
 
@@ -1739,8 +1782,8 @@ static int msm_pcm_chmixer_ec_ref_weight_ctl_put(
 	struct msm_pcm_channel_mixer *chmixer_ec_ref = NULL;
 	int i = 0;
 
-	if (!pdata) {
-		pr_err("%s missing pdata\n", __func__);
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s missing pdata or invalid fe_id %u\n", __func__, fe_id);
 		return -EINVAL;
 	}
 
@@ -1832,8 +1875,8 @@ static int msm_pcm_chmixer_ec_ref_input_map_ctl_get(
 	struct msm_pcm_channel_mixer *chmixer_ec_ref = NULL;
 	int i = 0;
 
-	if (!pdata) {
-		pr_err("%s missing pdata\n", __func__);
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s missing pdata or invalid fe_id %u\n", __func__, fe_id);
 		return -EINVAL;
 	}
 
@@ -1860,8 +1903,8 @@ static int msm_pcm_chmixer_ec_ref_input_map_ctl_put(
 	struct msm_pcm_channel_mixer *chmixer_ec_ref = NULL;
 	int i = 0;
 
-	if (!pdata) {
-		pr_err("%s missing pdata\n", __func__);
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s missing pdata or invalid fe_id %u\n", __func__, fe_id);
 		return -EINVAL;
 	}
 
@@ -1889,8 +1932,8 @@ static int msm_pcm_chmixer_ec_ref_output_map_ctl_get(
 	struct msm_pcm_channel_mixer *chmixer_ec_ref = NULL;
 	int i = 0;
 
-	if (!pdata) {
-		pr_err("%s missing pdata\n", __func__);
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s missing pdata or invalid fe_id %u\n", __func__, fe_id);
 		return -EINVAL;
 	}
 
@@ -1917,8 +1960,8 @@ static int msm_pcm_chmixer_ec_ref_output_map_ctl_put(
 	struct msm_pcm_channel_mixer *chmixer_ec_ref = NULL;
 	int i = 0;
 
-	if (!pdata) {
-		pr_err("%s missing pdata\n", __func__);
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s missing pdata or invalid fe_id %u\n", __func__, fe_id);
 		return -EINVAL;
 	}
 
@@ -2028,8 +2071,10 @@ static int msm_pcm_add_channel_mixer_controls(struct snd_soc_pcm_runtime *rtd)
 
 	pdata = (struct msm_pcm_pdata *)
 				dev_get_drvdata(component->dev);
-	if (!pdata) {
-		pr_err("%s: platform data not populated\n", __func__);
+	if (!pdata || rtd->dai_link->id < 0 ||
+	    rtd->dai_link->id >= MSM_FRONTEND_DAI_MM_SIZE) {
+		pr_err("%s: platform data not populated or invalid id %d\n",
+		       __func__, rtd->dai_link->id);
 		return -EINVAL;
 	}
 
@@ -2139,17 +2184,23 @@ static int msm_loopback_adsp_stream_cmd_put(struct snd_kcontrol *kcontrol,
 	struct msm_adsp_event_data *event_data = NULL;
 	uint64_t actual_payload_len = 0;
 	struct audio_client *audio_client = NULL;
-	struct msm_pcm_routing_fdai_data fe_dai;
+	struct msm_pcm_routing_fdai_data fe_dai = { 0 };
 	unsigned long fe_id = kcontrol->private_value;
 
 	if (fe_id >= MSM_FRONTEND_DAI_MAX) {
 		pr_err("%s Received invalid fe_id %lu\n", __func__, fe_id);
-			ret = -EINVAL;
-			goto done;
+		ret = -EINVAL;
+		goto done;
 	}
 
 	msm_pcm_routing_get_fedai_info(fe_id, SESSION_TYPE_RX, &fe_dai);
 	audio_client = q6asm_get_audio_client(fe_dai.strm_id);
+	if (!audio_client) {
+		pr_err("%s: audio_client is NULL for fe_id %lu\n",
+		       __func__, fe_id);
+		ret = -EINVAL;
+		goto done;
+	}
 
 	event_data = (struct msm_adsp_event_data *)ucontrol->value.bytes.data;
 	if ((event_data->event_type < ADSP_STREAM_PP_EVENT) ||
