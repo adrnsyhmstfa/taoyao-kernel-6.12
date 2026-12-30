@@ -120,6 +120,13 @@ static ssize_t mi_disp_debugfs_fod_test_write(struct file *file,
 	up_sleep_ms = clamp(up_sleep_ms, 0, 5000);
 	retry_count = clamp(retry_count, 0, 1000);
 
+	if (down_sleep_ms < 0 || down_sleep_ms > 10000 ||
+	    up_sleep_ms < 0 || up_sleep_ms > 10000 ||
+	    retry_count < 0 || retry_count > 1000) {
+		ret = -EINVAL;
+		goto exit;
+	}
+
 	for (i = 0; i < retry_count; i++) {
 		mi_disp_set_fod_queue_work(1, true);
 		msleep(down_sleep_ms);
