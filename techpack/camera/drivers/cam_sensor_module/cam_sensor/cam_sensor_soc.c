@@ -172,17 +172,18 @@ static int32_t cam_sensor_driver_get_dt_data(struct cam_sensor_ctrl_t *s_ctrl)
 			&s_ctrl->cci_i2c_master);
 		CAM_DBG(CAM_SENSOR, "cci-master %d, rc %d",
 			s_ctrl->cci_i2c_master, rc);
-		if (rc < 0) {
+		if (rc < 0 || s_ctrl->cci_i2c_master >= MASTER_MAX) { /* COS17_R10_W2_CAM_SENSOR_SOC_FIX */
 			/* Set default master 0 */
 			s_ctrl->cci_i2c_master = MASTER_0;
 			rc = 0;
 		}
 
 		of_parent = of_get_parent(of_node);
-		if (of_property_read_u32(of_parent, "cell-index",
+		if (!of_parent || of_property_read_u32(of_parent, "cell-index",
 				&s_ctrl->cci_num) < 0)
 			/* Set default master 0 */
 			s_ctrl->cci_num = CCI_DEVICE_0;
+		of_node_put(of_parent);
 
 		CAM_DBG(CAM_SENSOR, "cci-index %d", s_ctrl->cci_num);
 	}
@@ -206,7 +207,9 @@ static int32_t cam_sensor_driver_get_dt_data(struct cam_sensor_ctrl_t *s_ctrl)
 	return rc;
 
 FREE_SENSOR_DATA:
+	kfree(sensordata->power_info.gpio_num_info);
 	kfree(sensordata);
+	s_ctrl->sensordata = NULL;
 	return rc;
 }
 
@@ -283,6 +286,8 @@ int32_t cam_sensor_parse_dt(struct cam_sensor_ctrl_t *s_ctrl)
 	return rc;
 
 FREE_DT_DATA:
+	if (s_ctrl->sensordata)
+		kfree(s_ctrl->sensordata->power_info.gpio_num_info);
 	kfree(s_ctrl->sensordata);
 	s_ctrl->sensordata = NULL;
 
