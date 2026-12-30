@@ -39,6 +39,8 @@ const char *cal_name_info[WCD9XXX_MAX_CAL] = {
 struct firmware_cal *wcdcal_get_fw_cal(struct fw_info *fw_data,
 					enum wcd_cal_type type)
 {
+	struct firmware_cal *cal; /* COS17_R9_W1B_WCDCAL_HWDEP_FIX */
+
 	if (!fw_data) {
 		pr_err("%s: fw_data is NULL\n", __func__);
 		return NULL;
@@ -56,8 +58,9 @@ struct firmware_cal *wcdcal_get_fw_cal(struct fw_info *fw_data,
 		mutex_unlock(&fw_data->lock);
 		return NULL;
 	}
+	cal = fw_data->fw[type];
 	mutex_unlock(&fw_data->lock);
-	return fw_data->fw[type];
+	return cal;
 }
 EXPORT_SYMBOL(wcdcal_get_fw_cal);
 
@@ -156,7 +159,11 @@ static int wcdcal_hwdep_ioctl(struct snd_hwdep *hw, struct file *file,
 
 static int wcdcal_hwdep_release(struct snd_hwdep *hw, struct file *file)
 {
-	struct fw_info *fw_data = hw->private_data;
+	struct fw_info *fw_data;
+
+	if (!hw || !hw->private_data)
+		return -EINVAL;
+	fw_data = hw->private_data;
 
 	mutex_lock(&fw_data->lock);
 	/* clear all the calibrations */
@@ -175,7 +182,8 @@ int wcd_cal_create_hwdep(void *data, int node,
 	struct fw_info *fw_data = data;
 	int err, cal_bit;
 
-	if (!fw_data || !component) {
+	if (!fw_data || !component || !component->card ||
+	    !component->card->snd_card) {
 		pr_err("%s: wrong arguments passed\n", __func__);
 		return -EINVAL;
 	}
@@ -217,8 +225,10 @@ int wcd_cal_create_hwdep(void *data, int node,
 	return 0;
 exit:
 	for_each_set_bit(cal_bit, fw_data->cal_bit, WCD9XXX_MAX_CAL) {
-		kfree(fw[cal_bit]->data);
-		fw[cal_bit]->data = NULL;
+		if (fw[cal_bit]) {
+			kfree(fw[cal_bit]->data);
+			fw[cal_bit]->data = NULL;
+		}
 	}
 end:
 	for_each_set_bit(cal_bit, fw_data->cal_bit, WCD9XXX_MAX_CAL) {
