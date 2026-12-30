@@ -71,6 +71,8 @@ mdev_fail:
 
 static void cam_media_device_cleanup(void)
 {
+	if (!g_dev.v4l2_dev || !g_dev.v4l2_dev->mdev) /* COS17_R10_W1A_CAM_REQ_MGR_DEV_FIX */
+		return;
 	media_device_unregister(g_dev.v4l2_dev->mdev);
 	media_device_cleanup(g_dev.v4l2_dev->mdev);
 	kfree(g_dev.v4l2_dev->mdev);
@@ -100,6 +102,8 @@ reg_fail:
 
 static void cam_v4l2_device_cleanup(void)
 {
+	if (!g_dev.v4l2_dev)
+		return;
 	v4l2_device_unregister(g_dev.v4l2_dev);
 	kfree(g_dev.v4l2_dev);
 	g_dev.v4l2_dev = NULL;
@@ -158,6 +162,9 @@ static int cam_req_mgr_open(struct file *filep)
 	return rc;
 
 mem_mgr_init_fail:
+	spin_lock_bh(&g_dev.cam_eventq_lock);
+	g_dev.cam_eventq = NULL;
+	spin_unlock_bh(&g_dev.cam_eventq_lock);
 	v4l2_fh_release(filep);
 end:
 	mutex_unlock(&g_dev.cam_lock);
@@ -172,7 +179,7 @@ static unsigned int cam_req_mgr_poll(struct file *f,
 	struct v4l2_fh *eventq = f->private_data;
 
 	if (!eventq)
-		return -EINVAL;
+		return 0;
 
 	poll_wait(f, &eventq->wait, pll_table);
 	if (v4l2_event_pending(eventq))
@@ -186,7 +193,11 @@ static int cam_req_mgr_close(struct file *filep)
 	struct v4l2_subdev *sd;
 	struct cam_subdev *csd;
 	struct v4l2_fh *vfh = filep->private_data;
-	struct v4l2_subdev_fh *subdev_fh = to_v4l2_subdev_fh(vfh);
+	struct v4l2_subdev_fh *subdev_fh;
+
+	if (!vfh)
+		return -EINVAL;
+	subdev_fh = to_v4l2_subdev_fh(vfh);
 
 	CAM_WARN(CAM_CRM,
 		"release invoked associated userspace process has died, open_cnt: %d",
@@ -220,11 +231,11 @@ static int cam_req_mgr_close(struct file *filep)
 	g_dev.open_cnt--;
 	g_dev.shutdown_state = false;
 	g_dev.read_active_dev_id_hdls = 0;
-	v4l2_fh_release(filep);
-
 	spin_lock_bh(&g_dev.cam_eventq_lock);
 	g_dev.cam_eventq = NULL;
 	spin_unlock_bh(&g_dev.cam_eventq_lock);
+
+	v4l2_fh_release(filep);
 
 	cam_req_mgr_util_free_hdls();
 	cam_mem_mgr_deinit();
@@ -337,12 +348,15 @@ static long cam_private_ioctl(struct file *file, void *fh,
 		}
 
 		rc = cam_req_mgr_create_session(&ses_info);
-		if (!rc)
+		if (!rc) {
 			if (copy_to_user(
 				u64_to_user_ptr(k_ioctl->handle),
 				&ses_info,
-				sizeof(struct cam_req_mgr_session_info)))
+				sizeof(struct cam_req_mgr_session_info))) {
+				cam_req_mgr_destroy_session(&ses_info, false);
 				rc = -EFAULT;
+			}
+		}
 		}
 		break;
 
@@ -375,12 +389,20 @@ static long cam_private_ioctl(struct file *file, void *fh,
 		}
 		ver_info.version = VERSION_1;
 		rc = cam_req_mgr_link(&ver_info);
-		if (!rc)
+		if (!rc) {
 			if (copy_to_user(
 				u64_to_user_ptr(k_ioctl->handle),
 				&ver_info.u.link_info_v1,
-				sizeof(struct cam_req_mgr_link_info)))
+				sizeof(struct cam_req_mgr_link_info))) {
+				struct cam_req_mgr_unlink_info unlink_info = {
+					.session_hdl = ver_info.u.link_info_v1.session_hdl,
+					.link_hdl = ver_info.u.link_info_v1.link_hdl,
+				};
+
+				cam_req_mgr_unlink(&unlink_info);
 				rc = -EFAULT;
+			}
+		}
 		}
 		break;
 
@@ -398,13 +420,21 @@ static long cam_private_ioctl(struct file *file, void *fh,
 
 		ver_info.version = VERSION_2;
 		rc = cam_req_mgr_link_v2(&ver_info);
-		if (!rc)
+		if (!rc) {
 			if (copy_to_user(
 				u64_to_user_ptr(k_ioctl->handle),
 				&ver_info.u.link_info_v2,
-				sizeof(struct cam_req_mgr_link_info_v2)))
+				sizeof(struct cam_req_mgr_link_info_v2))) {
+				struct cam_req_mgr_unlink_info unlink_info = {
+					.session_hdl = ver_info.u.link_info_v2.session_hdl,
+					.link_hdl = ver_info.u.link_info_v2.link_hdl,
+				};
+
+				cam_req_mgr_unlink(&unlink_info);
 				rc = -EFAULT;
 			}
+		}
+		}
 		break;
 
 	case CAM_REQ_MGR_UNLINK: {
@@ -728,9 +758,10 @@ int cam_req_mgr_notify_message(struct cam_req_mgr_message *msg,
 	struct v4l2_event event;
 	struct cam_req_mgr_message *ev_header;
 
-	if (!msg)
+	if (!msg || !g_dev.video)
 		return -EINVAL;
 
+	memset(&event, 0, sizeof(event));
 	event.id = id;
 	event.type = type;
 	ev_header = CAM_REQ_MGR_GET_PAYLOAD_PTR(event,
@@ -744,6 +775,8 @@ EXPORT_SYMBOL(cam_req_mgr_notify_message);
 
 void cam_video_device_cleanup(void)
 {
+	if (!g_dev.video)
+		return;
 	media_entity_cleanup(&g_dev.video->entity);
 	video_unregister_device(g_dev.video);
 	video_device_release(g_dev.video);
@@ -756,6 +789,9 @@ void cam_subdev_notify_message(u32 subdev_type,
 {
 	struct v4l2_subdev *sd = NULL;
 	struct cam_subdev *csd = NULL;
+
+	if (!g_dev.v4l2_dev)
+		return;
 
 	list_for_each_entry(sd, &g_dev.v4l2_dev->subdevs, list) {
 		if (sd->entity.function == subdev_type) {
@@ -941,9 +977,14 @@ static int cam_req_mgr_component_master_bind(struct device *dev)
 	return rc;
 
 sysfs_fail:
-	sysfs_remove_file(&dev->kobj, &camera_debug_sysfs_attr.attr);
+	component_unbind_all(dev, NULL);
 req_mgr_device_deinit:
+	g_dev.state = false;
 	cam_req_mgr_core_device_deinit();
+	if (g_cam_req_mgr_timer_cachep) {
+		kmem_cache_destroy(g_cam_req_mgr_timer_cachep);
+		g_cam_req_mgr_timer_cachep = NULL;
+	}
 req_mgr_core_fail:
 	cam_req_mgr_util_deinit();
 req_mgr_util_fail:
@@ -964,14 +1005,19 @@ static void cam_req_mgr_component_master_unbind(struct device *dev)
 	component_unbind_all(dev, NULL);
 
 	/* Now proceed with unbinding master */
+	g_dev.state = false;
 	sysfs_remove_file(&dev->kobj, &camera_debug_sysfs_attr.attr);
 	cam_req_mgr_core_device_deinit();
+	if (g_cam_req_mgr_timer_cachep) {
+		kmem_cache_destroy(g_cam_req_mgr_timer_cachep);
+		g_cam_req_mgr_timer_cachep = NULL;
+	}
 	cam_req_mgr_util_deinit();
-	cam_media_device_cleanup();
 	cam_video_device_cleanup();
+	cam_media_device_cleanup();
 	cam_v4l2_device_cleanup();
 	mutex_destroy(&g_dev.dev_lock);
-	g_dev.state = false;
+	mutex_destroy(&g_dev.cam_lock);
 }
 
 static const struct component_master_ops cam_req_mgr_component_master_ops = {
