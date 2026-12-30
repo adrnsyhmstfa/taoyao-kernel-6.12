@@ -9955,16 +9955,16 @@ static int voice_alloc_and_map_source_tracking_shared_memory(
 	if (ret) {
 		pr_err("%s: memory mapping failed %d\n",
 			__func__, ret);
-		if (common.source_tracking_sh_mem.sh_mem_block.dma_buf) {
+		if (common.source_tracking_sh_mem.sh_mem_block.mem_handle) {
 			msm_audio_ion_free(
-				common.source_tracking_sh_mem.sh_mem_block.dma_buf);
-			common.source_tracking_sh_mem.sh_mem_block.dma_buf = NULL;
+				common.source_tracking_sh_mem.sh_mem_block.mem_handle);
+			common.source_tracking_sh_mem.sh_mem_block.mem_handle = NULL;
 			common.source_tracking_sh_mem.sh_mem_block.data = NULL;
 		}
-		if (common.source_tracking_sh_mem.sh_mem_table.dma_buf) {
+		if (common.source_tracking_sh_mem.sh_mem_table.mem_handle) {
 			msm_audio_ion_free(
-				common.source_tracking_sh_mem.sh_mem_table.dma_buf);
-			common.source_tracking_sh_mem.sh_mem_table.dma_buf = NULL;
+				common.source_tracking_sh_mem.sh_mem_table.mem_handle);
+			common.source_tracking_sh_mem.sh_mem_table.mem_handle = NULL;
 			common.source_tracking_sh_mem.sh_mem_table.data = NULL;
 		}
 		common.source_tracking_sh_mem.mem_handle = 0;
