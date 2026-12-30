@@ -119,7 +119,8 @@ static ssize_t device_read(struct file *fp, char __user *buff,
 				ping_buffer = get_ping_buffer(
 					&ctrl_device, &bytes_read);
 
-				if (bytes_read > user_buf_length) {
+				if (bytes_read > ELLIPTIC_MSG_BUF_SIZE || /* COS17_R9_W3A_ELLIPTIC_US_CTRL_FIX */
+				    bytes_read > user_buf_length) {
 					EL_PRINT_E(
 						"ping buffer size %zu larger than user buffer",
 						bytes_read);
