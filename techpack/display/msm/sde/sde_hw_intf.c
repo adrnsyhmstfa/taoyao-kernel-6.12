@@ -1268,7 +1268,7 @@ static void sde_hw_intf_update_te(struct sde_hw_intf *intf,
 static int sde_hw_intf_connect_external_te(struct sde_hw_intf *intf,
 		bool enable_external_te)
 {
-	struct sde_hw_blk_reg_map *c = &intf->hw;
+	struct sde_hw_blk_reg_map *c = NULL; /* COS17_SDE_HW_INTF_NULL_ORDER_FIX */
 	u32 cfg;
 	int orig;
 
@@ -1313,7 +1313,7 @@ static void sde_hw_intf_update_tearcheck_vsync_count(struct sde_hw_intf *intf, u
 static int sde_hw_intf_get_vsync_info(struct sde_hw_intf *intf,
 		struct sde_hw_pp_vsync_info *info)
 {
-	struct sde_hw_blk_reg_map *c = &intf->hw;
+	struct sde_hw_blk_reg_map *c = NULL;
 	u32 val;
 
 	if (!intf || !info)
