@@ -268,7 +268,7 @@ void cam_cci_dump_registers(struct cci_device *cci_dev,
 }
 EXPORT_SYMBOL(cam_cci_dump_registers);
 
-static uint32_t cam_cci_wait(struct cci_device *cci_dev,
+static int32_t cam_cci_wait(struct cci_device *cci_dev, /* COS17_R10_W2_CAM_CCI_CORE_FIX */
 	enum cci_i2c_master_t master,
 	enum cci_i2c_queue_t queue)
 {
@@ -518,11 +518,16 @@ static int32_t cam_cci_calc_cmd_len(struct cci_device *cci_dev,
 	if (c_ctrl->cmd == MSM_CCI_I2C_WRITE_SEQ ||
 		c_ctrl->cmd == MSM_CCI_I2C_WRITE_BURST) {
 		addr_len = cam_cci_convert_type_to_num_bytes(msg->addr_type);
+		if (!addr_len)
+			return -EINVAL;
 		len = (size + addr_len) <= (cci_dev->payload_size) ?
 			(size + addr_len):cci_dev->payload_size;
 	} else {
 		addr_len = cam_cci_convert_type_to_num_bytes(msg->addr_type);
 		data_len = cam_cci_convert_type_to_num_bytes(msg->data_type);
+		if (!addr_len || !data_len ||
+			(data_len + addr_len) > cci_dev->payload_size)
+			return -EINVAL;
 		len = data_len + addr_len;
 		pack_max_len = size < (cci_dev->payload_size-len) ?
 			size : (cci_dev->payload_size-len);
@@ -723,7 +728,8 @@ static int32_t cam_cci_data_queue(struct cci_device *cci_dev,
 	struct cam_cci_ctrl *c_ctrl, enum cci_i2c_queue_t queue,
 	enum cci_i2c_sync sync_en)
 {
-	uint16_t i = 0, j = 0, k = 0, h = 0, len = 0;
+	uint16_t i = 0, j = 0, k = 0, h = 0;
+	int32_t len = 0;
 	int32_t rc = 0, free_size = 0, en_seq_write = 0;
 	uint8_t data[12];
 	struct cam_sensor_i2c_reg_setting *i2c_msg =
@@ -752,22 +758,25 @@ static int32_t cam_cci_data_queue(struct cci_device *cci_dev,
 	CAM_DBG(CAM_CCI, "addr type %d data type %d cmd_size %d",
 		i2c_msg->addr_type, i2c_msg->data_type, cmd_size);
 
-	if (i2c_msg->addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {
+	if (i2c_msg->addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+		i2c_msg->addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {
 		CAM_ERR(CAM_CCI, "failed: invalid addr_type 0x%X",
 			i2c_msg->addr_type);
 		return -EINVAL;
 	}
-	if (i2c_msg->data_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {
+	if (i2c_msg->data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+		i2c_msg->data_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {
 		CAM_ERR(CAM_CCI, "failed: invalid data_type 0x%X",
 			i2c_msg->data_type);
 		return -EINVAL;
 	}
 	reg_offset = master * 0x200 + queue * 0x100;
 
-	cam_io_w_mb(cci_dev->cci_wait_sync_cfg.cid,
-		base + CCI_SET_CID_SYNC_TIMER_ADDR +
-		cci_dev->cci_wait_sync_cfg.csid *
-		CCI_SET_CID_SYNC_TIMER_OFFSET);
+	if (cci_dev->valid_sync && cci_dev->cci_wait_sync_cfg.csid >= 0)
+		cam_io_w_mb(cci_dev->cci_wait_sync_cfg.cid,
+			base + CCI_SET_CID_SYNC_TIMER_ADDR +
+			cci_dev->cci_wait_sync_cfg.csid *
+			CCI_SET_CID_SYNC_TIMER_OFFSET);
 
 	val = CCI_I2C_SET_PARAM_CMD | c_ctrl->cci_info->sid << 4 |
 		c_ctrl->cci_info->retries << 16 |
@@ -878,7 +887,10 @@ static int32_t cam_cci_data_queue(struct cci_device *cci_dev,
 				if (c_ctrl->cmd == MSM_CCI_I2C_WRITE_SEQ)
 					reg_addr++;
 			} else {
-				if ((i + 1) <= cci_dev->payload_size) {
+				uint8_t nbytes = cam_cci_convert_type_to_num_bytes(
+					i2c_msg->data_type);
+				if (nbytes && (i + nbytes) <= sizeof(data) &&
+					(i + nbytes) <= (cci_dev->payload_size + 1)) {
 					switch (i2c_msg->data_type) {
 					case CAMERA_SENSOR_I2C_TYPE_DWORD:
 						data[i++] = (i2c_cmd->reg_data &
@@ -1030,15 +1042,18 @@ static int32_t cam_cci_burst_read(struct v4l2_subdev *sd,
 		CAM_ERR(CAM_CCI,
 			"Invalid read retries info retries from slave: %d, max retries : %d",
 			c_ctrl->cci_info->retries, CCI_I2C_READ_MAX_RETRIES);
+		rc = -EINVAL;
 		goto rel_mutex_q;
 	}
 
 	if (read_cfg->data == NULL) {
 		CAM_ERR(CAM_CCI, "Data ptr is NULL");
+		rc = -EINVAL;
 		goto rel_mutex_q;
 	}
 
-	if (read_cfg->addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {
+	if (read_cfg->addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+		read_cfg->addr_type >= CAMERA_SENSOR_I2C_TYPE_DWORD) {
 		CAM_ERR(CAM_CCI, "failed : Invalid addr type: %u",
 			read_cfg->addr_type);
 		rc = -EINVAL;
@@ -1112,7 +1127,7 @@ static int32_t cam_cci_burst_read(struct v4l2_subdev *sd,
 	exp_words = ((read_cfg->num_byte / 4) + 1);
 	CAM_DBG(CAM_CCI, "waiting for threshold [exp_words %d]", exp_words);
 
-	while (total_read_words != exp_words) {
+	while (total_read_words < exp_words) {
 		rem_jiffies = wait_for_completion_timeout(
 			&cci_dev->cci_master_info[master].th_complete,
 			CCI_TIMEOUT);
@@ -1200,7 +1215,7 @@ static int32_t cam_cci_burst_read(struct v4l2_subdev *sd,
 		}
 		spin_unlock_irqrestore(&cci_dev->lock_status, flags);
 
-		if (total_read_words == exp_words) {
+		if (total_read_words >= exp_words) {
 		   /*
 		    * This wait is for RD_DONE irq, if RD_DONE is
 		    * triggered we will call complete on both threshold
@@ -1309,11 +1324,13 @@ static int32_t cam_cci_read(struct v4l2_subdev *sd,
 		CAM_ERR(CAM_CCI,
 			"Invalid read retries info retries from slave: %d, max retries : %d",
 			c_ctrl->cci_info->retries, CCI_I2C_READ_MAX_RETRIES);
+		rc = -EINVAL;
 		goto rel_mutex_q;
 	}
 
 	if (read_cfg->data == NULL) {
 		CAM_ERR(CAM_CCI, "Data ptr is NULL");
+		rc = -EINVAL;
 		goto rel_mutex_q;
 	}
 
@@ -1341,7 +1358,8 @@ static int32_t cam_cci_read(struct v4l2_subdev *sd,
 		goto rel_mutex_q;
 	}
 
-	if (read_cfg->addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {
+	if (read_cfg->addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+		read_cfg->addr_type >= CAMERA_SENSOR_I2C_TYPE_DWORD) {
 		CAM_ERR(CAM_CCI, "Failed : Invalid addr type: %u",
 			read_cfg->addr_type);
 		rc = -EINVAL;
@@ -1499,6 +1517,7 @@ static int32_t cam_cci_i2c_write(struct v4l2_subdev *sd,
 		CAM_ERR(CAM_CCI,
 			"Invalid read retries info retries from slave: %d, max retries : %d",
 			c_ctrl->cci_info->retries, CCI_I2C_READ_MAX_RETRIES);
+		rc = -EINVAL;
 		goto ERROR;
 	}
 	rc = cam_cci_data_queue(cci_dev, c_ctrl, queue, sync_en);
@@ -1565,6 +1584,15 @@ static int32_t cam_cci_i2c_write_async(struct v4l2_subdev *sd,
 	struct cam_sensor_i2c_reg_setting *cci_i2c_write_cfg_w;
 
 	cci_dev = v4l2_get_subdevdata(sd);
+	if (!cci_dev || !c_ctrl || !c_ctrl->cci_info ||
+		queue < 0 || queue >= NUM_QUEUES || !cci_dev->write_wq[queue])
+		return -EINVAL;
+
+	cci_i2c_write_cfg = &c_ctrl->cfg.cci_i2c_write_cfg;
+	if (!cci_i2c_write_cfg->reg_setting ||
+		!cci_i2c_write_cfg->size ||
+		cci_i2c_write_cfg->size > CCI_I2C_MAX_WRITE)
+		return -EINVAL;
 
 	write_async = kzalloc(sizeof(*write_async), GFP_KERNEL);
 	if (!write_async) {
@@ -1572,24 +1600,17 @@ static int32_t cam_cci_i2c_write_async(struct v4l2_subdev *sd,
 		return -ENOMEM;
 	}
 
-
 	INIT_WORK(&write_async->work, cam_cci_write_async_helper);
 	write_async->cci_dev = cci_dev;
 	write_async->c_ctrl = *c_ctrl;
 	write_async->queue = queue;
 	write_async->sync_en = sync_en;
 
-	cci_i2c_write_cfg = &c_ctrl->cfg.cci_i2c_write_cfg;
 	cci_i2c_write_cfg_w = &write_async->c_ctrl.cfg.cci_i2c_write_cfg;
 
-	if (cci_i2c_write_cfg->size == 0) {
-		kfree(write_async);
-		return -EINVAL;
-	}
-
 	cci_i2c_write_cfg_w->reg_setting =
-		kzalloc(sizeof(struct cam_sensor_i2c_reg_array)*
-		cci_i2c_write_cfg->size, GFP_KERNEL);
+		kcalloc(cci_i2c_write_cfg->size,
+		sizeof(struct cam_sensor_i2c_reg_array), GFP_KERNEL);
 	if (!cci_i2c_write_cfg_w->reg_setting) {
 		CAM_ERR(CAM_CCI, "Couldn't allocate memory for reg_setting");
 		kfree(write_async);
@@ -1717,8 +1738,10 @@ static int32_t cam_cci_read_bytes(struct v4l2_subdev *sd,
 
 	master = c_ctrl->cci_info->cci_i2c_master;
 	read_cfg = &c_ctrl->cfg.cci_i2c_read_cfg;
-	if ((!read_cfg->num_byte) || (read_cfg->num_byte > CCI_I2C_MAX_READ)) {
-		CAM_ERR(CAM_CCI, "read num bytes 0");
+	if ((!read_cfg->num_byte) || (read_cfg->num_byte > CCI_I2C_MAX_READ) ||
+		(read_cfg->data_type >= CAMERA_SENSOR_I2C_TYPE_MAX)) {
+		CAM_ERR(CAM_CCI, "Invalid read num_byte %u or data_type %d",
+			read_cfg->num_byte, read_cfg->data_type);
 		rc = -EINVAL;
 		goto ERROR;
 	}
@@ -1753,6 +1776,10 @@ static int32_t cam_cci_read_bytes(struct v4l2_subdev *sd,
 		}
 
 		if (read_bytes >= CCI_I2C_MAX_BYTE_COUNT) {
+			if (read_cfg->data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID) {
+				rc = -EINVAL;
+				goto ERROR;
+			}
 			read_cfg->addr += (CCI_I2C_MAX_BYTE_COUNT /
 				read_cfg->data_type);
 			read_cfg->data += CCI_I2C_MAX_BYTE_COUNT;
@@ -1813,7 +1840,7 @@ static int32_t cam_cci_write(struct v4l2_subdev *sd,
 	uint32_t i;
 
 	cci_dev = v4l2_get_subdevdata(sd);
-	if (!cci_dev || !c_ctrl) {
+	if (!cci_dev || !c_ctrl || !c_ctrl->cci_info) {
 		CAM_ERR(CAM_CCI,
 			"Failed: invalid params cci_dev:%pK, c_ctrl:%pK",
 			cci_dev, c_ctrl);
@@ -1882,13 +1909,13 @@ int32_t cam_cci_core_cfg(struct v4l2_subdev *sd,
 		return -EINVAL;
 	}
 
-	if (!cci_ctrl) {
-		CAM_ERR(CAM_CCI, "CCI_CTRL IS NULL");
+	if (!cci_ctrl || !cci_ctrl->cci_info) {
+		CAM_ERR(CAM_CCI, "CCI_CTRL OR CCI_INFO IS NULL");
 		return -EINVAL;
 	}
 
 	master = cci_ctrl->cci_info->cci_i2c_master;
-	if (master >= MASTER_MAX) {
+	if (master < 0 || master >= MASTER_MAX) {
 		CAM_ERR(CAM_CCI, "INVALID MASTER: %d", master);
 		return -EINVAL;
 	}
