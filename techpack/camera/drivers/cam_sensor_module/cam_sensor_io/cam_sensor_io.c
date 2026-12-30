@@ -68,7 +68,7 @@ int32_t camera_io_dev_read(struct camera_io_master *io_master_info,
 	enum camera_sensor_i2c_type addr_type,
 	enum camera_sensor_i2c_type data_type)
 {
-	if (!io_master_info) {
+	if (!io_master_info || !data) { /* COS17_R10_W2_CAM_SENSOR_IO_FIX */
 		CAM_ERR(CAM_SENSOR, "Invalid Args");
 		return -EINVAL;
 	}
@@ -95,6 +95,11 @@ int32_t camera_io_dev_read_seq(struct camera_io_master *io_master_info,
 	enum camera_sensor_i2c_type addr_type,
 	enum camera_sensor_i2c_type data_type, int32_t num_bytes)
 {
+	if (!io_master_info || !data) {
+		CAM_ERR(CAM_SENSOR, "Invalid Args");
+		return -EINVAL;
+	}
+
 	if (io_master_info->master_type == CCI_MASTER) {
 		return cam_camera_cci_i2c_read_seq(io_master_info->cci_client,
 			addr, data, addr_type, data_type, num_bytes);
@@ -103,9 +108,6 @@ int32_t camera_io_dev_read_seq(struct camera_io_master *io_master_info,
 			addr, data, addr_type, num_bytes);
 	} else if (io_master_info->master_type == SPI_MASTER) {
 		return cam_spi_read_seq(io_master_info,
-			addr, data, addr_type, num_bytes);
-	} else if (io_master_info->master_type == SPI_MASTER) {
-		return cam_spi_write_seq(io_master_info,
 			addr, data, addr_type, num_bytes);
 	} else {
 		CAM_ERR(CAM_SENSOR, "Invalid Comm. Master:%d",
@@ -186,8 +188,12 @@ int32_t camera_io_init(struct camera_io_master *io_master_info)
 	}
 
 	if (io_master_info->master_type == CCI_MASTER) {
+		if (!io_master_info->cci_client)
+			return -EINVAL;
 		io_master_info->cci_client->cci_subdev =
 		cam_cci_get_subdev(io_master_info->cci_client->cci_device);
+		if (!io_master_info->cci_client->cci_subdev)
+			return -ENODEV;
 		return cam_sensor_cci_i2c_util(io_master_info->cci_client,
 			MSM_CCI_INIT);
 	} else if ((io_master_info->master_type == I2C_MASTER) ||
@@ -206,6 +212,8 @@ int32_t camera_io_release(struct camera_io_master *io_master_info)
 	}
 
 	if (io_master_info->master_type == CCI_MASTER) {
+		if (!io_master_info->cci_client)
+			return -EINVAL;
 		return cam_sensor_cci_i2c_util(io_master_info->cci_client,
 			MSM_CCI_RELEASE);
 	} else if ((io_master_info->master_type == I2C_MASTER) ||
