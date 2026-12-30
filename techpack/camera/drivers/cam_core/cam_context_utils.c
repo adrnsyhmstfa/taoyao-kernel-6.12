@@ -202,10 +202,11 @@ static void cam_context_sync_callback(int32_t sync_obj, int status, void *data)
 		 * in a critical section which is provided by this
 		 * mutex.
 		 */
-		if ((status == CAM_SYNC_STATE_SIGNALED_ERROR) ||
+		if ((status == CAM_SYNC_STATE_SIGNALED_ERROR) || /* COS17_R10_W1A_CAM_CONTEXT_UTILS_FIX */
 			(status == CAM_SYNC_STATE_SIGNALED_CANCEL)) {
 			CAM_DBG(CAM_CTXT, "fence error: %d on obj %d",
 				status, sync_obj);
+			memset(&flush_cmd, 0, sizeof(flush_cmd));
 			flush_cmd.req_id = req->request_id;
 			cam_context_flush_req_to_hw(ctx, &flush_cmd);
 		}
@@ -276,7 +277,8 @@ int32_t cam_context_config_dev_to_hw(
 		return -EINVAL;
 	}
 
-	if (!ctx->hw_mgr_intf->hw_config_stream_settings) {
+	if (!ctx->hw_mgr_intf ||
+		!ctx->hw_mgr_intf->hw_config_stream_settings) {
 		CAM_ERR(CAM_CTXT, "[%s][%d] HW interface is not ready",
 			ctx->dev_name, ctx->ctx_id);
 		rc = -EFAULT;
@@ -299,8 +301,15 @@ int32_t cam_context_config_dev_to_hw(
 		return rc;
 	}
 
+	if ((len < sizeof(struct cam_packet)) ||
+		((size_t)cmd->offset > (len - sizeof(struct cam_packet)))) {
+		CAM_ERR(CAM_CTXT, "invalid buff length: %zu or offset", len);
+		cam_mem_put_cpu_buf((int32_t)cmd->packet_handle);
+		return -EINVAL;
+	}
+
 	packet = (struct cam_packet *) ((uint8_t *)packet_addr +
-		(uint32_t)cmd->offset);
+		(size_t)cmd->offset);
 
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.packet = packet;
@@ -332,6 +341,7 @@ int32_t cam_context_prepare_dev_to_hw(struct cam_context *ctx,
 	size_t len = 0;
 	size_t remain_len = 0;
 	int32_t i = 0, j = 0;
+	bool skip_free_req = false;
 
 	if (!ctx || !cmd) {
 		CAM_ERR(CAM_CTXT, "Invalid input params %pK %pK", ctx, cmd);
@@ -376,13 +386,6 @@ int32_t cam_context_prepare_dev_to_hw(struct cam_context *ctx,
 		goto free_req;
 	}
 
-	if ((len < sizeof(struct cam_packet)) ||
-		(cmd->offset >= (len - sizeof(struct cam_packet)))) {
-		CAM_ERR(CAM_CTXT, "Not enough buf");
-		cam_mem_put_cpu_buf((int32_t) cmd->packet_handle);
-		return -EINVAL;
-
-	}
 	remain_len = len;
 	if ((len < sizeof(struct cam_packet)) ||
 		((size_t)cmd->offset >= len - sizeof(struct cam_packet))) {
@@ -393,7 +396,7 @@ int32_t cam_context_prepare_dev_to_hw(struct cam_context *ctx,
 
 	remain_len -= (size_t)cmd->offset;
 	packet = (struct cam_packet *) ((uint8_t *)packet_addr +
-		(uint32_t)cmd->offset);
+		(size_t)cmd->offset);
 
 	if (packet->header.request_id <= ctx->last_flush_req) {
 		CAM_ERR(CAM_CORE,
@@ -420,6 +423,12 @@ int32_t cam_context_prepare_dev_to_hw(struct cam_context *ctx,
 	cfg.in_map_entries = req->in_map_entries;
 	cfg.pf_data = &(req->pf_data);
 
+	if (!ctx->hw_mgr_intf->hw_prepare_update) {
+		CAM_ERR(CAM_CTXT, "[%s][%d] hw_prepare_update is NULL",
+			ctx->dev_name, ctx->ctx_id);
+		rc = -EFAULT;
+		goto free_req;
+	}
 	rc = ctx->hw_mgr_intf->hw_prepare_update(
 		ctx->hw_mgr_intf->hw_mgr_priv, &cfg);
 	if (rc != 0) {
@@ -427,6 +436,14 @@ int32_t cam_context_prepare_dev_to_hw(struct cam_context *ctx,
 			"[%s][%d] Prepare config packet failed in HW layer",
 			ctx->dev_name, ctx->ctx_id);
 		rc = -EFAULT;
+		goto free_req;
+	}
+	if (cfg.num_hw_update_entries > CAM_CTX_CFG_MAX ||
+		cfg.num_out_map_entries > CAM_CTX_CFG_MAX ||
+		cfg.num_in_map_entries > CAM_CTX_CFG_MAX) {
+		CAM_ERR(CAM_CTXT, "[%s][%d] Invalid prepare entry counts",
+			ctx->dev_name, ctx->ctx_id);
+		rc = -EINVAL;
 		goto free_req;
 	}
 	req->num_hw_update_entries = cfg.num_hw_update_entries;
@@ -492,6 +509,30 @@ int32_t cam_context_prepare_dev_to_hw(struct cam_context *ctx,
 						req->request_id);
 
 				cam_context_putref(ctx);
+				if (j > 0) {
+					int32_t k, unfired = 0;
+
+					mutex_lock(&ctx->sync_mutex);
+					req->flushed = 1;
+					for (k = 0; k < j; k++) {
+						if (!cam_sync_deregister_callback(
+							cam_context_sync_callback,
+							(void *)req,
+							req->in_map_entries[k].sync_id)) {
+							cam_context_putref(ctx);
+							unfired++;
+						}
+					}
+					if (unfired != j &&
+						atomic_add_return(unfired +
+						(req->num_in_map_entries - j),
+						&req->num_in_acked) !=
+						req->num_in_map_entries)
+						skip_free_req = true;
+					else
+						req->flushed = 0;
+					mutex_unlock(&ctx->sync_mutex);
+				}
 				goto put_ref;
 			}
 			CAM_DBG(CAM_CTXT, "register in fence cb: %d ret = %d",
@@ -507,10 +548,12 @@ put_ref:
 				req->out_map_entries[i].sync_id);
 	}
 free_req:
-	spin_lock(&ctx->lock);
-	list_add_tail(&req->list, &ctx->free_req_list);
-	req->ctx = NULL;
-	spin_unlock(&ctx->lock);
+	if (!skip_free_req) {
+		spin_lock(&ctx->lock);
+		list_add_tail(&req->list, &ctx->free_req_list);
+		req->ctx = NULL;
+		spin_unlock(&ctx->lock);
+	}
 
 	cam_mem_put_cpu_buf((int32_t) cmd->packet_handle);
 	return rc;
@@ -562,6 +605,13 @@ int32_t cam_context_acquire_dev_to_hw(struct cam_context *ctx,
 	param.num_acq = cmd->num_resources;
 	param.acquire_info = cmd->resource_hdl;
 
+	if (!ctx->hw_mgr_intf->hw_acquire) {
+		CAM_ERR(CAM_CTXT, "[%s][%d] hw_acquire is NULL",
+			ctx->dev_name, ctx->ctx_id);
+		rc = -EFAULT;
+		goto end;
+	}
+
 	/* call HW manager to reserve the resource */
 	rc = ctx->hw_mgr_intf->hw_acquire(ctx->hw_mgr_intf->hw_mgr_priv,
 		&param);
@@ -596,8 +646,10 @@ int32_t cam_context_acquire_dev_to_hw(struct cam_context *ctx,
 	return rc;
 
 free_hw:
+	memset(&release, 0, sizeof(release));
 	release.ctxt_to_hw_map = ctx->ctxt_to_hw_map;
-	ctx->hw_mgr_intf->hw_release(ctx->hw_mgr_intf->hw_mgr_priv, &release);
+	if (ctx->hw_mgr_intf->hw_release)
+		ctx->hw_mgr_intf->hw_release(ctx->hw_mgr_intf->hw_mgr_priv, &release);
 	ctx->ctxt_to_hw_map = NULL;
 	ctx->dev_hdl = -1;
 end:
@@ -612,6 +664,9 @@ int32_t cam_context_flush_ctx_to_hw(struct cam_context *ctx)
 	uint32_t i;
 	int rc = 0;
 	bool free_req;
+
+	if (!ctx || !ctx->hw_mgr_intf)
+		return -EINVAL;
 
 	CAM_DBG(CAM_CTXT, "[%s] E: NRT flush ctx", ctx->dev_name);
 	memset(&flush_args, 0, sizeof(flush_args));
@@ -648,8 +703,9 @@ int32_t cam_context_flush_ctx_to_hw(struct cam_context *ctx)
 		spin_unlock(&ctx->lock);
 		req->flushed = 1;
 
-		flush_args.flush_req_pending[flush_args.num_req_pending++] =
-			req->req_priv;
+		if (flush_args.num_req_pending < ARRAY_SIZE(flush_args.flush_req_pending))
+			flush_args.flush_req_pending[flush_args.num_req_pending++] =
+				req->req_priv;
 
 		free_req = false;
 		for (i = 0; i < req->num_in_map_entries; i++) {
@@ -703,6 +759,8 @@ int32_t cam_context_flush_ctx_to_hw(struct cam_context *ctx)
 		flush_args.num_req_active = 0;
 		spin_lock(&ctx->lock);
 		list_for_each_entry(req, &ctx->active_req_list, list) {
+			if (flush_args.num_req_active >= ARRAY_SIZE(flush_args.flush_req_active))
+				break;
 			flush_args.flush_req_active[flush_args.num_req_active++]
 				= req->req_priv;
 		}
@@ -747,19 +805,19 @@ int32_t cam_context_flush_ctx_to_hw(struct cam_context *ctx)
 				if (rc == -EALREADY) {
 					CAM_ERR(CAM_CTXT,
 						"Req: %llu already signalled ctx: %pK dev_name: %s dev_handle: %d ctx_state: %d",
-						req->request_id, req->ctx,
-						req->ctx->dev_name,
-						req->ctx->dev_hdl,
-						req->ctx->state);
+						req->request_id, ctx,
+						ctx->dev_name,
+						ctx->dev_hdl,
+						ctx->state);
 					break;
 				}
 			}
 		}
 
+		req->ctx = NULL;
 		spin_lock(&ctx->lock);
 		list_add_tail(&req->list, &ctx->free_req_list);
 		spin_unlock(&ctx->lock);
-		req->ctx = NULL;
 
 		if (cam_debug_ctx_req_list & ctx->dev_id)
 			CAM_INFO(CAM_CTXT,
@@ -781,6 +839,9 @@ int32_t cam_context_flush_req_to_hw(struct cam_context *ctx,
 	int32_t sync_id = 0;
 	int rc = 0;
 	bool free_req = false;
+
+	if (!ctx || !cmd || !ctx->hw_mgr_intf)
+		return -EINVAL;
 
 	CAM_DBG(CAM_CTXT, "[%s] E: NRT flush req", ctx->dev_name);
 
@@ -1082,7 +1143,7 @@ static int cam_context_dump_context(struct cam_context *ctx,
 	size_t                          remain_len;
 	uint8_t                        *dst;
 	uint64_t                       *addr, *start;
-	uint32_t                        min_len;
+	size_t                          min_len;
 	uintptr_t                       cpu_addr;
 	struct cam_ctx_request         *req;
 	struct cam_context_dump_header *hdr;
@@ -1093,16 +1154,6 @@ static int cam_context_dump_context(struct cam_context *ctx,
 		return -EINVAL;
 	}
 
-	spin_lock_bh(&ctx->lock);
-	if (list_empty(&ctx->active_req_list)) {
-		CAM_ERR(CAM_CTXT, "[%s][%d] no active request",
-			ctx->dev_name, ctx->ctx_id);
-		spin_unlock_bh(&ctx->lock);
-		return -EIO;
-	}
-	req = list_first_entry(&ctx->active_req_list,
-		struct cam_ctx_request, list);
-	spin_unlock_bh(&ctx->lock);
 	rc  = cam_mem_get_cpu_buf(dump_args->buf_handle,
 		&cpu_addr, &buf_len);
 	if (rc) {
@@ -1117,14 +1168,33 @@ static int cam_context_dump_context(struct cam_context *ctx,
 		return -ENOSPC;
 	}
 
+	spin_lock_bh(&ctx->lock);
+	if (list_empty(&ctx->active_req_list)) {
+		CAM_ERR(CAM_CTXT, "[%s][%d] no active request",
+			ctx->dev_name, ctx->ctx_id);
+		spin_unlock_bh(&ctx->lock);
+		cam_mem_put_cpu_buf(dump_args->buf_handle);
+		return -EIO;
+	}
+	req = list_first_entry(&ctx->active_req_list,
+		struct cam_ctx_request, list);
+	if (req->num_in_map_entries > CAM_CTX_CFG_MAX ||
+		req->num_out_map_entries > CAM_CTX_CFG_MAX) {
+		spin_unlock_bh(&ctx->lock);
+		cam_mem_put_cpu_buf(dump_args->buf_handle);
+		return -EINVAL;
+	}
+
 	remain_len = buf_len - dump_args->offset;
-	min_len =  sizeof(struct cam_context_dump_header) +
-		    (CAM_CTXT_DUMP_NUM_WORDS + req->num_in_map_entries +
-		    (req->num_out_map_entries * 2)) * sizeof(uint64_t);
+	min_len = sizeof(struct cam_context_dump_header) +
+		((size_t)CAM_CTXT_DUMP_NUM_WORDS +
+		(size_t)req->num_in_map_entries +
+		((size_t)req->num_out_map_entries * 2)) * sizeof(uint64_t);
 
 	if (remain_len < min_len) {
-		CAM_WARN(CAM_CTXT, "dump buffer exhaust remain %zu min %u",
+		CAM_WARN(CAM_CTXT, "dump buffer exhaust remain %zu min %zu",
 			remain_len, min_len);
+		spin_unlock_bh(&ctx->lock);
 		cam_mem_put_cpu_buf(dump_args->buf_handle);
 		return -ENOSPC;
 	}
@@ -1150,6 +1220,7 @@ static int cam_context_dump_context(struct cam_context *ctx,
 	hdr->size = hdr->word_size * (addr - start);
 	dump_args->offset += hdr->size +
 		sizeof(struct cam_context_dump_header);
+	spin_unlock_bh(&ctx->lock);
 	cam_mem_put_cpu_buf(dump_args->buf_handle);
 	return 0;
 }
