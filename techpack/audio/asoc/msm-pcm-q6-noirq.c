@@ -161,11 +161,15 @@ static void event_handler(uint32_t opcode,
 	struct snd_pcm_substream *substream;
 	uint32_t *ptrmem = (uint32_t *)payload;
 
-	switch (opcode) {
+	switch (opcode) { /* COS17_R9_W2B_MSM_PCM_Q6_NOIRQ_FIX */
 	case ASM_DATA_EVENT_WATERMARK:
+		if (!ptrmem)
+			break;
 		pr_debug("%s: Watermark level = 0x%08x\n", __func__, *ptrmem);
 		break;
 	case APR_BASIC_RSP_RESULT:
+		if (!payload)
+			break;
 		pr_debug("%s: Payload = [0x%x]stat[0x%x]\n",
 				__func__, payload[0], payload[1]);
 		switch (payload[0]) {
@@ -314,7 +318,16 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 		return ret;
 	}
 
+	if (!prtd || !prtd->audio_client || !soc_prtd->dai_link ||
+	    soc_prtd->dai_link->id < 0 ||
+	    soc_prtd->dai_link->id >= MSM_FRONTEND_DAI_MAX) {
+		pr_err("%s: invalid prtd or dai_link id\n", __func__);
+		return -EINVAL;
+	}
+
 	topology = msm_pcm_fe_topology[soc_prtd->dai_link->id];
+	if (topology >= ARRAY_SIZE(msm_pcm_fe_topology_text))
+		topology = 0;
 
 	if (!strcmp(msm_pcm_fe_topology_text[topology], "ULL_PP"))
 		perf_mode = ULL_POST_PROCESSING_PCM_MODE;
@@ -367,6 +380,10 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 	config.bits_per_sample = bits_per_sample;
 	config.rate = params_rate(params);
 	config.channels = params_channels(params);
+	if (!params_periods(params)) {
+		pr_err("%s: invalid zero periods\n", __func__);
+		return -EINVAL;
+	}
 	config.sample_word_size = sample_word_size;
 	config.bufsz = params_buffer_bytes(params) / params_periods(params);
 	config.bufcnt = params_periods(params);
@@ -385,6 +402,10 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 	prtd->pcm_irq_pos = 0;
 
 	buf = prtd->audio_client->port[dir].buf;
+	if (!buf) {
+		pr_err("%s: shared IO buffer is NULL\n", __func__);
+		return -ENOMEM;
+	}
 	dma_buf->dev.type = SNDRV_DMA_TYPE_DEV;
 	dma_buf->dev.dev = substream->pcm->card->dev;
 	dma_buf->private_data = NULL;
@@ -444,7 +465,7 @@ static int msm_pcm_trigger(struct snd_soc_component *component,
 		q6asm_cmd_nowait(prtd->audio_client, CMD_PAUSE);
 		q6asm_cmd_nowait(prtd->audio_client, CMD_FLUSH);
 		buf = q6asm_shared_io_buf(prtd->audio_client, dir);
-		if (buf == NULL) {
+		if (buf == NULL || buf->data == NULL) {
 			pr_err("%s: shared IO buffer is null\n", __func__);
 			ret = -EINVAL;
 			break;
@@ -601,21 +622,31 @@ static int msm_pcm_mmap(struct snd_soc_component *component, struct snd_pcm_subs
 				struct vm_area_struct *vma)
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
-	struct msm_audio *prtd = runtime->private_data;
-	struct audio_client *ac = prtd->audio_client;
-	struct audio_port_data *apd = ac->port;
+	struct msm_audio *prtd;
+	struct audio_client *ac;
+	struct audio_port_data *apd;
 	struct audio_buffer *ab;
 	int dir = -1;
 	int ret;
 
-	pr_debug("%s: mmap begin\n", __func__);
-	prtd->mmap_flag = 1;
+	if (!runtime || !runtime->private_data)
+		return -EINVAL;
+	prtd = runtime->private_data;
+	ac = prtd->audio_client;
+	if (!ac)
+		return -EINVAL;
+	apd = ac->port;
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
 		dir = IN;
 	else
 		dir = OUT;
 
+	if (!apd[dir].buf)
+		return -EINVAL;
+
+	pr_debug("%s: mmap begin\n", __func__);
+	prtd->mmap_flag = 1;
 	ab = &(apd[dir].buf[0]);
 
 	ret = msm_audio_ion_mmap(ab, vma);
@@ -737,8 +768,9 @@ static int msm_pcm_volume_ctl_get(struct snd_kcontrol *kcontrol,
 		return -ENODEV;
 	}
 
-	if (!vol->pcm) {
-		pr_err("%s: vol->pcm is NULL\n", __func__);
+	if (!vol->pcm || vol->stream < 0 ||
+	    vol->stream > SNDRV_PCM_STREAM_LAST) {
+		pr_err("%s: vol->pcm is NULL or invalid stream\n", __func__);
 		return -ENODEV;
 	}
 
@@ -766,7 +798,7 @@ static int msm_pcm_volume_ctl_get(struct snd_kcontrol *kcontrol,
 		return -ENODEV;
 	}
 	mutex_lock(&pdata->lock);
-	if (substream->ref_count > 0) {
+	if (substream->ref_count > 0 && substream->runtime) {
 		prtd = substream->runtime->private_data;
 		if (prtd)
 			ucontrol->value.integer.value[0] = prtd->volume;
@@ -781,14 +813,19 @@ static int msm_pcm_volume_ctl_put(struct snd_kcontrol *kcontrol,
 	int rc = 0;
 	struct snd_pcm_volume *vol = snd_kcontrol_chip(kcontrol);
 	struct msm_plat_data *pdata = NULL;
-	struct snd_pcm_substream *substream =
-		vol->pcm->streams[vol->stream].substream;
+	struct snd_pcm_substream *substream;
 	struct snd_soc_pcm_runtime *soc_prtd = NULL;
 	struct snd_soc_component *component = NULL;
 	struct msm_audio *prtd;
 	int volume = ucontrol->value.integer.value[0];
 
 	pr_debug("%s: volume : 0x%x\n", __func__, volume);
+	if (!vol || !vol->pcm || vol->stream < 0 ||
+	    vol->stream > SNDRV_PCM_STREAM_LAST) {
+		pr_err("%s: vol or vol->pcm is NULL or invalid stream\n", __func__);
+		return -ENODEV;
+	}
+	substream = vol->pcm->streams[vol->stream].substream;
 	if (!substream) {
 		pr_err("%s substream not found\n", __func__);
 		return -ENODEV;
@@ -813,7 +850,7 @@ static int msm_pcm_volume_ctl_put(struct snd_kcontrol *kcontrol,
 	}
 
 	mutex_lock(&pdata->lock);
-	if (substream->ref_count > 0) {
+	if (substream->ref_count > 0 && substream->runtime) {
 		prtd = substream->runtime->private_data;
 		if (prtd) {
 			rc = msm_pcm_set_volume(prtd, volume);
@@ -858,8 +895,8 @@ static int msm_pcm_channel_map_put(struct snd_kcontrol *kcontrol,
 
 	pr_debug("%s: fe_id- %llu\n", __func__, fe_id);
 
-	if (fe_id >= MSM_FRONTEND_DAI_MAX) {
-		pr_err("%s Received out of bounds fe_id %llu\n",
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MAX) {
+		pr_err("%s Received invalid pdata or fe_id %llu\n",
 			__func__, fe_id);
 		rc = -EINVAL;
 		goto end;
@@ -899,8 +936,8 @@ static int msm_pcm_channel_map_get(struct snd_kcontrol *kcontrol,
 	int rc = 0, i = 0;
 
 	pr_debug("%s: fe_id- %llu\n", __func__, fe_id);
-	if (fe_id >= MSM_FRONTEND_DAI_MAX) {
-		pr_err("%s: Received out of bounds fe_id %llu\n",
+	if (!pdata || fe_id >= MSM_FRONTEND_DAI_MAX) {
+		pr_err("%s: Received invalid pdata or fe_id %llu\n",
 			__func__, fe_id);
 		rc = -EINVAL;
 		goto end;
@@ -946,6 +983,10 @@ static int msm_pcm_add_channel_map_control(struct snd_soc_pcm_runtime *rtd)
 		return -EINVAL;
 	}
 
+	if (!rtd->dai_link || !rtd->pcm || rtd->dai_link->id < 0 ||
+	    rtd->dai_link->id >= MSM_FRONTEND_DAI_MAX)
+		return -EINVAL;
+
 	pr_debug("%s: added new pcm FE with name %s, id %d, cpu dai %s, device no %d\n",
 		 __func__, rtd->dai_link->name, rtd->dai_link->id,
 		 rtd->dai_link->cpus->dai_name, rtd->pcm->device);
@@ -965,6 +1006,10 @@ static int msm_pcm_add_channel_map_control(struct snd_soc_pcm_runtime *rtd)
 				ARRAY_SIZE(fe_channel_map_control));
 
 	pdata = snd_soc_component_get_drvdata(component);
+	if (!pdata) {
+		kfree(mixer_str);
+		return -EINVAL;
+	}
 	pdata->ch_map[rtd->dai_link->id] =
 		 kzalloc(sizeof(struct msm_pcm_ch_map), GFP_KERNEL);
 	if (!pdata->ch_map[rtd->dai_link->id]) {
@@ -1045,6 +1090,10 @@ static int msm_pcm_add_fe_topology_control(struct snd_soc_pcm_runtime *rtd)
 			.private_value = 0,
 		},
 	};
+
+	if (!rtd || !rtd->dai_link || !rtd->pcm || rtd->dai_link->id < 0 ||
+	    rtd->dai_link->id >= MSM_FRONTEND_DAI_MAX)
+		return -EINVAL;
 
 	component = snd_soc_rtdcom_lookup(rtd, DRV_NAME);
 	if (!component) {
@@ -1240,6 +1289,9 @@ static int msm_pcm_hwdep_ioctl(struct snd_hwdep *hw, struct file *file,
 	struct snd_pcm_substream *substream = NULL;
 	int32_t dir = -1;
 
+	if (!pcm)
+		return -ENODEV;
+
 	switch (cmd) {
 	case SNDRV_PCM_IOCTL_MMAP_DATA_FD:
 		_mmap_fd = (struct snd_pcm_mmap_fd __user *)arg;
@@ -1293,7 +1345,7 @@ static int msm_pcm_hwdep_compat_ioctl(struct snd_hwdep *hw,
 
 static int msm_pcm_add_hwdep_dev(struct snd_soc_pcm_runtime *runtime)
 {
-	struct snd_hwdep *hwdep;
+	struct snd_hwdep *hwdep = NULL;
 	int rc;
 	char id[] = "NOIRQ_NN";
 
@@ -1303,10 +1355,10 @@ static int msm_pcm_add_hwdep_dev(struct snd_soc_pcm_runtime *runtime)
 			   &id[0],
 			   HWDEP_FE_BASE + runtime->pcm->device,
 			   &hwdep);
-	if (!hwdep || rc < 0) {
+	if (rc < 0 || !hwdep) {
 		pr_err("%s: hwdep intf failed to create %s - hwdep\n", __func__,
 		       id);
-		return rc;
+		return rc < 0 ? rc : -EINVAL;
 	}
 
 	hwdep->iface = SNDRV_HWDEP_IFACE_AUDIO_BE; /* for lack of a FE iface */
