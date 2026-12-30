@@ -70,7 +70,14 @@ static int afe_set_parameter(int port,
 		       port_id, ret);
 		return -EINVAL;
 	}
-	index = q6audio_get_port_index(port);
+	index = q6audio_get_port_index(port); /* COS17_R9_W3A_APR_ELLIPTIC_FIX */
+	if (index < 0 || index >= AFE_MAX_PORTS) {
+		pr_err("%s: Invalid port index = %d\n", __func__, index);
+		return -EINVAL;
+	}
+	if (!elus_afe.ptr_afe_apr_lock || !elus_afe.ptr_state ||
+	    !elus_afe.ptr_status || !elus_afe.ptr_apr || !elus_afe.ptr_wait)
+		return -ENODEV;
 
 	param_hdr.module_id = module_id;
 	param_hdr.instance_id = INSTANCE_ID_0;
@@ -90,7 +97,16 @@ static int afe_set_parameter(int port,
 		goto fail_cmd;
 	}
 
+	if (packed_data_size <= 0) {
+		ret = -EINVAL;
+		goto fail_cmd;
+	}
+
 	if (q6common_is_instance_id_supported()) {
+		if ((u32)packed_data_size > U16_MAX - set_param_v3_size) {
+			ret = -EINVAL;
+			goto fail_cmd;
+		}
 		set_param_v3_size += packed_data_size;
 		set_param_v3 = kzalloc(set_param_v3_size, GFP_KERNEL);
 		if (set_param_v3 == NULL) {
@@ -114,10 +130,18 @@ static int afe_set_parameter(int port,
 			packed_param_data, packed_data_size);
 
 		mutex_lock(elus_afe.ptr_afe_apr_lock);
+		if (!*elus_afe.ptr_apr) {
+			ret = -ENODEV;
+			goto fail_cmd_lock;
+		}
 		atomic_set(elus_afe.ptr_state, 1);
 		atomic_set(elus_afe.ptr_status, 0);
 		ret = apr_send_pkt(*elus_afe.ptr_apr, (uint32_t *) set_param_v3);
 	} else {
+		if ((u32)packed_data_size > U16_MAX - set_param_v2_size) {
+			ret = -EINVAL;
+			goto fail_cmd;
+		}
 		set_param_v2_size += packed_data_size;
 		set_param_v2 = kzalloc(set_param_v2_size, GFP_KERNEL);
 		if (set_param_v2 == NULL) {
@@ -141,6 +165,10 @@ static int afe_set_parameter(int port,
 			packed_param_data, packed_data_size);
 
 		mutex_lock(elus_afe.ptr_afe_apr_lock);
+		if (!*elus_afe.ptr_apr) {
+			ret = -ENODEV;
+			goto fail_cmd_lock;
+		}
 		atomic_set(elus_afe.ptr_state, 1);
 		atomic_set(elus_afe.ptr_status, 0);
 		ret = apr_send_pkt(*elus_afe.ptr_apr, (uint32_t *) set_param_v2);
@@ -458,7 +486,7 @@ int32_t elliptic_process_apr_payload(uint32_t *payload, uint32_t apr_payload_siz
 
 int elliptic_set_hall_state(int state)
 {
-	struct driver_sensor_event dse;
+	struct driver_sensor_event dse = {0};
 	int ret = -1;
 
 	memset(&dse, 0, sizeof(dse));
