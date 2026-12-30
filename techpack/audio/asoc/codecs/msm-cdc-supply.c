@@ -79,7 +79,8 @@ static int msm_cdc_dt_parse_vreg_info(struct device *dev,
 		 cdc_vreg->optimum_uA, cdc_vreg->ondemand,
 		 cdc_vreg->lpm_supported);
 
-done:
+done: /* COS17_CDC_SUPPLY_OF_NODE_PUT_FIX */
+	of_node_put(regulator_node);
 	return rc;
 }
 
