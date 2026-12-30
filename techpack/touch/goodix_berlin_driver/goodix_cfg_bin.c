@@ -269,8 +269,11 @@ static int goodix_get_reg_and_cfg(struct goodix_ts_core *cd, u8 sensor_id,
 			goto err_out;
 		}
 
-		cfg_len = cfg_pkg->pkg_len - TS_PKG_CONST_INFO_LEN -
-			    TS_PKG_REG_INFO_LEN;
+		if (cfg_pkg->pkg_len < TS_PKG_HEAD_LEN) {
+			ts_err("invalid cfg pkg_len:%u", cfg_pkg->pkg_len);
+			goto err_out;
+		}
+		cfg_len = cfg_pkg->pkg_len - TS_PKG_HEAD_LEN;
 		if (cfg_len > GOODIX_CFG_MAX_SIZE) {
 			ts_err("config len exceed limit %d > %d",
 				cfg_len, GOODIX_CFG_MAX_SIZE);

@@ -621,6 +621,7 @@ int gesture_module_init(void)
 err_out:
 	ts_err("gesture module init failed!");
 	kfree(gsx_gesture);
+	gsx_gesture = NULL;
 	return ret;
 }
 
@@ -629,10 +630,11 @@ void gesture_module_exit(void)
 	int i;
 
 	ts_info("gesture module exit");
-	if (!module_initialized)
+	if (!module_initialized || !gsx_gesture)
 		return;
 
 	goodix_gesture_enable(0);
+	module_initialized = false;
 
 	/* deinit sysfs */
 	for (i = 0; i < ARRAY_SIZE(gesture_attrs); i++)
@@ -641,5 +643,5 @@ void gesture_module_exit(void)
 
 	kobject_put(&gsx_gesture->module.kobj);
 	kfree(gsx_gesture);
-	module_initialized = false;
+	gsx_gesture = NULL;
 }

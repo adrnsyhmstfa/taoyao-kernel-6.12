@@ -266,7 +266,7 @@ static long goodix_tools_ioctl(struct file *filp, unsigned int cmd,
 	const struct goodix_ts_hw_ops *hw_ops;
 	struct goodix_ic_config *temp_cfg = NULL;
 
-	if (dev->ts_core == NULL) {
+	if (!dev || !dev->ts_core || !dev->ts_core->hw_ops) {
 		ts_err("Tools module not register");
 		return -EINVAL;
 	}
@@ -390,6 +390,8 @@ static int goodix_tools_open(struct inode *inode, struct file *filp)
 {
 	int ret = 0;
 
+	if (!goodix_tools_dev)
+		return -ENODEV;
 	ts_info("try open tool");
 	/* Only the first time open device need to register module */
 	ret = goodix_register_ext_module_no_wait(&goodix_tools_dev->module);

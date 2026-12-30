@@ -245,7 +245,7 @@ static int goodix_spi_write(struct device *dev, unsigned int addr,
 static void goodix_pdev_release(struct device *dev)
 {
 	ts_info("goodix pdev released");
-	kfree(goodix_pdev);
+	kfree(to_platform_device(dev));
 }
 
 /*

@@ -49,12 +49,12 @@ enum brl_request_code {
 	BRL_REQUEST_CODE_CLOCK = 0x04,
 };
 
-static int brl_select_spi_mode(struct goodix_ts_core *cd)
+static int brl_select_spi_mode(struct goodix_ts_core *cd) /* COS17_R11_W4A_GOODIX_BRL_HW_FIX */
 {
-	int ret;
+	int ret = 0;
 	int i;
 	u8 w_value = GOODIX_SPI_NORMAL_MODE_0;
-	u8 r_value;
+	u8 r_value = 0;
 
 	if (cd->bus->bus_type == GOODIX_BUS_TYPE_I2C ||
 			cd->bus->ic_type != IC_TYPE_BERLIN_A)
@@ -820,7 +820,7 @@ static int brl_read_version(struct goodix_ts_core *cd,
 	ts_info("rom_pid:%s", temp_pid);
 	ts_info("rom_vid:%*ph", (int)sizeof(version->rom_vid),
 		version->rom_vid);
-	ts_info("pid:%s", version->patch_pid);
+	ts_info("pid:%.8s", version->patch_pid);
 	ts_info("vid:%*ph", (int)sizeof(version->patch_vid),
 		version->patch_vid);
 	ts_info("sensor_id:%d", version->sensor_id);
@@ -1079,7 +1079,7 @@ static int brl_get_ic_info(struct goodix_ts_core *cd,
 			continue;
 		}
 		length = le16_to_cpu(length);
-		if (length >= GOODIX_IC_INFO_MAX_LEN) {
+		if (length < 2 || length >= GOODIX_IC_INFO_MAX_LEN) {
 			ts_info("invalid ic info length %d, retry %d",
 				length, i);
 			continue;
@@ -1353,7 +1353,7 @@ static int brl_event_handler(struct goodix_ts_core *cd,
 	struct goodix_ts_hw_ops *hw_ops = cd->hw_ops;
 	struct goodix_ic_info_misc *misc = &cd->ic_info.misc;
 	int pre_read_len;
-	u8 pre_buf[32];
+	u8 pre_buf[32] = {0};
 	u8 event_status;
 	int ret;
 
@@ -1632,6 +1632,7 @@ static int brl_get_capacitance_data(struct goodix_ts_core *cd,
 	}
 	if (retry < 0) {
 		ts_err("rawdata is not ready val:0x%02x, exit!", val);
+		ret = -EINVAL;
 		goto exit;
 	}
 

@@ -38,13 +38,15 @@ u32 goodix_append_checksum(u8 *data, int len, int mode)
 	u32 checksum = 0;
 	int i;
 
+	if (!data || len <= 0) /* COS17_R11_W4A_GOODIX_UTILS_FIX */
+		return 0;
 	checksum = 0;
 	if (mode == CHECKSUM_MODE_U8_LE) {
 		for (i = 0; i < len; i++)
 			checksum += data[i];
 	} else {
-		for (i = 0; i < len; i+=2)
-			checksum += (data[i] + (data[i+1] << 8));
+		for (i = 0; i + 1 < len; i += 2)
+			checksum += (data[i] + (data[i + 1] << 8));
 	}
 
 	if (mode == CHECKSUM_MODE_U8_LE) {
@@ -70,6 +72,8 @@ int checksum_cmp(const u8 *data, int size, int mode)
 	u32 r_checksum = 0;
 	u32 i;
 
+	if (!data || size <= 0)
+		return 1;
 	if (mode == CHECKSUM_MODE_U8_LE) {
 		if (size < 2)
 			return 1;
@@ -81,7 +85,7 @@ int checksum_cmp(const u8 *data, int size, int mode)
 
 	if (size < 4)
 		return 1;
-	for (i = 0; i < size - 4; i += 2)
+	for (i = 0; i + 1 < (u32)(size - 4); i += 2)
 		cal_checksum += data[i] + (data[i + 1] << 8);
 	r_checksum = data[size - 4] + (data[size - 3] << 8) +
 		(data[size - 2] << 16) + (data[size - 1] << 24);
@@ -97,6 +101,8 @@ int is_risk_data(const u8 *data, int size)
 	int zero_count =  0;
 	int ff_count = 0;
 
+	if (!data || size <= 0)
+		return 1;
 	for (i = 0; i < size; i++) {
 		if (data[i] == 0)
 			zero_count++;
@@ -125,10 +131,13 @@ u32 goodix_get_file_config_id(u8 *ic_config)
 void goodix_rotate_abcd2cbad(int tx, int rx, s16 *data)
 {
 	s16 *temp_buf = NULL;
-	int size = tx * rx;
+	int size;
 	int i;
 	int j;
 	int col;
+
+	if (!data || tx <= 0 || rx <= 0 || check_mul_overflow(tx, rx, &size))
+		return;
 
 	temp_buf = kcalloc(size, sizeof(s16), GFP_KERNEL);
 	if (!temp_buf) {

@@ -371,11 +371,13 @@ static ssize_t read_cfg_show(struct device *dev,
 		ret = -EINVAL;
 
 	if (ret > 0) {
+		int show_len = min(ret, 200);
+
 		offset = 0;
-		for (i = 0; i < 200; i++) { // only print 200 bytes
-			offset += snprintf(&buf[offset], PAGE_SIZE - offset,
+		for (i = 0; i < show_len; i++) { /* only print up to 200 bytes */
+			offset += scnprintf(&buf[offset], PAGE_SIZE - offset,
 					"%02x,", cfg_buf[i]);
-			if ((i + 1) % 20 == 0)
+			if ((i + 1) % 20 == 0 && offset < PAGE_SIZE - 1)
 				buf[offset++] = '\n';
 		}
 	}
@@ -854,7 +856,8 @@ static ssize_t goodix_report_rate_store(struct device *dev,
 {
 	struct goodix_ts_core *core_data = dev_get_drvdata(dev);
 
-	if (!buf || count <= 0)
+	if (!buf || count <= 0 || !core_data || !goodix_core_data ||
+	    !core_data->hw_ops || !core_data->hw_ops->switch_report_rate)
 		return -EINVAL;
 
 	if (buf[0] != '0') {
@@ -1231,10 +1234,10 @@ static int goodix_parse_dt(struct device_node *node,
 	if (!r) {
 		ts_info("avdd name from dt: %s", name_tmp);
 		if (strlen(name_tmp) < sizeof(board_data->avdd_name))
-			strncpy(board_data->avdd_name,
+			strscpy(board_data->avdd_name,
 				name_tmp, sizeof(board_data->avdd_name));
 		else
-			ts_info("invalied avdd name length: %ld > %ld",
+			ts_info("invalied avdd name length: %zu > %zu",
 				strlen(name_tmp),
 				sizeof(board_data->avdd_name));
 	}
@@ -1244,10 +1247,10 @@ static int goodix_parse_dt(struct device_node *node,
 	if (!r) {
 		ts_info("iovdd name from dt: %s", name_tmp);
 		if (strlen(name_tmp) < sizeof(board_data->iovdd_name))
-			strncpy(board_data->iovdd_name,
+			strscpy(board_data->iovdd_name,
 				name_tmp, sizeof(board_data->iovdd_name));
 		else
-			ts_info("invalied iovdd name length: %ld > %ld",
+			ts_info("invalied iovdd name length: %zu > %zu",
 				strlen(name_tmp),
 				sizeof(board_data->iovdd_name));
 	}
@@ -1557,7 +1560,7 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 	/* inform external module */
 	mutex_lock(&goodix_modules.mutex);
 	list_for_each_entry_safe(ext_module, next, &goodix_modules.head, list) {
-		if (!ext_module->funcs->irq_event)
+		if (!ext_module->funcs || !ext_module->funcs->irq_event)
 			continue;
 		ret = ext_module->funcs->irq_event(core_data, ext_module);
 		if (ret == EVT_CANCEL_IRQEVT) {
@@ -1670,7 +1673,7 @@ static int goodix_ts_power_init(struct goodix_ts_core *core_data)
 	if (strlen(ts_bdata->avdd_name)) {
 		core_data->avdd = devm_regulator_get(dev, ts_bdata->avdd_name);
 		if (IS_ERR_OR_NULL(core_data->avdd)) {
-			ret = PTR_ERR(core_data->avdd);
+			ret = core_data->avdd ? PTR_ERR(core_data->avdd) : -ENODEV;
 			ts_err("Failed to get regulator avdd:%d", ret);
 			core_data->avdd = NULL;
 			return ret;
@@ -1853,6 +1856,7 @@ static int goodix_ts_input_dev_config(struct goodix_ts_core *core_data)
 	if (r < 0) {
 		ts_err("Unable to register input device");
 		input_free_device(input_dev);
+		core_data->input_dev = NULL;
 		return r;
 	}
 
@@ -1903,6 +1907,7 @@ static int goodix_ts_pen_dev_config(struct goodix_ts_core *core_data)
 	if (r < 0) {
 		ts_err("Unable to register pen device");
 		input_free_device(pen_dev);
+		core_data->pen_dev = NULL;
 		return r;
 	}
 
@@ -2141,7 +2146,7 @@ static int goodix_ts_suspend(struct goodix_ts_core *core_data)
 	mutex_lock(&goodix_modules.mutex);
 	if (!list_empty(&goodix_modules.head)) {
 		list_for_each_entry_safe(ext_module, next, &goodix_modules.head, list) {
-			if (!ext_module->funcs->before_suspend)
+			if (!ext_module->funcs || !ext_module->funcs->before_suspend)
 				continue;
 
 			ret = ext_module->funcs->before_suspend(core_data, ext_module);
@@ -2169,7 +2174,7 @@ static int goodix_ts_suspend(struct goodix_ts_core *core_data)
 	mutex_lock(&goodix_modules.mutex);
 	if (!list_empty(&goodix_modules.head)) {
 		list_for_each_entry_safe(ext_module, next, &goodix_modules.head, list) {
-			if (!ext_module->funcs->after_suspend)
+			if (!ext_module->funcs || !ext_module->funcs->after_suspend)
 				continue;
 
 			ret = ext_module->funcs->after_suspend(core_data, ext_module);
@@ -2212,7 +2217,7 @@ static int goodix_ts_resume(struct goodix_ts_core *core_data)
 	mutex_lock(&goodix_modules.mutex);
 	if (!list_empty(&goodix_modules.head)) {
 		list_for_each_entry_safe(ext_module, next, &goodix_modules.head, list) {
-			if (!ext_module->funcs->before_resume)
+			if (!ext_module->funcs || !ext_module->funcs->before_resume)
 				continue;
 
 			ret = ext_module->funcs->before_resume(core_data, ext_module);
@@ -2235,7 +2240,7 @@ static int goodix_ts_resume(struct goodix_ts_core *core_data)
 	mutex_lock(&goodix_modules.mutex);
 	if (!list_empty(&goodix_modules.head)) {
 		list_for_each_entry_safe(ext_module, next, &goodix_modules.head, list) {
-			if (!ext_module->funcs->after_resume)
+			if (!ext_module->funcs || !ext_module->funcs->after_resume)
 				continue;
 
 			ret = ext_module->funcs->after_resume(core_data, ext_module);
@@ -2574,6 +2579,10 @@ int goodix_ts_stage2_init(struct goodix_ts_core *cd)
 
 	return 0;
 exit:
+	if (cd->event_wq) {
+		destroy_workqueue(cd->event_wq);
+		cd->event_wq = NULL;
+	}
 	goodix_ts_pen_dev_remove(cd);
 err_finger:
 	goodix_ts_input_dev_remove(cd);
@@ -2586,7 +2595,7 @@ static int goodix_send_ic_config(struct goodix_ts_core *cd, int type)
 	u32 config_id;
 	struct goodix_ic_config *cfg;
 
-	if (type >= GOODIX_MAX_CONFIG_GROUP) {
+	if (type < 0 || type >= GOODIX_MAX_CONFIG_GROUP) {
 		ts_err("unsupproted config type %d", type);
 		return -EINVAL;
 	}
@@ -2922,6 +2931,8 @@ static int goodix_get_mode_value(int mode, int value_type)
 
 static int goodix_get_mode_all(int mode, int *value)
 {
+	if (!value)
+		return -EINVAL;
 	if (mode < Touch_Mode_NUM && mode >= 0) {
 		value[0] = xm_intf.touch_mode[mode][GET_CUR_VALUE];
 		value[1] = xm_intf.touch_mode[mode][GET_DEF_VALUE];
@@ -3160,7 +3171,8 @@ static int goodix_short_open_test(void)
 	if (!info)
 		return GTP_RESULT_INVALID;
 
-	if (goodix_get_rawdata(&goodix_core_data->pdev->dev, info)) {
+	if (!goodix_core_data || !goodix_core_data->pdev ||
+	    goodix_get_rawdata(&goodix_core_data->pdev->dev, info)) {
 		ts_err("Factory_test FAIL");
 		test_result = GTP_RESULT_INVALID;
 		goto exit;

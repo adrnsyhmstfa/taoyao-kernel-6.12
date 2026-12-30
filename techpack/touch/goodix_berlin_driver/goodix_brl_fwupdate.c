@@ -377,6 +377,12 @@ static int goodix_parse_firmware(struct firmware_data *fw_data)
 	for (i = 0; i < fw_summary->subsys_num; i++) {
 		info_offset = subsys_info_offset +
 					i * FW_SUBSYS_INFO_SIZE;
+		if (info_offset > firmware->size ||
+		    FW_SUBSYS_INFO_SIZE > firmware->size - info_offset) {
+			ts_err("Subsys info offset exceed Firmware size");
+			r = -EINVAL;
+			goto err_size;
+		}
 
 		fw_summary->subsys[i].type = firmware->data[info_offset];
 		fw_summary->subsys[i].size =
@@ -384,8 +390,10 @@ static int goodix_parse_firmware(struct firmware_data *fw_data)
 
 		fw_summary->subsys[i].flash_addr =
 		    le32_to_cpup((__le32 *)&firmware->data[info_offset + 5]);
-		if (fw_offset > firmware->size) {
-			ts_err("Sybsys offset exceed Firmware size");
+		if (fw_offset > firmware->size ||
+		    fw_summary->subsys[i].size > firmware->size - fw_offset) {
+			ts_err("Subsys offset/size exceed Firmware size");
+			r = -EINVAL;
 			goto err_size;
 		}
 
@@ -477,10 +485,14 @@ static int goodix_fw_version_compare(struct fw_update_ctrl *fwu_ctrl)
 
 	/* compare config id */
 	if (fwu_ctrl->ic_config && fwu_ctrl->ic_config->len > 0) {
+		ic_cfg_id = 0;
 		file_cfg_id =
 			goodix_get_file_config_id(fwu_ctrl->ic_config->data);
-		goodix_reg_read(config_id_reg,
-			(u8 *)&ic_cfg_id, sizeof(ic_cfg_id));
+		if (goodix_reg_read(config_id_reg,
+			(u8 *)&ic_cfg_id, sizeof(ic_cfg_id))) {
+			ts_err("failed read ic config id");
+			return COMPARE_CFG_NOTEQUAL;
+		}
 		if (ic_cfg_id != file_cfg_id) {
 			ts_info("ic_cfg_id:0x%x != file_cfg_id:0x%x",
 				ic_cfg_id, file_cfg_id);
@@ -557,7 +569,15 @@ static int goodix_load_isp(struct firmware_data *fw_data)
 	int r;
 
 	memset(&isp_fw_version, 0, sizeof(isp_fw_version));
+	if (fw_data->fw_summary.subsys_num == 0) {
+		ts_err("No ISP subsystem in firmware");
+		return -EINVAL;
+	}
 	fw_isp = &fw_data->fw_summary.subsys[0];
+	if (!fw_isp->data || !fw_isp->size) {
+		ts_err("Invalid ISP subsystem data/size");
+		return -EINVAL;
+	}
 
 	ts_info("Loading ISP start");
 	r = goodix_reg_write_confirm(isp_ram_reg,
@@ -987,7 +1007,12 @@ start_update:
 		ts_info("flash fw data success, need check version");
 
 err_fw_prepare:
-	ret = goodix_update_finish(fwu_ctrl);
+	{
+		int finish_ret = goodix_update_finish(fwu_ctrl);
+
+		if (!ret)
+			ret = finish_ret;
+	}
 	if (!ret)
 		ts_info("Firmware update successfully");
 	else
@@ -1139,6 +1164,7 @@ static int goodix_fw_sysfs_init(struct goodix_ts_core *core_data,
 			sysfs_remove_file(fw_ctrl->kobj, goodix_fwu_attrs[i]);
 
 		kobject_put(fw_ctrl->kobj);
+		fw_ctrl->kobj = NULL;
 		return -EINVAL;
 	}
 
@@ -1152,6 +1178,7 @@ static int goodix_fw_sysfs_init(struct goodix_ts_core *core_data,
 		for (i = 0; i < ARRAY_SIZE(goodix_fwu_attrs); i++)
 			sysfs_remove_file(fw_ctrl->kobj, goodix_fwu_attrs[i]);
 		kobject_put(fw_ctrl->kobj);
+		fw_ctrl->kobj = NULL;
 	}
 
 	return ret;
@@ -1162,6 +1189,9 @@ static void goodix_fw_sysfs_remove(void)
 	struct fw_update_ctrl *fw_ctrl = &goodix_fw_update_ctrl;
 	int i;
 
+	if (!fw_ctrl->kobj)
+		return;
+
 	sysfs_remove_bin_file(fw_ctrl->kobj, &fw_ctrl->attr_fwimage);
 
 	for (i = 0; i < ARRAY_SIZE(goodix_fwu_attrs); i++)
@@ -1169,6 +1199,7 @@ static void goodix_fw_sysfs_remove(void)
 				goodix_fwu_attrs[i]);
 
 	kobject_put(fw_ctrl->kobj);
+	fw_ctrl->kobj = NULL;
 }
 
 
@@ -1217,6 +1248,8 @@ static inline void goodix_release_firmware(struct firmware_data *fw_data)
 		fw_data->firmware = NULL;
 	}
 }
+
+static atomic_t g_fw_updating = ATOMIC_INIT(0);
 
 static int goodix_fw_update_thread(void *data)
 {
@@ -1287,6 +1320,7 @@ out:
 
 	end = ktime_get();
 	fwu_ctrl->spend_time = ktime_to_ms(ktime_sub(end, start));
+	atomic_set(&g_fw_updating, 0);
 
 	return r;
 }
@@ -1302,10 +1336,17 @@ int goodix_do_fw_update(struct goodix_ic_config *ic_config, int mode)
 		return -EINVAL;
 	}
 
+	if (atomic_cmpxchg(&g_fw_updating, 0, 1) != 0) {
+		ts_err("fw update already in progress");
+		return -EBUSY;
+	}
+
+	mutex_lock(&fwu_ctrl->mutex);
 	fwu_ctrl->mode = mode;
 	fwu_ctrl->ic_config = ic_config;
+	mutex_unlock(&fwu_ctrl->mutex);
 	ts_debug("fw update mode 0x%x", mode);
-	if (fwu_ctrl->mode & UPDATE_MODE_BLOCK) {
+	if (mode & UPDATE_MODE_BLOCK) {
 		ret = goodix_fw_update_thread(fwu_ctrl);
 		ts_info("fw update return %d", ret);
 		return ret;
@@ -1314,6 +1355,7 @@ int goodix_do_fw_update(struct goodix_ic_config *ic_config, int mode)
 	fwu_thrd = kthread_run(goodix_fw_update_thread,
 			fwu_ctrl, "goodix-fwu");
 	if (IS_ERR_OR_NULL(fwu_thrd)) {
+		atomic_set(&g_fw_updating, 0);
 		ts_err("Failed to create update thread:%ld",
 				PTR_ERR(fwu_thrd));
 		return -EFAULT;
