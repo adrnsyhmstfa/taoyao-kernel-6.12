@@ -19,7 +19,7 @@ struct v4l2_subdev *cam_cci_get_subdev(int cci_dev_index)
 {
 	struct v4l2_subdev *sub_device = NULL;
 
-	if (cci_dev_index < MAX_CCI)
+	if (cci_dev_index >= 0 && cci_dev_index < MAX_CCI) /* COS17_R10_W2_CAM_CCI_DEV_FIX */
 		sub_device = g_cci_subdev[cci_dev_index];
 	else
 		CAM_WARN(CAM_CCI, "Index: %u is beyond max num CCI allowed: %u",
@@ -412,9 +412,13 @@ static int cam_cci_create_debugfs_entry(struct cci_device *cci_dev)
 
 	if (!debugfs_root) {
 		dbgfileptr = debugfs_create_dir("cam_cci", NULL);
-		if (!dbgfileptr) {
+		if (IS_ERR_OR_NULL(dbgfileptr)) {
+			if (PTR_ERR(dbgfileptr) == -ENODEV) {
+				CAM_WARN(CAM_CCI, "DebugFS not enabled");
+				goto end;
+			}
 			CAM_ERR(CAM_CCI, "debugfs directory creation fail");
-			rc = -ENOENT;
+			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
 			goto end;
 		}
 		debugfs_root = dbgfileptr;
@@ -501,7 +505,8 @@ static int cam_cci_component_bind(struct device *dev,
 	if (soc_info->index >= MAX_CCI) {
 		CAM_ERR(CAM_CCI, "Invalid index: %d max supported:%d",
 			soc_info->index, MAX_CCI-1);
-		goto cci_no_resource;
+		rc = -EINVAL;
+		goto cci_unregister_subdev;
 	}
 
 	g_cci_subdev[soc_info->index] = &new_cci_dev->v4l2_dev_str.sd;
@@ -532,7 +537,11 @@ static int cam_cci_component_bind(struct device *dev,
 	return rc;
 
 cci_unregister_subdev:
+	if (soc_info->index < MAX_CCI)
+		g_cci_subdev[soc_info->index] = NULL;
 	cam_unregister_subdev(&(new_cci_dev->v4l2_dev_str));
+cci_soc_remove:
+	cam_cci_soc_remove(pdev, new_cci_dev);
 cci_no_resource:
 	devm_kfree(&pdev->dev, new_cci_dev);
 	return rc;
@@ -545,11 +554,21 @@ static void cam_cci_component_unbind(struct device *dev,
 	struct platform_device *pdev = to_platform_device(dev);
 
 	struct v4l2_subdev *subdev = platform_get_drvdata(pdev);
-	struct cci_device *cci_dev =
-		v4l2_get_subdevdata(subdev);
+	struct cci_device *cci_dev;
 
+	if (!subdev)
+		return;
+	cci_dev = v4l2_get_subdevdata(subdev);
+	if (!cci_dev)
+		return;
+
+	if (cci_dev->soc_info.index < MAX_CCI)
+		g_cci_subdev[cci_dev->soc_info.index] = NULL;
 	cam_cpas_unregister_client(cci_dev->cpas_handle);
-	debugfs_remove_recursive(debugfs_root);
+	if (debugfs_root) {
+		debugfs_remove_recursive(debugfs_root);
+		debugfs_root = NULL;
+	}
 	cam_cci_soc_remove(pdev, cci_dev);
 	rc = cam_unregister_subdev(&(cci_dev->v4l2_dev_str));
 	if (rc < 0)
