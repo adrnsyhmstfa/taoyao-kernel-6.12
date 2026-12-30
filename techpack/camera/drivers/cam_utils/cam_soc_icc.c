@@ -20,10 +20,15 @@ int cam_soc_bus_client_update_request(void *client, unsigned int idx)
 {
 	int rc = 0;
 	uint64_t ab = 0, ib = 0;
-	struct cam_soc_bus_client *bus_client =
-		(struct cam_soc_bus_client *) client;
-	struct cam_soc_bus_client_data *bus_client_data =
-		(struct cam_soc_bus_client_data *) bus_client->client_data;
+	struct cam_soc_bus_client *bus_client; /* COS17_R10_W1A_CAM_SOC_ICC_FIX */
+	struct cam_soc_bus_client_data *bus_client_data;
+
+	if (!client)
+		return -EINVAL;
+	bus_client = (struct cam_soc_bus_client *)client;
+	if (!bus_client->client_data || !bus_client->common_data)
+		return -EINVAL;
+	bus_client_data = (struct cam_soc_bus_client_data *)bus_client->client_data;
 
 	if (idx >= bus_client->common_data->num_usecases) {
 		CAM_ERR(CAM_UTIL, "Invalid vote level=%d, usecases=%d", idx,
@@ -53,11 +58,16 @@ end:
 
 int cam_soc_bus_client_update_bw(void *client, uint64_t ab, uint64_t ib)
 {
-	struct cam_soc_bus_client *bus_client =
-		(struct cam_soc_bus_client *) client;
-	struct cam_soc_bus_client_data *bus_client_data =
-		(struct cam_soc_bus_client_data *) bus_client->client_data;
+	struct cam_soc_bus_client *bus_client;
+	struct cam_soc_bus_client_data *bus_client_data;
 	int rc = 0;
+
+	if (!client)
+		return -EINVAL;
+	bus_client = (struct cam_soc_bus_client *)client;
+	if (!bus_client->client_data || !bus_client->common_data)
+		return -EINVAL;
+	bus_client_data = (struct cam_soc_bus_client_data *)bus_client->client_data;
 
 	CAM_DBG(CAM_PERF, "Bus client=[%s] :ab[%llu] ib[%llu]",
 		bus_client->common_data->name, ab, ib);
@@ -80,6 +90,9 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 	struct cam_soc_bus_client *bus_client = NULL;
 	struct cam_soc_bus_client_data *bus_client_data = NULL;
 	int rc = 0;
+
+	if (!pdev || !client || !common_data)
+		return -EINVAL;
 
 	bus_client = kzalloc(sizeof(struct cam_soc_bus_client), GFP_KERNEL);
 	if (!bus_client) {
@@ -138,15 +151,22 @@ end:
 
 void cam_soc_bus_client_unregister(void **client)
 {
-	struct cam_soc_bus_client *bus_client =
-		(struct cam_soc_bus_client *) (*client);
-	struct cam_soc_bus_client_data *bus_client_data =
-		(struct cam_soc_bus_client_data *) bus_client->client_data;
+	struct cam_soc_bus_client *bus_client;
+	struct cam_soc_bus_client_data *bus_client_data;
+
+	if (!client || !*client)
+		return;
+	bus_client = (struct cam_soc_bus_client *)(*client);
+	if (!bus_client->client_data) {
+		kfree(bus_client);
+		*client = NULL;
+		return;
+	}
+	bus_client_data = (struct cam_soc_bus_client_data *)bus_client->client_data;
 
 	icc_put(bus_client_data->icc_data);
 	kfree(bus_client_data);
 	bus_client->client_data = NULL;
 	kfree(bus_client);
 	*client = NULL;
-
 }
