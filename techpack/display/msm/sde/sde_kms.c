@@ -6531,7 +6531,8 @@ static int _sde_kms_get_splash_data(struct drm_device *dev, struct sde_splash_da
 		if (!i || !share_splash_mem) {
 			if (of_address_to_resource(node, i, &r)) {
 				SDE_ERROR("invalid data for:%s\n", node_name);
-				return -EINVAL;
+				ret = -EINVAL;
+				goto end;
 			}
 
 			mem =  &data->splash_mem[i];
