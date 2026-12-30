@@ -493,7 +493,7 @@ static int sde_hw_pp_enable_te(struct sde_hw_pingpong *pp, bool enable)
 static int sde_hw_pp_connect_external_te(struct sde_hw_pingpong *pp,
 		bool enable_external_te)
 {
-	struct sde_hw_blk_reg_map *c = &pp->hw;
+	struct sde_hw_blk_reg_map *c = NULL; /* COS17_SDE_HW_PP_NULL_ORDER_FIX */
 	u32 cfg;
 	int orig;
 
@@ -538,7 +538,7 @@ static int sde_hw_pp_get_vsync_info(struct sde_hw_pingpong *pp,
 
 static u32 sde_hw_pp_get_line_count(struct sde_hw_pingpong *pp)
 {
-	struct sde_hw_blk_reg_map *c = &pp->hw;
+	struct sde_hw_blk_reg_map *c = NULL;
 	u32 height, init;
 	u32 line = 0xFFFF;
 
