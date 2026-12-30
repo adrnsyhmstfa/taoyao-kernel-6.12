@@ -166,8 +166,9 @@ int audio_cal_register(int num_cal_types,
 
 err_callback_node:
 	kfree(client_info_node);
-err:
-	audio_cal_deregister(num_cal_types, reg_data);
+err: /* COS17_R9_W3A_AUDIO_CALIBRATION_FIX */
+	if (i > 0)
+		audio_cal_deregister(i, reg_data);
 done:
 	return ret;
 }
@@ -366,12 +367,16 @@ static void dealloc_all_clients(void)
 
 	pr_debug("%s\n", __func__);
 
+	memset(&dealloc_data, 0, sizeof(dealloc_data));
 	dealloc_data.cal_hdr.version = VERSION_0_0;
 	dealloc_data.cal_hdr.buffer_number = ALL_CAL_BLOCKS;
 	dealloc_data.cal_data.mem_handle = -1;
 
-	for (; i < MAX_CAL_TYPES; i++)
+	for (; i < MAX_CAL_TYPES; i++) {
+		mutex_lock(&audio_cal.cal_mutex[i]);
 		call_deallocs(i, sizeof(dealloc_data), &dealloc_data);
+		mutex_unlock(&audio_cal.cal_mutex[i]);
+	}
 }
 
 static int audio_cal_release(struct inode *inode, struct file *f)
@@ -442,7 +447,8 @@ static long audio_cal_shared_ioctl(struct file *file, unsigned int cmd,
 			__func__, data->hdr.cal_type);
 		ret = -EINVAL;
 		goto done;
-	} else if ((data->hdr.cal_type_size <
+	} else if ((data->hdr.cal_type_size < 0) ||
+		(data->hdr.cal_type_size <
 		sizeof(struct audio_cal_type_basic)) ||
 		(data->hdr.cal_type_size >
 		get_user_cal_type_size(data->hdr.cal_type))) {
@@ -496,9 +502,7 @@ static long audio_cal_shared_ioctl(struct file *file, unsigned int cmd,
 	}
 
 	if (cmd == AUDIO_GET_CALIBRATION) {
-		if (data->hdr.cal_type_size == 0)
-			goto unlock;
-		if (data == NULL)
+		if (data->hdr.cal_type_size <= 0)
 			goto unlock;
 		if (copy_to_user(arg, data,
 			sizeof(data->hdr) + data->hdr.cal_type_size)) {
@@ -613,6 +617,7 @@ void audio_cal_exit(void)
 	struct list_head *ptr, *next;
 	struct audio_cal_client_info *client_info_node;
 
+	misc_deregister(&audio_cal_misc);
 	for (; i < MAX_CAL_TYPES; i++) {
 		list_for_each_safe(ptr, next,
 			&audio_cal.client_info[i]) {
@@ -627,7 +632,6 @@ void audio_cal_exit(void)
 		mutex_destroy(&audio_cal.cal_mutex[i]);
 	}
 	mutex_destroy(&audio_cal.common_lock);
-	misc_deregister(&audio_cal_misc);
 }
 
 
