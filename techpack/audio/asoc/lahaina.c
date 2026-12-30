@@ -5252,7 +5252,7 @@ static void set_cps_config(struct snd_soc_pcm_runtime *rtd,
 {
 	int i = 0, j = 0;
 	int val = 0;
-	u8 dev_num = 0;
+	int dev_num = 0; /* COS17_LAHAINA_DEV_NUM_TYPE_FIX */
 	int ch_configured = 0;
 	char wsa_cdc_name[DEV_NAME_STR_LEN];
 	struct snd_soc_component *component = NULL;
