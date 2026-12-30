@@ -2899,12 +2899,13 @@ int q6lsm_lab_buffer_alloc(struct lsm_client *client, bool alloc)
 {
 	int ret = 0, i = 0;
 	size_t allocate_size = 0, len = 0;
-	struct lsm_hw_params *out_params = &client->out_hw_params;
+	struct lsm_hw_params *out_params = NULL; /* COS17_Q6LSM_DEREF_ORDER_FIX */
 
 	if (!client) {
 		pr_err("%s: invalid client\n", __func__);
 		return -EINVAL;
 	}
+	out_params = &client->out_hw_params;
 	if (alloc) {
 		if (client->lab_buffer) {
 			pr_err("%s: buffers are allocated period count %d period size %d\n",
