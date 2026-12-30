@@ -599,7 +599,7 @@ int msm_audio_ion_alloc(void **handle, size_t bufsz,
 	return 0;
 
 err:
-	*dma_buf = NULL;
+	*handle = NULL;
 	return rc;
 }
 EXPORT_SYMBOL(msm_audio_ion_alloc);
@@ -872,7 +872,7 @@ int msm_audio_ion_mmap(struct audio_buffer *abuff,
 	bool found = false;
 	struct device *cb_dev = msm_audio_ion_data.cb_dev;
 
-	if (!abuff || !abuff->dma_buf || !vma ||
+	if (!abuff || !abuff->mem_handle || !vma ||
 	    vma->vm_end <= vma->vm_start ||
 	    vma->vm_pgoff > (ULONG_MAX >> PAGE_SHIFT))
 		return -EINVAL;
