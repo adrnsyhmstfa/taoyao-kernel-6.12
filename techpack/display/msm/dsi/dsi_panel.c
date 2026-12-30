@@ -4547,12 +4547,13 @@ int dsi_panel_parse_esd_reg_read_configs(struct dsi_panel *panel)
 	u32 tmp;
 	u32 i, status_len, *lenp;
 	struct property *data;
-	struct dsi_parser_utils *utils = &panel->utils;
+	struct dsi_parser_utils *utils = NULL;
 
 	if (!panel) {
 		DSI_ERR("Invalid Params\n");
 		return -EINVAL;
 	}
+	utils = &panel->utils;
 
 	esd_config = &panel->esd_config;
 	if (!esd_config)
