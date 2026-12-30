@@ -1584,7 +1584,8 @@ ty_backup() {
   TY_BDIR="$bdir";
   ty_meta "taoyao-backup: $TY_BDIR";
   if [ -n "$disk_store" ]; then
-    ty_prune_old_backups "$disk_store/$TY_BACKUPNAME" "$bname" "$SLOT";
+    TY_PRUNE_ROOT="$disk_store/$TY_BACKUPNAME";
+    TY_PRUNE_CUR="$bname";
   fi;
 
   if [ -z "$disk_store" ]; then
@@ -1669,6 +1670,9 @@ ty_write_slot() {
   ty_print "- Done (verified)";
   ty_log_raw "Done: boot${SLOT}, vendor_boot${SLOT} and dtbo${SLOT} written and read back.";
   ty_meta "taoyao-result: done";
+  if [ -n "${TY_PRUNE_ROOT:-}" ] && [ -n "${TY_PRUNE_CUR:-}" ]; then
+    ty_prune_old_backups "$TY_PRUNE_ROOT" "$TY_PRUNE_CUR" "$SLOT";
+  fi;
   ty_sync_bdir_log;
   ty_cleanup;
 }
