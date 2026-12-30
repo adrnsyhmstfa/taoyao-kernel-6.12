@@ -10,7 +10,7 @@ extern struct kmem_cache *g_cam_req_mgr_timer_cachep;
 
 void crm_timer_reset(struct cam_req_mgr_timer *crm_timer)
 {
-	if (!crm_timer)
+	if (!crm_timer || crm_timer->expires < 0) /* COS17_R10_W1A_CAM_REQ_MGR_TIMER_FIX */
 		return;
 	CAM_DBG(CAM_CRM, "Starting timer to fire in %d ms. (jiffies=%lu)\n",
 		crm_timer->expires, jiffies);
@@ -35,7 +35,7 @@ void crm_timer_modify(struct cam_req_mgr_timer *crm_timer,
 {
 	CAM_DBG(CAM_CRM, "new time %d", expires);
 	if (crm_timer) {
-		crm_timer->expires = expires;
+		crm_timer->expires = (expires < 0) ? 0 : expires;
 		crm_timer_reset(crm_timer);
 	}
 }
@@ -45,6 +45,9 @@ int crm_timer_init(struct cam_req_mgr_timer **timer,
 {
 	int                       ret = 0;
 	struct cam_req_mgr_timer *crm_timer = NULL;
+
+	if (!timer)
+		return -EINVAL;
 
 	CAM_DBG(CAM_CRM, "init timer %d %pK", expires, *timer);
 	if (*timer == NULL) {
@@ -67,7 +70,7 @@ int crm_timer_init(struct cam_req_mgr_timer **timer,
 		else
 			crm_timer->timer_cb = crm_timer_callback;
 
-		crm_timer->expires = expires;
+		crm_timer->expires = (expires < 0) ? 0 : expires;
 		crm_timer->parent = parent;
 		timer_setup(&crm_timer->sys_timer,
 			crm_timer->timer_cb, 0);
@@ -82,6 +85,8 @@ end:
 }
 void crm_timer_exit(struct cam_req_mgr_timer **crm_timer)
 {
+	if (!crm_timer)
+		return;
 	CAM_DBG(CAM_CRM, "destroy timer %pK @ %pK", *crm_timer, crm_timer);
 	if (*crm_timer) {
 		del_timer_sync(&(*crm_timer)->sys_timer);
