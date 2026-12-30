@@ -4,8 +4,9 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
-#include <linux/clk.h>
+#include <linux/clk.h> /* COS17_R9_W3A_DIGITAL_CDC_RSC_MGR_FIX */
 #include <linux/clk-provider.h>
+#include <linux/err.h>
 #include <linux/ratelimit.h>
 #include <dsp/digital-cdc-rsc-mgr.h>
 #include <linux/dev_printk.h>
@@ -70,7 +71,7 @@ void digital_cdc_rsc_mgr_hw_vote_reset(struct clk* vote_handle)
 {
 	int count = 0;
 
-	if (!is_init_done || vote_handle == NULL) {
+	if (!is_init_done || IS_ERR_OR_NULL(vote_handle)) {
 		pr_err_ratelimited("%s: init failed or vote handle NULL\n",
 				   __func__);
 		return;
@@ -97,6 +98,6 @@ void digital_cdc_rsc_mgr_init(void)
 
 void digital_cdc_rsc_mgr_exit(void)
 {
-	mutex_destroy(&hw_vote_lock);
 	is_init_done = false;
+	mutex_destroy(&hw_vote_lock);
 }
