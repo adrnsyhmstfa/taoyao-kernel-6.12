@@ -146,9 +146,9 @@ ty_init() {
     fi;
   done;
   ty_meta "taoyao-run: $TY_RUN";
-  ty_print "============================================";
-  ty_print "  Xiaomi 12 Lite (taoyao) - Linux 6.12";
-  ty_print "============================================";
+  ty_print "--------------------------------------";
+  ty_print " taoyao - Linux 6.12";
+  ty_print "--------------------------------------";
 }
 
 ty_check_device() {
@@ -1421,6 +1421,26 @@ ty_pstore_to_disk() {
   return 0;
 }
 
+# Keep non-6.12 (e.g. 5.10 stock) backups untouched; keep only the newest 6.12 backup + 2 pstore dirs.
+ty_prune_old_backups() {
+  local root="$1" cur="$2" slot="$3" d k p;
+  [ -d "$root" ] || return 0;
+  for d in "$root/"*"$slot"; do
+    [ -d "$d" ] || continue;
+    [ "${d##*/}" = "$cur" ] && continue;
+    k=$(sed -n "s/^kernel=//p" "$d/info.txt" 2>/dev/null | head -n 1);
+    case "$k" in
+      6.12*) rm -rf "$d" 2>/dev/null || true;;
+    esac;
+  done;
+  local keep=0;
+  for p in $(ls -1d "$root"/pstore-* 2>/dev/null | sort -r); do
+    keep=$((keep + 1));
+    [ "$keep" -gt 2 ] && rm -rf "$p" 2>/dev/null || true;
+  done;
+  return 0;
+}
+
 ty_backup() {
   local raw="$AKHOME/stage/raw" hb hvb hdt saved_k store_list s d found="" disk_store="";
   local bname="${TY_STAMP}${SLOT}" bdir free_mb utc_str;
@@ -1555,13 +1575,17 @@ ty_backup() {
     echo "  fastboot flash dtbo$SLOT dtbo.img";
   } > "$bdir/info.txt";
 
-  ty_print "- Making the restore zip...";
-  ty_make_restore_zip "$bdir" "$bname" || true;
+  if [ "${TY_MAKE_RESTORE_ZIP:-0}" = "1" ]; then
+    ty_print "- Making the restore zip...";
+    ty_make_restore_zip "$bdir" "$bname" || true;
+  fi;
   sync;
 
   TY_BDIR="$bdir";
-  ty_print "- Backup of slot $SLOT: $TY_BDIR";
   ty_meta "taoyao-backup: $TY_BDIR";
+  if [ -n "$disk_store" ]; then
+    ty_prune_old_backups "$disk_store/$TY_BACKUPNAME" "$bname" "$SLOT";
+  fi;
 
   if [ -z "$disk_store" ]; then
     ty_print "!! The backup is only in RAM: $TY_BDIR";
