@@ -12689,11 +12689,11 @@ int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 
 	ipa3_ctx->logbuf_boot = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa_bootup", MINIDUMP_MASK);
 	if (ipa3_ctx->logbuf_boot == NULL)
-		pr_err("failed to create IPC ipa_bootup log, continue...\n");
+		pr_debug("failed to create IPC ipa_bootup log, continue...\n");
 
 	ipa3_ctx->logbuf_crit = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa_crit", MINIDUMP_MASK);
 	if (ipa3_ctx->logbuf_crit == NULL)
-		pr_err("failed to create IPC ipa_crit log, continue...\n");
+		pr_debug("failed to create IPC ipa_crit log, continue...\n");
 
 	if (ipa3_ctx->ipa_hw_type == 0) {
 
@@ -13332,11 +13332,11 @@ int ipa3_pci_drv_probe(struct pci_dev *pci_dev, const struct pci_device_id *ent)
 
 	ipa3_ctx->logbuf_boot = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa_bootup", MINIDUMP_MASK);
 	if (ipa3_ctx->logbuf_boot == NULL)
-		pr_err("failed to create IPC ipa_bootup log, continue...\n");
+		pr_debug("failed to create IPC ipa_bootup log, continue...\n");
 
 	ipa3_ctx->logbuf_crit = ipc_log_context_create(IPA_IPC_LOG_PAGES, "ipa_crit", MINIDUMP_MASK);
 	if (ipa3_ctx->logbuf_crit == NULL)
-		pr_err("failed to create IPC ipa_crit log, continue...\n");
+		pr_debug("failed to create IPC ipa_crit log, continue...\n");
 
 	if (ipa3_ctx->ipa_hw_type == 0) {
 		/* Get IPA HW Version */
