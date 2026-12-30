@@ -729,13 +729,12 @@ void cam_smmu_set_client_page_fault_handler(int handle,
 			return;
 		}
 
-		iommu_cb_set.cb_info[idx].cb_count++;
-
-		for (i = 0; i < iommu_cb_set.cb_info[idx].cb_count; i++) {
+		for (i = 0; i < CAM_SMMU_CB_MAX; i++) {
 			if (iommu_cb_set.cb_info[idx].token[i] == NULL) {
 				iommu_cb_set.cb_info[idx].token[i] = token;
 				iommu_cb_set.cb_info[idx].handler[i] =
 					handler_cb;
+				iommu_cb_set.cb_info[idx].cb_count++;
 				break;
 			}
 		}
@@ -817,7 +816,8 @@ static int cam_smmu_iommu_fault_handler(struct iommu_domain *domain,
 	cb_name = (char *)token;
 	/* Check whether it is in the table */
 	for (idx = 0; idx < iommu_cb_set.cb_num; idx++) {
-		if (!strcmp(iommu_cb_set.cb_info[idx].name[0], cb_name))
+		if (iommu_cb_set.cb_info[idx].name[0] &&
+			!strcmp(iommu_cb_set.cb_info[idx].name[0], cb_name))
 			break;
 	}
 
@@ -985,11 +985,12 @@ static int cam_smmu_create_add_handle_in_table(char *name,
 	/* create handle and add in the iommu hardware table */
 	for (i = 0; i < iommu_cb_set.cb_num; i++) {
 		for (j = 0; j < iommu_cb_set.cb_info[i].num_shared_hdl; j++) {
-			if (strcmp(iommu_cb_set.cb_info[i].name[j], name))
+			if (!iommu_cb_set.cb_info[i].name[j] ||
+				strcmp(iommu_cb_set.cb_info[i].name[j], name))
 				continue;
 
+			mutex_lock(&iommu_cb_set.cb_info[i].lock);
 			if (iommu_cb_set.cb_info[i].handle == HANDLE_INIT) {
-				mutex_lock(&iommu_cb_set.cb_info[i].lock);
 				/* make sure handle is unique and non-zero*/
 				do {
 					handle =
@@ -1013,7 +1014,6 @@ static int cam_smmu_create_add_handle_in_table(char *name,
 				rc = 0;
 				goto end;
 			} else {
-				mutex_lock(&iommu_cb_set.cb_info[i].lock);
 				if (iommu_cb_set.cb_info[i].is_secure) {
 					iommu_cb_set.cb_info[i].secure_count++;
 					*hdl = iommu_cb_set.cb_info[i].handle;
@@ -1103,7 +1103,8 @@ static int cam_smmu_alloc_scratch_va(struct scratch_mapping *mapping,
 	start = bitmap_find_next_zero_area(mapping->bitmap, mapping->bits, 0,
 					   count, align);
 
-	if (start > mapping->bits)
+	if (start >= mapping->bits || count > mapping->bits ||
+		start > mapping->bits - count)
 		return -ENOMEM;
 
 	bitmap_set(mapping->bitmap, start, count);
@@ -1115,26 +1116,26 @@ static int cam_smmu_alloc_scratch_va(struct scratch_mapping *mapping,
 static int cam_smmu_free_scratch_va(struct scratch_mapping *mapping,
 	dma_addr_t addr, size_t size)
 {
-	unsigned int start = (addr - mapping->base) >>
-			     (mapping->order + PAGE_SHIFT);
-	unsigned int count = ((size >> PAGE_SHIFT) +
-			      (1 << mapping->order) - 1) >> mapping->order;
+	unsigned int start, count;
 
-	if (!addr) {
+	if (!mapping || !mapping->bitmap || !addr ||
+		addr < mapping->base) {
 		CAM_ERR(CAM_SMMU, "Error: Invalid address");
 		return -EINVAL;
 	}
 
-	if (start + count > mapping->bits) {
-		CAM_ERR(CAM_SMMU, "Error: Invalid page bits in scratch map");
-		return -EINVAL;
-	}
-
+	start = (addr - mapping->base) >> (mapping->order + PAGE_SHIFT);
+	count = ((PAGE_ALIGN(size) >> PAGE_SHIFT) +
+		 (1 << mapping->order) - 1) >> mapping->order;
 	/*
 	 * Transparently, add a guard page to the total count of pages
 	 * to be freed
 	 */
 	count++;
+	if (count > mapping->bits || start > mapping->bits - count) {
+		CAM_ERR(CAM_SMMU, "Error: Invalid page bits in scratch map");
+		return -EINVAL;
+	}
 	bitmap_clear(mapping->bitmap, start, count);
 
 	return 0;
@@ -1376,6 +1377,10 @@ int cam_smmu_alloc_firmware(int32_t smmu_hdl,
 	}
 
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
+	if (iommu_cb_set.cb_info[idx].handle != smmu_hdl) {
+		rc = -EINVAL;
+		goto unlock_and_end;
+	}
 	if (iommu_cb_set.cb_info[idx].is_fw_allocated) {
 		CAM_ERR(CAM_SMMU, "Trying to allocate twice");
 		rc = -ENOMEM;
@@ -1465,6 +1470,10 @@ int cam_smmu_dealloc_firmware(int32_t smmu_hdl)
 	}
 
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
+	if (iommu_cb_set.cb_info[idx].handle != smmu_hdl) {
+		rc = -EINVAL;
+		goto unlock_and_end;
+	}
 	if (!iommu_cb_set.cb_info[idx].is_fw_allocated) {
 		CAM_ERR(CAM_SMMU,
 			"Trying to deallocate firmware that is not allocated");
@@ -1533,6 +1542,10 @@ int cam_smmu_alloc_qdss(int32_t smmu_hdl,
 	}
 
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
+	if (iommu_cb_set.cb_info[idx].handle != smmu_hdl) {
+		rc = -EINVAL;
+		goto unlock_and_end;
+	}
 	if (iommu_cb_set.cb_info[idx].is_qdss_allocated) {
 		CAM_ERR(CAM_SMMU, "Trying to allocate twice");
 		rc = -ENOMEM;
@@ -1614,6 +1627,10 @@ int cam_smmu_dealloc_qdss(int32_t smmu_hdl)
 	}
 
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
+	if (iommu_cb_set.cb_info[idx].handle != smmu_hdl) {
+		rc = -EINVAL;
+		goto unlock_and_end;
+	}
 	if (!iommu_cb_set.cb_info[idx].is_qdss_allocated) {
 		CAM_ERR(CAM_SMMU,
 			"Trying to deallocate qdss that is not allocated");
@@ -1669,6 +1686,10 @@ int cam_smmu_get_io_region_info(int32_t smmu_hdl,
 	}
 
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
+	if (iommu_cb_set.cb_info[idx].handle != smmu_hdl) {
+		mutex_unlock(&iommu_cb_set.cb_info[idx].lock);
+		return -EINVAL;
+	}
 	*iova = iommu_cb_set.cb_info[idx].io_info.iova_start;
 	*len = iommu_cb_set.cb_info[idx].io_info.iova_len;
 	*discard_iova_start =
@@ -1711,6 +1732,10 @@ int cam_smmu_get_region_info(int32_t smmu_hdl,
 
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
 	cb = &iommu_cb_set.cb_info[idx];
+	if (cb->handle != smmu_hdl) {
+		mutex_unlock(&iommu_cb_set.cb_info[idx].lock);
+		return -EINVAL;
+	}
 	if (!cb) {
 		CAM_ERR(CAM_SMMU, "SMMU context bank pointer invalid");
 		mutex_unlock(&iommu_cb_set.cb_info[idx].lock);
@@ -1765,7 +1790,7 @@ int cam_smmu_get_region_info(int32_t smmu_hdl,
 		break;
 	default:
 		CAM_ERR(CAM_SMMU, "Invalid region id: %d for smmu hdl: %X",
-			smmu_hdl, region_id);
+			region_id, smmu_hdl);
 		mutex_unlock(&iommu_cb_set.cb_info[idx].lock);
 		return -EINVAL;
 	}
@@ -1860,6 +1885,9 @@ int cam_smmu_reserve_sec_heap(int32_t smmu_hdl,
 	int rc = 0;
 	int prot = 0;
 
+	if (smmu_hdl == HANDLE_INIT)
+		return -EINVAL;
+
 	idx = GET_SMMU_TABLE_IDX(smmu_hdl);
 	if (idx < 0 || idx >= iommu_cb_set.cb_num) {
 		CAM_ERR(CAM_SMMU,
@@ -1874,6 +1902,10 @@ int cam_smmu_reserve_sec_heap(int32_t smmu_hdl,
 	}
 
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
+	if (iommu_cb_set.cb_info[idx].handle != smmu_hdl) {
+		mutex_unlock(&iommu_cb_set.cb_info[idx].lock);
+		return -EINVAL;
+	}
 
 	if (iommu_cb_set.cb_info[idx].is_secheap_allocated) {
 		CAM_ERR(CAM_SMMU, "Trying to allocate secheap twice");
@@ -1956,6 +1988,9 @@ int cam_smmu_release_sec_heap(int32_t smmu_hdl)
 	size_t sec_heap_iova_len = 0;
 	struct secheap_buf_info *secheap_buf = NULL;
 
+	if (smmu_hdl == HANDLE_INIT)
+		return -EINVAL;
+
 	idx = GET_SMMU_TABLE_IDX(smmu_hdl);
 	if (idx < 0 || idx >= iommu_cb_set.cb_num) {
 		CAM_ERR(CAM_SMMU,
@@ -1969,6 +2004,10 @@ int cam_smmu_release_sec_heap(int32_t smmu_hdl)
 		return -EINVAL;
 	}
 	mutex_lock(&iommu_cb_set.cb_info[idx].lock);
+	if (iommu_cb_set.cb_info[idx].handle != smmu_hdl) {
+		mutex_unlock(&iommu_cb_set.cb_info[idx].lock);
+		return -EINVAL;
+	}
 
 	if (!iommu_cb_set.cb_info[idx].is_secheap_allocated) {
 		CAM_ERR(CAM_SMMU, "Trying to release secheap twice");
@@ -1993,6 +2032,9 @@ int cam_smmu_release_sec_heap(int32_t smmu_hdl)
 		secheap_buf->table, DMA_BIDIRECTIONAL);
 	dma_buf_detach(secheap_buf->buf, secheap_buf->attach);
 	dma_buf_put(secheap_buf->buf);
+	secheap_buf->table = NULL;
+	secheap_buf->attach = NULL;
+	secheap_buf->buf = NULL;
 	iommu_cb_set.cb_info[idx].is_secheap_allocated = false;
 	mutex_unlock(&iommu_cb_set.cb_info[idx].lock);
 
@@ -3824,6 +3866,7 @@ static int cam_smmu_get_memory_regions_info(struct device_node *of_node,
 		rc = of_property_read_string(child_node,
 			"iova-region-name", &region_name);
 		if (rc < 0) {
+			of_node_put(child_node);
 			of_node_put(mem_map_node);
 			CAM_ERR(CAM_SMMU, "IOVA region not found");
 			return -EINVAL;
@@ -3832,6 +3875,7 @@ static int cam_smmu_get_memory_regions_info(struct device_node *of_node,
 		rc = of_property_read_u32(child_node,
 			"iova-region-start", &region_start);
 		if (rc < 0) {
+			of_node_put(child_node);
 			of_node_put(mem_map_node);
 			CAM_ERR(CAM_SMMU, "Failed to read iova-region-start");
 			return -EINVAL;
@@ -3840,6 +3884,7 @@ static int cam_smmu_get_memory_regions_info(struct device_node *of_node,
 		rc = of_property_read_u32(child_node,
 			"iova-region-len", &region_len);
 		if (rc < 0) {
+			of_node_put(child_node);
 			of_node_put(mem_map_node);
 			CAM_ERR(CAM_SMMU, "Failed to read iova-region-len");
 			return -EINVAL;
@@ -3848,6 +3893,7 @@ static int cam_smmu_get_memory_regions_info(struct device_node *of_node,
 		rc = of_property_read_u32(child_node,
 			"iova-region-id", &region_id);
 		if (rc < 0) {
+			of_node_put(child_node);
 			of_node_put(mem_map_node);
 			CAM_ERR(CAM_SMMU, "Failed to read iova-region-id");
 			return -EINVAL;
@@ -3857,6 +3903,7 @@ static int cam_smmu_get_memory_regions_info(struct device_node *of_node,
 			rc = of_property_read_u32(child_node,
 				"qdss-phy-addr", &qdss_region_phy_addr);
 			if (rc < 0) {
+				of_node_put(child_node);
 				of_node_put(mem_map_node);
 				CAM_ERR(CAM_SMMU,
 					"Failed to read qdss phy addr");
@@ -3891,6 +3938,7 @@ static int cam_smmu_get_memory_regions_info(struct device_node *of_node,
 				CAM_ERR(CAM_SMMU,
 					"Invalid Discard region specified in IO region, rc=%d",
 					rc);
+				of_node_put(child_node);
 				of_node_put(mem_map_node);
 				return -EINVAL;
 			}
@@ -4013,8 +4061,8 @@ static int cam_populate_smmu_context_banks(struct device *dev,
 	cb->num_shared_hdl = of_property_count_strings(dev->of_node,
 		"cam-smmu-label");
 
-	if (cb->num_shared_hdl >
-		CAM_SMMU_SHARED_HDL_MAX) {
+	if (cb->num_shared_hdl <= 0 ||
+		cb->num_shared_hdl > CAM_SMMU_SHARED_HDL_MAX) {
 		CAM_ERR(CAM_CDM, "Invalid count of client names count=%d",
 			cb->num_shared_hdl);
 		rc = -EINVAL;
@@ -4022,13 +4070,14 @@ static int cam_populate_smmu_context_banks(struct device *dev,
 	}
 
 	/* set the name of the context bank */
-	for (i = 0; i < cb->num_shared_hdl; i++)
+	for (i = 0; i < cb->num_shared_hdl; i++) {
 		rc = of_property_read_string_index(dev->of_node,
-		"cam-smmu-label", i, &cb->name[i]);
-	if (rc < 0) {
-		CAM_ERR(CAM_SMMU,
-			"Error: failed to read label from sub device");
-		goto cb_init_fail;
+			"cam-smmu-label", i, &cb->name[i]);
+		if (rc < 0) {
+			CAM_ERR(CAM_SMMU,
+				"Error: failed to read label from sub device");
+			goto cb_init_fail;
+		}
 	}
 
 	rc = cam_smmu_get_memory_regions_info(dev->of_node,
@@ -4123,9 +4172,13 @@ static int cam_smmu_create_debug_fs(void)
 	struct dentry *dbgfileptr = NULL;
 
 	dbgfileptr = debugfs_create_dir("camera_smmu", NULL);
-	if (!dbgfileptr) {
-		CAM_ERR(CAM_SMMU,"DebugFS could not create directory!");
-		rc = -ENOENT;
+	if (IS_ERR_OR_NULL(dbgfileptr)) {
+		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {
+			CAM_WARN(CAM_SMMU, "DebugFS not enabled in kernel!");
+		} else {
+			CAM_ERR(CAM_SMMU, "DebugFS could not create directory!");
+			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
+		}
 		goto end;
 	}
 	/* Store parent inode for cleanup in caller */
@@ -4170,13 +4223,11 @@ static int cam_smmu_cb_component_bind(struct device *dev,
 	struct device *master_dev, void *data)
 {
 	int rc = 0;
-	struct platform_device *pdev = to_platform_device(dev);
 
 	rc = cam_populate_smmu_context_banks(dev, CAM_ARM_SMMU);
 	if (rc < 0) {
 		CAM_ERR(CAM_SMMU, "Error: populating context banks");
-		cam_smmu_release_cb(pdev);
-		return -ENOMEM;
+		return rc;
 	}
 
 	CAM_DBG(CAM_SMMU, "CB component bound successfully");
