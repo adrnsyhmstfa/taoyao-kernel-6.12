@@ -294,8 +294,8 @@ static void lsm_event_handler(uint32_t opcode, uint32_t token,
 				void *priv)
 {
 	unsigned long flags;
-	struct lsm_priv *prtd = priv;
-	struct snd_pcm_substream *substream = prtd->substream;
+	struct lsm_priv *prtd = priv; /* COS17_R9_W2A_LSM_CLIENT_FIX */
+	struct snd_pcm_substream *substream;
 	struct snd_soc_pcm_runtime *rtd;
 	struct snd_lsm_event_status_v3 *temp;
 	uint16_t status = 0;
@@ -304,6 +304,9 @@ static void lsm_event_handler(uint32_t opcode, uint32_t token,
 	uint32_t event_ts_lsw = 0;
 	uint32_t event_ts_msw = 0;
 
+	if (!prtd)
+		return;
+	substream = prtd->substream;
 	if (!substream || !substream->private_data) {
 		pr_err("%s: Invalid %s\n", __func__,
 			(!substream) ? "substream" : "private_data");
@@ -379,7 +382,7 @@ static void lsm_event_handler(uint32_t opcode, uint32_t token,
 	}
 
 	case LSM_SESSION_EVENT_DETECTION_STATUS:
-                if (client_size < 3 * sizeof(uint8_t)) {
+                if (!payload || client_size < 3 * sizeof(uint8_t)) {
 			dev_err(rtd->dev,
 					"%s: client_size has invalid size[%d]\n",
 					__func__, client_size);
@@ -395,7 +398,7 @@ static void lsm_event_handler(uint32_t opcode, uint32_t token,
 		break;
 
 	case LSM_SESSION_EVENT_DETECTION_STATUS_V2:
-		if (client_size < 2 * sizeof(uint8_t)) {
+		if (!payload || client_size < 2 * sizeof(uint8_t)) {
 			dev_err(rtd->dev,
 					"%s: client_size has invalid size[%d]\n",
 					__func__, client_size);
@@ -411,7 +414,7 @@ static void lsm_event_handler(uint32_t opcode, uint32_t token,
 		break;
 
 	case LSM_SESSION_EVENT_DETECTION_STATUS_V3:
-		if (client_size < 2 * (sizeof(uint32_t) + sizeof(uint8_t))) {
+		if (!payload || client_size < 2 * (sizeof(uint32_t) + sizeof(uint8_t))) {
 			dev_err(rtd->dev,
 					"%s: client_size has invalid size[%d]\n",
 					__func__, client_size);
@@ -431,7 +434,7 @@ static void lsm_event_handler(uint32_t opcode, uint32_t token,
 
 	case LSM_SESSION_DETECTION_ENGINE_GENERIC_EVENT: {
 		struct snd_lsm_event_status *tmp;
-		if (client_size < 2 * sizeof(uint16_t)) {
+		if (!payload || client_size < 2 * sizeof(uint16_t)) {
 			dev_err(rtd->dev,
 					"%s: client_size has invalid size[%d]\n",
 					__func__, client_size);
@@ -484,8 +487,7 @@ static void lsm_event_handler(uint32_t opcode, uint32_t token,
 #endif
 		dev_dbg(rtd->dev,
 			"%s: Generic det event status = %d payload size = %d\n",
-			__func__, prtd->det_event->status,
-			prtd->det_event->payload_size);
+			__func__, status, payload_size);
 		break;
 	}
 
@@ -906,7 +908,7 @@ static int msm_lsm_reg_model(struct snd_pcm_substream *substream,
 
 		q6lsm_sm_set_param_data(client, p_info, &offset, sm);
 
-		if ((sm->size - offset) < p_info->param_size) {
+		if (sm->size < offset || (sm->size - offset) < p_info->param_size) {
 			dev_err(rtd->dev, "%s: user buff size is greater than expected\n",
 				__func__);
 			rc = -EINVAL;
@@ -954,7 +956,7 @@ static int msm_lsm_reg_model(struct snd_pcm_substream *substream,
 
 		q6lsm_sm_set_param_data(client, p_info, &offset, sm);
 
-		if ((sm->size - offset) < p_info->param_size) {
+		if (sm->size < offset || (sm->size - offset) < p_info->param_size) {
 			dev_err(rtd->dev, "%s: user buff size is greater than expected\n",
 				__func__);
 			rc = -EINVAL;
@@ -984,6 +986,7 @@ static int msm_lsm_reg_model(struct snd_pcm_substream *substream,
 		dev_err(rtd->dev,
 			"%s: snd_model id %d is invalid for param type %d\n",
 			__func__, p_info->model_id, p_info->param_type);
+		rc = -EINVAL;
 	}
 	return rc;
 
@@ -1441,7 +1444,15 @@ static int msm_lsm_ioctl_shared(struct snd_pcm_substream *substream,
 	}
 
 	runtime = substream->runtime;
+	if (!runtime || !runtime->private_data) {
+		pr_err("%s: Invalid runtime or prtd\n", __func__);
+		return -EINVAL;
+	}
 	prtd = runtime->private_data;
+	if (!prtd->lsm_client) {
+		pr_err("%s: Invalid lsm_client\n", __func__);
+		return -EINVAL;
+	}
 	rtd = substream->private_data;
 
 	dev_dbg(rtd->dev, "%s: enter, cmd %x\n", __func__, cmd);
@@ -1567,10 +1578,11 @@ static int msm_lsm_ioctl_shared(struct snd_pcm_substream *substream,
 			break;
 		}
 
-		dev_dbg(rtd->dev, "SND Model Magic no byte[0] %x,\n"
-			 "byte[1] %x, byte[2] %x byte[3] %x\n",
-			 snd_model_v2.data[0], snd_model_v2.data[1],
-			 snd_model_v2.data[2], snd_model_v2.data[3]);
+		if (snd_model_v2.data_size >= 4)
+			dev_dbg(rtd->dev, "SND Model Magic no byte[0] %x,\n"
+				 "byte[1] %x, byte[2] %x byte[3] %x\n",
+				 ((u8 *)sm->data)[0], ((u8 *)sm->data)[1],
+				 ((u8 *)sm->data)[2], ((u8 *)sm->data)[3]);
 		prtd->lsm_client->num_confidence_levels =
 			snd_model_v2.num_confidence_levels;
 
@@ -1580,6 +1592,7 @@ static int msm_lsm_ioctl_shared(struct snd_pcm_substream *substream,
 			dev_err(rtd->dev,
 				"%s: get_conf_levels failed, err = %d\n",
 				__func__, rc);
+			q6lsm_snd_model_buf_free(prtd->lsm_client, &p_info, sm);
 			break;
 		}
 
@@ -2345,6 +2358,7 @@ static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 				"%s: %s: not supported if using topology\n",
 				__func__, "SET_PARAMS_32");
 			err = -EINVAL;
+			goto done;
 		}
 
 		if (copy_from_user(&det_params32, arg,
@@ -2519,6 +2533,9 @@ static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 			pr_err("%s: param size exceeds limit of %u bytes.\n",
 				__func__, UINT_MAX);
 			err = -EINVAL;
+			kfree(p_info);
+			kfree(prtd->lsm_client->get_param_payload);
+			prtd->lsm_client->get_param_payload = NULL;
 			goto done;
 		}
 		p_info = kzalloc(sizeof(*p_info), GFP_KERNEL);
@@ -2795,9 +2812,9 @@ static int msm_lsm_ioctl(struct snd_soc_component *component, struct snd_pcm_sub
 				ptr_info_v2 = &info_v2;
 				temp_ptr_info++;
 			} else {
-				if (LSM_REG_MULTI_SND_MODEL != temp_ptr_info_v2->param_type ||
+				if (LSM_REG_MULTI_SND_MODEL != temp_ptr_info_v2->param_type &&
 				    LSM_DEREG_MULTI_SND_MODEL !=
-								temp_ptr_info_v2->param_type ||
+								temp_ptr_info_v2->param_type &&
 				    LSM_MULTI_SND_MODEL_CONFIDENCE_LEVELS !=
 								temp_ptr_info_v2->param_type) {
 					/* set sound model id to 0 for backward compatibility */
@@ -3286,7 +3303,7 @@ static int msm_lsm_send_ch_mix_config(struct snd_pcm_substream *substream)
 		return -EINVAL;
 	}
 
-	if (!pp_ch_cnt ||
+	if (!pp_ch_cnt || !in_params->num_chs ||
 	    (pp_ch_cnt == in_params->num_chs)) {
 		dev_dbg(rtd->dev,
 			"%s: Skip ch mixing, pp_ch_cnt %d in_ch_cnt %d\n",
@@ -3304,7 +3321,7 @@ static int msm_lsm_send_ch_mix_config(struct snd_pcm_substream *substream)
 	 * m = number of input channels to ch mixer (pp_ch_cnt)
 	 * n = number of output channels from ch mixer (in_params->num_chs)
 	 */
-	for (i = 0; i < in_params->num_chs; i++) {
+	for (i = 0; i < min_t(int, in_params->num_chs, pp_ch_cnt); i++) {
 		idx = (i * pp_ch_cnt) + i;
 		ch_wght_coeff[idx] = 1;
 	}
@@ -3561,7 +3578,7 @@ static int msm_lsm_hw_params(struct snd_soc_component *component,
 	mutex_lock(&lsm_dev->lock);
 	prtd = runtime->private_data;
 
-	if (!prtd || !params) {
+	if (!prtd || !prtd->lsm_client || !params) {
 		dev_err(rtd->dev,
 			"%s: invalid params prtd %pK params %pK",
 			 __func__, prtd, params);
@@ -3626,7 +3643,7 @@ static snd_pcm_uframes_t msm_lsm_pcm_pointer(
 
 	if (!substream->private_data) {
 		pr_err("%s: Invalid private_data", __func__);
-		return -EINVAL;
+		return 0;
 	}
 	rtd = substream->private_data;
 
