@@ -162,7 +162,7 @@ int cam_virtual_cdm_submit_bl(struct cam_hw_info *cdm_hw,
 				"write BL success for cnt=%d with tag=%d",
 				i, core->bl_tag);
 			if ((true == req->data->flag) &&
-				(i == req->data->cmd_arrary_count)) {
+				(i == (req->data->cmd_arrary_count - 1))) {
 				struct cam_cdm_bl_cb_request_entry *node;
 
 				node = kzalloc(sizeof(
@@ -172,30 +172,36 @@ int cam_virtual_cdm_submit_bl(struct cam_hw_info *cdm_hw,
 					rc = -ENOMEM;
 					goto end;
 				}
+				payload = kzalloc(sizeof(
+					struct cam_cdm_work_payload),
+					GFP_ATOMIC);
+				if (!payload) {
+					kfree(node);
+					rc = -ENOMEM;
+					goto end;
+				}
 				node->request_type = CAM_HW_CDM_BL_CB_CLIENT;
 				node->client_hdl = req->handle;
 				node->cookie = req->data->cookie;
 				node->bl_tag = core->bl_tag;
 				node->userdata = req->data->userdata;
-				mutex_lock(&cdm_hw->hw_mutex);
 				list_add_tail(&node->entry,
 					&core->bl_request_list);
-				mutex_unlock(&cdm_hw->hw_mutex);
 
-				payload = kzalloc(sizeof(
-					struct cam_cdm_work_payload),
-					GFP_ATOMIC);
-				if (payload) {
-					payload->irq_status = 0x2;
-					payload->irq_data = core->bl_tag;
-					payload->hw = cdm_hw;
-					INIT_WORK((struct work_struct *)
-						&payload->work,
-						cam_virtual_cdm_work);
-					payload->workq_scheduled_ts =
-						ktime_get();
-					queue_work(core->work_queue,
-						&payload->work);
+				payload->irq_status = 0x2;
+				payload->irq_data = core->bl_tag;
+				payload->hw = cdm_hw;
+				INIT_WORK((struct work_struct *)
+					&payload->work,
+					cam_virtual_cdm_work);
+				payload->workq_scheduled_ts = ktime_get();
+				if (!queue_work(core->work_queue,
+					&payload->work)) {
+					list_del_init(&node->entry);
+					kfree(node);
+					kfree(payload);
+					rc = -EIO;
+					goto end;
 				}
 			}
 			core->bl_tag++;
@@ -302,6 +308,10 @@ int cam_virtual_cdm_probe(struct platform_device *pdev)
 	cdm_core->work_queue = alloc_workqueue(cdm_core->name,
 		WQ_UNBOUND | WQ_MEM_RECLAIM | WQ_SYSFS,
 		CAM_CDM_INFLIGHT_WORKS);
+	if (!cdm_core->work_queue) {
+		rc = -ENOMEM;
+		goto cpas_registration_failed;
+	}
 	cdm_core->ops = NULL;
 
 	cpas_parms.cam_cpas_client_cb = cam_cdm_cpas_cb;
@@ -335,10 +345,14 @@ int cam_virtual_cdm_probe(struct platform_device *pdev)
 intf_registration_failed:
 	cam_cpas_unregister_client(cdm_core->cpas_handle);
 cpas_registration_failed:
-	kfree(cdm_hw->soc_info.soc_private);
-	flush_workqueue(cdm_core->work_queue);
-	destroy_workqueue(cdm_core->work_queue);
+	platform_set_drvdata(pdev, NULL);
 	mutex_unlock(&cdm_hw->hw_mutex);
+	kfree(cdm_hw->soc_info.soc_private);
+	cdm_hw->soc_info.soc_private = NULL;
+	if (cdm_core->work_queue) {
+		flush_workqueue(cdm_core->work_queue);
+		destroy_workqueue(cdm_core->work_queue);
+	}
 	mutex_destroy(&cdm_hw->hw_mutex);
 soc_load_failed:
 	kfree(cdm_hw->core_info);
@@ -391,8 +405,11 @@ int cam_virtual_cdm_remove(struct platform_device *pdev)
 		return rc;
 	}
 
-	flush_workqueue(cdm_core->work_queue);
-	destroy_workqueue(cdm_core->work_queue);
+	platform_set_drvdata(pdev, NULL);
+	if (cdm_core->work_queue) {
+		flush_workqueue(cdm_core->work_queue);
+		destroy_workqueue(cdm_core->work_queue);
+	}
 	mutex_destroy(&cdm_hw->hw_mutex);
 	kfree(cdm_hw->soc_info.soc_private);
 	kfree(cdm_hw->core_info);
