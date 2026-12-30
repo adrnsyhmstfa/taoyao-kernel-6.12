@@ -69,7 +69,7 @@ static void cam_cpas_process_bw_overrides(
 		name_len)) {
 		if (cpas_settings->mnoc_hf_1_ab_bw)
 			*ab = cpas_settings->mnoc_hf_1_ab_bw;
-		if (cpas_settings->mnoc_hf_0_ib_bw)
+		if (cpas_settings->mnoc_hf_1_ib_bw) /* COS17_R10_W1B_CAM_CPAS_HW_FIX */
 			*ib = cpas_settings->mnoc_hf_1_ib_bw;
 	} else if (strnstr(bus_client->common_data.name, "cam_sf_0",
 		name_len)) {
@@ -111,8 +111,11 @@ int cam_cpas_util_reg_read(struct cam_hw_info *cpas_hw,
 	if (!reg_info->enable)
 		return 0;
 
+	if (reg_base >= CAM_CPAS_REG_MAX)
+		return -EINVAL;
+
 	reg_base_index = cpas_core->regbase_index[reg_base];
-	if (reg_base_index == -1)
+	if (reg_base_index < 0 || reg_base_index >= soc_info->num_reg_map)
 		return -EINVAL;
 
 	value = cam_io_r_mb(
@@ -139,8 +142,11 @@ int cam_cpas_util_reg_update(struct cam_hw_info *cpas_hw,
 		!cam_cpas_is_feature_supported(CAM_CPAS_RT_OT_FUSE, 0xFF, 0))
 		return 0;
 
+	if (reg_base >= CAM_CPAS_REG_MAX)
+		return -EINVAL;
+
 	reg_base_index = cpas_core->regbase_index[reg_base];
-	if (reg_base_index == -1)
+	if (reg_base_index < 0 || reg_base_index >= soc_info->num_reg_map)
 		return -EINVAL;
 
 	if (reg_info->masked_value) {
@@ -352,6 +358,12 @@ static int cam_cpas_util_axi_setup(struct cam_cpas *cpas_core,
 		return -EINVAL;
 	}
 
+	if (cpas_core->num_camnoc_axi_ports > CAM_CPAS_MAX_AXI_PORTS) {
+		CAM_ERR(CAM_CPAS, "Invalid num_camnoc_axi_ports: %d",
+			cpas_core->num_camnoc_axi_ports);
+		return -EINVAL;
+	}
+
 	for (i = 0; i < cpas_core->num_axi_ports; i++) {
 		axi_port_mnoc_node = cpas_core->axi_port[i].axi_port_node;
 		rc = cam_cpas_util_register_bus_client(soc_info,
@@ -371,7 +383,7 @@ static int cam_cpas_util_axi_setup(struct cam_cpas *cpas_core,
 
 	return 0;
 bus_register_fail:
-	of_node_put(cpas_core->axi_port[i].axi_port_node);
+	cam_cpas_util_axi_cleanup(cpas_core, soc_info);
 	return rc;
 }
 
@@ -427,10 +439,14 @@ static int cam_cpas_hw_reg_write(struct cam_hw_info *cpas_hw,
 	struct cam_hw_soc_info *soc_info = &cpas_hw->soc_info;
 	struct cam_cpas *cpas_core = (struct cam_cpas *) cpas_hw->core_info;
 	struct cam_cpas_client *cpas_client = NULL;
-	int reg_base_index = cpas_core->regbase_index[reg_base];
+	int reg_base_index;
 	uint32_t client_indx = CAM_CPAS_GET_CLIENT_IDX(client_handle);
 	int rc = 0;
 
+	if (reg_base >= CAM_CPAS_REG_MAX)
+		return -EINVAL;
+
+	reg_base_index = cpas_core->regbase_index[reg_base];
 	if (reg_base_index < 0 || reg_base_index >= soc_info->num_reg_map) {
 		CAM_ERR(CAM_CPAS,
 			"Invalid reg_base=%d, reg_base_index=%d, num_map=%d",
@@ -444,10 +460,11 @@ static int cam_cpas_hw_reg_write(struct cam_hw_info *cpas_hw,
 	mutex_lock(&cpas_core->client_mutex[client_indx]);
 	cpas_client = cpas_core->cpas_client[client_indx];
 
-	if (!CAM_CPAS_CLIENT_STARTED(cpas_core, client_indx)) {
+	if (!cpas_client || !CAM_CPAS_CLIENT_STARTED(cpas_core, client_indx)) {
 		CAM_ERR(CAM_CPAS, "client=[%d][%s][%d] has not started",
-			client_indx, cpas_client->data.identifier,
-			cpas_client->data.cell_index);
+			client_indx,
+			cpas_client ? cpas_client->data.identifier : "NULL",
+			cpas_client ? cpas_client->data.cell_index : -1);
 		rc = -EPERM;
 		goto unlock_client;
 	}
@@ -471,14 +488,15 @@ static int cam_cpas_hw_reg_read(struct cam_hw_info *cpas_hw,
 	struct cam_hw_soc_info *soc_info = &cpas_hw->soc_info;
 	struct cam_cpas *cpas_core = (struct cam_cpas *) cpas_hw->core_info;
 	struct cam_cpas_client *cpas_client = NULL;
-	int reg_base_index = cpas_core->regbase_index[reg_base];
+	int reg_base_index;
 	uint32_t reg_value;
 	uint32_t client_indx = CAM_CPAS_GET_CLIENT_IDX(client_handle);
 	int rc = 0;
 
-	if (!value)
+	if (!value || (reg_base >= CAM_CPAS_REG_MAX))
 		return -EINVAL;
 
+	reg_base_index = cpas_core->regbase_index[reg_base];
 	if (reg_base_index < 0 || reg_base_index >= soc_info->num_reg_map) {
 		CAM_ERR(CAM_CPAS,
 			"Invalid reg_base=%d, reg_base_index=%d, num_map=%d",
@@ -489,12 +507,14 @@ static int cam_cpas_hw_reg_read(struct cam_hw_info *cpas_hw,
 	if (!CAM_CPAS_CLIENT_VALID(client_indx))
 		return -EINVAL;
 
-	cpas_client = cpas_core->cpas_client[client_indx];
+	cpas_client = READ_ONCE(cpas_core->cpas_client[client_indx]);
 
-	if (!CAM_CPAS_CLIENT_STARTED(cpas_core, client_indx)) {
+	if (!cpas_client || !READ_ONCE(cpas_client->registered) ||
+		!READ_ONCE(cpas_client->started)) {
 		CAM_ERR(CAM_CPAS, "client=[%d][%s][%d] has not started",
-			client_indx, cpas_client->data.identifier,
-			cpas_client->data.cell_index);
+			client_indx,
+			cpas_client ? cpas_client->data.identifier : "NULL",
+			cpas_client ? cpas_client->data.cell_index : -1);
 		return -EPERM;
 	}
 
@@ -612,6 +632,10 @@ static int cam_cpas_util_set_camnoc_axi_clk_rate(
 				required_camnoc_bw);
 		}
 
+		if (!soc_private->camnoc_bus_width) {
+			CAM_ERR(CAM_CPAS, "Invalid camnoc_bus_width 0");
+			return -EINVAL;
+		}
 		intermediate_result = required_camnoc_bw;
 		do_div(intermediate_result, soc_private->camnoc_bus_width);
 		clk_rate = intermediate_result;
@@ -680,6 +704,9 @@ static int cam_cpas_axi_consolidate_path_votes(
 	uint32_t path_data_type;
 	struct cam_axi_per_path_bw_vote *axi_path;
 
+	if (axi_vote->num_paths > CAM_CPAS_MAX_PATHS_PER_CLIENT)
+		return -EINVAL;
+
 	con_axi_vote->num_paths = 0;
 
 	for (i = 0; i < axi_vote->num_paths; i++) {
@@ -693,6 +720,9 @@ static int cam_cpas_axi_consolidate_path_votes(
 				path_data_type, transac_type);
 			return -EINVAL;
 		}
+
+		if (con_axi_vote->num_paths >= CAM_CPAS_MAX_PATHS_PER_CLIENT)
+			return -EINVAL;
 
 		axi_path = &con_axi_vote->axi_path[con_axi_vote->num_paths];
 
@@ -782,7 +812,8 @@ static int cam_cpas_update_axi_vote_bw(
 	struct cam_cpas_private_soc *soc_private =
 		(struct cam_cpas_private_soc *) cpas_hw->soc_info.soc_private;
 
-	if (cpas_tree_node->axi_port_idx >= CAM_CPAS_MAX_AXI_PORTS) {
+	if ((cpas_tree_node->axi_port_idx < 0) ||
+		(cpas_tree_node->axi_port_idx >= CAM_CPAS_MAX_AXI_PORTS)) {
 		CAM_ERR(CAM_CPAS, "Invalid axi_port_idx: %d",
 			cpas_tree_node->axi_port_idx);
 		return -EINVAL;
@@ -797,7 +828,14 @@ static int cam_cpas_update_axi_vote_bw(
 	if (soc_private->control_camnoc_axi_clk)
 		return 0;
 
-	cpas_core->camnoc_axi_port[cpas_tree_node->axi_port_idx].camnoc_bw =
+	if ((cpas_tree_node->camnoc_axi_port_idx < 0) ||
+		(cpas_tree_node->camnoc_axi_port_idx >= CAM_CPAS_MAX_AXI_PORTS)) {
+		CAM_ERR(CAM_CPAS, "Invalid camnoc_axi_port_idx: %d",
+			cpas_tree_node->camnoc_axi_port_idx);
+		return -EINVAL;
+	}
+
+	cpas_core->camnoc_axi_port[cpas_tree_node->camnoc_axi_port_idx].camnoc_bw =
 		cpas_tree_node->camnoc_bw;
 	camnoc_axi_port_updated[cpas_tree_node->camnoc_axi_port_idx] = true;
 	return 0;
@@ -1113,8 +1151,8 @@ static int cam_cpas_util_apply_default_axi_vote(
 			axi_port->axi_port_name, mnoc_ab_bw, mnoc_ib_bw);
 
 		rc = cam_cpas_util_vote_bus_client_bw(&axi_port->bus_client,
-			mnoc_ab_bw, mnoc_ib_bw, false, &axi_port->applied_ab_bw,
-			&axi_port->applied_ib_bw);
+			mnoc_ab_bw, mnoc_ib_bw, false, &applied_ab_bw,
+			&applied_ib_bw);
 		if (rc) {
 			CAM_ERR(CAM_CPAS,
 				"Failed in mnoc vote ab[%llu] ib[%llu] rc=%d",
@@ -1160,18 +1198,19 @@ static int cam_cpas_hw_update_axi_vote(struct cam_hw_info *cpas_hw,
 		return -ENOMEM;
 	}
 
-	cam_cpas_dump_axi_vote_info(cpas_core->cpas_client[client_indx],
-		"Incoming Vote", axi_vote);
-
 	cpas_client = cpas_core->cpas_client[client_indx];
 
-	if (!CAM_CPAS_CLIENT_STARTED(cpas_core, client_indx)) {
+	if (!cpas_client || !CAM_CPAS_CLIENT_STARTED(cpas_core, client_indx)) {
 		CAM_ERR(CAM_CPAS, "client=[%d][%s][%d] has not started",
-			client_indx, cpas_client->data.identifier,
-			cpas_client->data.cell_index);
+			client_indx,
+			cpas_client ? cpas_client->data.identifier : "NULL",
+			cpas_client ? cpas_client->data.cell_index : -1);
 		rc = -EPERM;
 		goto unlock_client;
 	}
+
+	cam_cpas_dump_axi_vote_info(cpas_client,
+		"Incoming Vote", axi_vote);
 
 	rc = cam_cpas_util_translate_client_paths(axi_vote);
 	if (rc) {
@@ -1222,6 +1261,7 @@ static int cam_cpas_util_get_ahb_level(struct cam_hw_info *cpas_hw,
 	}
 
 	corner = dev_pm_opp_get_voltage(opp);
+	dev_pm_opp_put(opp);
 
 	for (i = 0; i < soc_private->num_vdd_ahb_mapping; i++)
 		if (corner == soc_private->vdd_ahb[i].vdd_corner)
@@ -1385,6 +1425,9 @@ static int cam_cpas_util_create_vote_all_paths(
 	for (i = 0; i < CAM_CPAS_TRANSACTION_MAX; i++) {
 		for (j = 0; j < CAM_CPAS_PATH_DATA_MAX; j++) {
 			if (cpas_client->tree_node[j][i]) {
+				if (axi_vote->num_paths >=
+					CAM_CPAS_MAX_PATHS_PER_CLIENT)
+					return -EINVAL;
 				axi_path =
 				&axi_vote->axi_path[axi_vote->num_paths];
 
@@ -1448,6 +1491,10 @@ static int cam_cpas_hw_start(void *hw_priv, void *start_args,
 	}
 
 	memcpy(&axi_vote, cmd_hw_start->axi_vote, sizeof(struct cam_axi_vote));
+	if (axi_vote.num_paths > CAM_CPAS_MAX_PATHS_PER_CLIENT) {
+		CAM_ERR(CAM_CPAS, "Invalid num_paths=%u", axi_vote.num_paths);
+		return -EINVAL;
+	}
 	for (i = 0; i < axi_vote.num_paths; i++) {
 		if ((axi_vote.axi_path[i].camnoc_bw != 0) ||
 			(axi_vote.axi_path[i].mnoc_ab_bw != 0) ||
@@ -1568,27 +1615,32 @@ static int cam_cpas_hw_start(void *hw_priv, void *start_args,
 	mutex_unlock(&cpas_hw->hw_mutex);
 	return rc;
 
-remove_axi_vote:
+remove_axi_vote: {
+	int cleanup_rc;
+
 	memset(&axi_vote, 0x0, sizeof(struct cam_axi_vote));
-	rc = cam_cpas_util_create_vote_all_paths(cpas_client, &axi_vote);
-	if (rc)
-		CAM_ERR(CAM_CPAS, "Unable to create per path votes rc: %d", rc);
+	cleanup_rc = cam_cpas_util_create_vote_all_paths(cpas_client, &axi_vote);
+	if (cleanup_rc)
+		CAM_ERR(CAM_CPAS, "Unable to create per path votes rc: %d", cleanup_rc);
 
 	cam_cpas_dump_axi_vote_info(cpas_client, "CPAS Start fail Vote",
 		&axi_vote);
 
-	rc = cam_cpas_util_apply_client_axi_vote(cpas_hw,
+	cleanup_rc = cam_cpas_util_apply_client_axi_vote(cpas_hw,
 		cpas_client, &axi_vote);
-	if (rc)
-		CAM_ERR(CAM_CPAS, "Unable remove votes rc: %d", rc);
+	if (cleanup_rc)
+		CAM_ERR(CAM_CPAS, "Unable remove votes rc: %d", cleanup_rc);
+}
+remove_ahb_vote: {
+	int cleanup_rc;
 
-remove_ahb_vote:
 	remove_ahb.type = CAM_VOTE_ABSOLUTE;
 	remove_ahb.vote.level = CAM_SUSPEND_VOTE;
-	rc = cam_cpas_util_apply_client_ahb_vote(cpas_hw, cpas_client,
+	cleanup_rc = cam_cpas_util_apply_client_ahb_vote(cpas_hw, cpas_client,
 		&remove_ahb, NULL);
-	if (rc)
-		CAM_ERR(CAM_CPAS, "Removing AHB vote failed, rc=%d", rc);
+	if (cleanup_rc)
+		CAM_ERR(CAM_CPAS, "Removing AHB vote failed, rc=%d", cleanup_rc);
+}
 
 error:
 	mutex_unlock(&cpas_core->client_mutex[client_indx]);
@@ -1642,17 +1694,18 @@ static int cam_cpas_hw_stop(void *hw_priv, void *stop_args,
 	mutex_lock(&cpas_core->client_mutex[client_indx]);
 	cpas_client = cpas_core->cpas_client[client_indx];
 
-	CAM_DBG(CAM_CPAS, "Client=[%d][%s][%d] streamon_clients=%d",
-		client_indx, cpas_client->data.identifier,
-		cpas_client->data.cell_index, cpas_core->streamon_clients);
-
-	if (!CAM_CPAS_CLIENT_STARTED(cpas_core, client_indx)) {
+	if (!cpas_client || !CAM_CPAS_CLIENT_STARTED(cpas_core, client_indx)) {
 		CAM_ERR(CAM_CPAS, "Client=[%d][%s][%d] is not started",
-			client_indx, cpas_client->data.identifier,
-			cpas_client->data.cell_index);
+			client_indx,
+			cpas_client ? cpas_client->data.identifier : "NULL",
+			cpas_client ? cpas_client->data.cell_index : -1);
 		rc = -EPERM;
 		goto done;
 	}
+
+	CAM_DBG(CAM_CPAS, "Client=[%d][%s][%d] streamon_clients=%d",
+		client_indx, cpas_client->data.identifier,
+		cpas_client->data.cell_index, cpas_core->streamon_clients);
 
 	cpas_client->started = false;
 	cpas_core->streamon_clients--;
@@ -1809,17 +1862,22 @@ static int cam_cpas_hw_register_client(struct cam_hw_info *cpas_hw,
 	rc = cam_common_util_get_string_index(soc_private->client_name,
 		soc_private->num_clients, client_name, &client_indx);
 
+	if (rc || !CAM_CPAS_CLIENT_VALID(client_indx)) {
+		CAM_ERR(CAM_CPAS, "Inval client %s %d : idx=%d rc=%d",
+			register_params->identifier,
+			register_params->cell_index, client_indx, rc);
+		mutex_unlock(&cpas_hw->hw_mutex);
+		return -EPERM;
+	}
+
 	mutex_lock(&cpas_core->client_mutex[client_indx]);
 
-	if (rc || !CAM_CPAS_CLIENT_VALID(client_indx) ||
+	if (!cpas_core->cpas_client[client_indx] ||
 		CAM_CPAS_CLIENT_REGISTERED(cpas_core, client_indx)) {
-		CAM_ERR(CAM_CPAS,
-			"Inval client %s %d : %d %d %pK %d",
+		CAM_ERR(CAM_CPAS, "Client already registered %s %d : %pK",
 			register_params->identifier,
 			register_params->cell_index,
-			CAM_CPAS_CLIENT_VALID(client_indx),
-			CAM_CPAS_CLIENT_REGISTERED(cpas_core, client_indx),
-			cpas_core->cpas_client[client_indx], rc);
+			cpas_core->cpas_client[client_indx]);
 		mutex_unlock(&cpas_core->client_mutex[client_indx]);
 		mutex_unlock(&cpas_hw->hw_mutex);
 		return -EPERM;
@@ -1857,11 +1915,14 @@ static int cam_cpas_hw_unregister_client(struct cam_hw_info *cpas_hw,
 	mutex_lock(&cpas_hw->hw_mutex);
 	mutex_lock(&cpas_core->client_mutex[client_indx]);
 
-	if (!CAM_CPAS_CLIENT_REGISTERED(cpas_core, client_indx)) {
+	if (!cpas_core->cpas_client[client_indx] ||
+		!CAM_CPAS_CLIENT_REGISTERED(cpas_core, client_indx)) {
 		CAM_ERR(CAM_CPAS, "Client=[%d][%s][%d] not registered",
 			client_indx,
-			cpas_core->cpas_client[client_indx]->data.identifier,
-			cpas_core->cpas_client[client_indx]->data.cell_index);
+			cpas_core->cpas_client[client_indx] ?
+			cpas_core->cpas_client[client_indx]->data.identifier : "NULL",
+			cpas_core->cpas_client[client_indx] ?
+			cpas_core->cpas_client[client_indx]->data.cell_index : -1);
 		rc = -EPERM;
 		goto done;
 	}
@@ -2165,7 +2226,7 @@ static void cam_cpas_dump_monitor_array(
 		CAM_WARN(CAM_CPAS, "No valid entries in cpas monitor array");
 		return;
 	} else if (state_head < CAM_CPAS_MONITOR_MAX_ENTRIES) {
-		num_entries = state_head;
+		num_entries = state_head + 1;
 		oldest_entry = 0;
 	} else {
 		num_entries = CAM_CPAS_MONITOR_MAX_ENTRIES;
@@ -2492,9 +2553,14 @@ static int cam_cpas_util_create_debugfs(struct cam_cpas *cpas_core)
 	struct dentry *dbgfileptr = NULL;
 
 	dbgfileptr = debugfs_create_dir("camera_cpas", NULL);
-	if (!dbgfileptr) {
-		CAM_ERR(CAM_CPAS,"DebugFS could not create directory!");
-		rc = -ENOENT;
+	if (IS_ERR_OR_NULL(dbgfileptr)) {
+		if (PTR_ERR(dbgfileptr) == -ENODEV) {
+			CAM_WARN(CAM_CPAS, "DebugFS not enabled in kernel!");
+			rc = 0;
+		} else {
+			CAM_ERR(CAM_CPAS, "DebugFS could not create directory!");
+			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
+		}
 		goto end;
 	}
 	/* Store parent inode for cleanup in caller */
@@ -2736,7 +2802,7 @@ int cam_cpas_hw_probe(struct platform_device *pdev,
 	rc = cam_cpas_util_axi_setup(cpas_core, &cpas_hw->soc_info);
 	if (rc) {
 		CAM_ERR(CAM_CPAS, "failed in axi setup, rc=%d", rc);
-		goto ahb_cleanup;
+		goto axi_cleanup;
 	}
 
 	/* Need to vote first before enabling clocks */
@@ -2758,6 +2824,7 @@ int cam_cpas_hw_probe(struct platform_device *pdev,
 		}
 	} else {
 		CAM_ERR(CAM_CPAS, "Invalid get_hw_info");
+		rc = -EINVAL;
 		goto disable_soc_res;
 	}
 
@@ -2795,7 +2862,6 @@ remove_default_vote:
 	cam_cpas_util_vote_default_ahb_axi(cpas_hw, false);
 axi_cleanup:
 	cam_cpas_util_axi_cleanup(cpas_core, &cpas_hw->soc_info);
-ahb_cleanup:
 	cam_cpas_util_unregister_bus_client(&cpas_core->ahb_bus_client);
 client_cleanup:
 	cam_cpas_util_client_cleanup(cpas_hw);
@@ -2827,6 +2893,8 @@ int cam_cpas_hw_remove(struct cam_hw_intf *cpas_hw_intf)
 	}
 
 	cpas_hw = (struct cam_hw_info *)cpas_hw_intf->hw_priv;
+	if (!cpas_hw || !cpas_hw->core_info)
+		return -EINVAL;
 	cpas_core = (struct cam_cpas *)cpas_hw->core_info;
 
 	if (cpas_hw->hw_state == CAM_HW_STATE_POWER_UP) {
