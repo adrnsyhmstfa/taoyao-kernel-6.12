@@ -321,16 +321,18 @@ static int lpi_config_get(struct pinctrl_dev *pctldev,
 	unsigned int arg;
 
 	pad = pctldev->desc->pins[pin].drv_data;
+	if (!pad)
+		return -EINVAL;
 
 	switch (param) {
 	case PIN_CONFIG_BIAS_DISABLE:
-		arg = pad->pullup = LPI_GPIO_BIAS_DISABLE;
+		arg = pad->pullup == LPI_GPIO_BIAS_DISABLE;
 		break;
 	case PIN_CONFIG_BIAS_PULL_DOWN:
 		arg = pad->pullup == LPI_GPIO_PULL_DOWN;
 		break;
 	case PIN_CONFIG_BIAS_BUS_HOLD:
-		arg = pad->pullup = LPI_GPIO_KEEPER;
+		arg = pad->pullup == LPI_GPIO_KEEPER;
 		break;
 	case PIN_CONFIG_BIAS_PULL_UP:
 		arg = pad->pullup == LPI_GPIO_PULL_UP;
@@ -362,11 +364,13 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 {
 	struct lpi_gpio_pad *pad;
 	unsigned int param, arg;
-	int i, ret = 0;
+	int i, j, ret = 0;
 	volatile unsigned long val;
 	struct lpi_gpio_state *state = dev_get_drvdata(pctldev->dev);
 
 	pad = pctldev->desc->pins[pin].drv_data;
+	if (!pad || !state)
+		return -EINVAL;
 
 	for (i = 0; i < nconfs; i++) {
 		param = pinconf_to_config_param(configs[i]);
@@ -434,9 +438,15 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 			pad->base = pad->slew_base;
 			goto slew_exit;
 			}
+			if (pad->slew_offset > 32 - LPI_SLEW_BITS_SIZE) {
+				dev_err(pctldev->dev,
+					"%s: invalid slew_offset %u for pin: %u\n",
+					__func__, pad->slew_offset, pin);
+				goto slew_exit;
+			}
 			val = lpi_gpio_read(pad, LPI_SLEW_REG_VAL_CTL);
 			pad->offset = pad->slew_offset;
-			for (i = 0; i < LPI_SLEW_BITS_SIZE; i++) {
+			for (j = 0; j < LPI_SLEW_BITS_SIZE; j++) {
 				if (arg & 0x01)
 					set_bit(pad->offset, &val);
 				else
@@ -447,6 +457,8 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 			pad->offset = 0;
 			lpi_gpio_write(pad, LPI_SLEW_REG_VAL_CTL, val);
 slew_exit:
+			pad->base = pad->gpio_base;
+			pad->offset = pad->gpio_offset;
 			mutex_unlock(&state->slew_access_lock);
 			break;
 		default:
@@ -462,8 +474,9 @@ set_gpio:
 	val &= ~(LPI_GPIO_REG_PULL_MASK | LPI_GPIO_REG_OUT_STRENGTH_MASK |
 		 LPI_GPIO_REG_OE_MASK);
 	val |= pad->pullup << LPI_GPIO_REG_PULL_SHIFT;
-	val |= lpi_drive_to_regval(pad->strength) <<
-		LPI_GPIO_REG_OUT_STRENGTH_SHIFT;
+	val |= (lpi_drive_to_regval(pad->strength) <<
+		LPI_GPIO_REG_OUT_STRENGTH_SHIFT) &
+		LPI_GPIO_REG_OUT_STRENGTH_MASK;
 	if (pad->output_enabled)
 		val |= pad->value << LPI_GPIO_REG_OE_SHIFT;
 
@@ -508,6 +521,8 @@ static int lpi_gpio_get(struct gpio_chip *chip, unsigned int pin)
 	int value;
 
 	pad = state->ctrl->desc->pins[pin].drv_data;
+	if (!pad)
+		return -EINVAL;
 
 	value = lpi_gpio_read(pad, LPI_GPIO_REG_VAL_CTL);
 	return value;
@@ -732,7 +747,10 @@ static int lpi_pinctrl_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return ret;
 
-	WARN_ON(npins > ARRAY_SIZE(lpi_gpio_groups));
+	if (npins <= 0 || (size_t)npins > ARRAY_SIZE(lpi_gpio_groups)) {
+		dev_err(dev, "%s: invalid gpios-count %d\n", __func__, npins);
+		return -EINVAL;
+	}
 
 	ret = of_property_read_u32_array(dev->of_node, "qcom,lpi-offset-tbl",
 					 lpi_offset, npins);
@@ -846,8 +864,10 @@ static int lpi_pinctrl_probe(struct platform_device *pdev)
 	mutex_init(&state->core_hw_vote_lock);
 
 	state->ctrl = devm_pinctrl_register(dev, pctrldesc, state);
-	if (IS_ERR(state->ctrl))
-		return PTR_ERR(state->ctrl);
+	if (IS_ERR(state->ctrl)) {
+		ret = PTR_ERR(state->ctrl);
+		goto err_chip;
+	}
 
 	ret = gpiochip_add_data(&state->chip, state);
 	if (ret) {
