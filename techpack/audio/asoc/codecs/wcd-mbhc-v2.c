@@ -60,7 +60,7 @@ static void __hphocp_off_report(struct wcd_mbhc *mbhc, u32 jack_status,
 		 * reset retry counter as PA is turned off signifying
 		 * start of new OCP detection session
 		 */
-		if (mbhc->intr_ids->hph_left_ocp)
+		if (irq == mbhc->intr_ids->hph_left_ocp) /* COS17_R9_W1B_WCD_MBHC_V2_FIX */
 			mbhc->hphlocp_cnt = 0;
 		else
 			mbhc->hphrocp_cnt = 0;
@@ -87,8 +87,18 @@ static void wcd_program_hs_vref(struct wcd_mbhc *mbhc)
 	struct snd_soc_component *component = mbhc->component;
 	u32 reg_val;
 
+	if (!mbhc->mbhc_cfg || !mbhc->mbhc_cfg->calibration) {
+		dev_err(component->dev, "%s: calibration data is NULL\n",
+			__func__);
+		return;
+	}
 	plug_type_cfg = WCD_MBHC_CAL_PLUG_TYPE_PTR(
 				mbhc->mbhc_cfg->calibration);
+	if (plug_type_cfg->v_hs_max < HS_VREF_MIN_VAL) {
+		dev_err(component->dev, "%s: invalid v_hs_max %d\n",
+			__func__, plug_type_cfg->v_hs_max);
+		return;
+	}
 	reg_val = ((plug_type_cfg->v_hs_max - HS_VREF_MIN_VAL) / 100);
 
 	dev_dbg(component->dev, "%s: reg_val  = %x\n",
@@ -215,10 +225,15 @@ static int wcd_event_notify(struct notifier_block *self, unsigned long val,
 {
 	struct wcd_mbhc *mbhc = (struct wcd_mbhc *)data;
 	enum wcd_notify_event event = (enum wcd_notify_event)val;
-	struct snd_soc_component *component = mbhc->component;
+	struct snd_soc_component *component;
 	bool micbias2 = false;
 	bool micbias1 = false;
 	u8 fsm_en = 0;
+
+	if (!mbhc || !mbhc->component)
+		return -EINVAL;
+
+	component = mbhc->component;
 
 	pr_debug("%s: event %s (%d)\n", __func__,
 		 wcd_mbhc_get_event_string(event), event);
@@ -795,7 +810,7 @@ void wcd_mbhc_elec_hs_report_unplug(struct wcd_mbhc *mbhc)
 	if (wcd_cancel_btn_work(mbhc))
 		pr_debug("%s: button press is canceled\n", __func__);
 	/* cancel correct work function */
-	if (mbhc->mbhc_fn->wcd_cancel_hs_detect_plug)
+	if (mbhc->mbhc_fn && mbhc->mbhc_fn->wcd_cancel_hs_detect_plug)
 		mbhc->mbhc_fn->wcd_cancel_hs_detect_plug(mbhc,
 						&mbhc->correct_plug_swch);
 	else
@@ -868,6 +883,7 @@ void wcd_mbhc_find_plug_and_report(struct wcd_mbhc *mbhc,
 #endif /* CONFIG_AUDIO_QGKI */
 	} else if (plug_type == MBHC_PLUG_TYPE_HEADSET) {
 		if (mbhc->mbhc_cfg->enable_anc_mic_detect &&
+		    mbhc->mbhc_fn &&
 		    mbhc->mbhc_fn->wcd_mbhc_detect_anc_plug_type)
 			anc_mic_found =
 			mbhc->mbhc_fn->wcd_mbhc_detect_anc_plug_type(mbhc);
@@ -971,7 +987,7 @@ static void wcd_mbhc_swch_irq_handler(struct wcd_mbhc *mbhc)
 
 	pr_debug("%s: mbhc->current_plug: %d detection_type: %d\n", __func__,
 			mbhc->current_plug, detection_type);
-	if (mbhc->mbhc_fn->wcd_cancel_hs_detect_plug)
+	if (mbhc->mbhc_fn && mbhc->mbhc_fn->wcd_cancel_hs_detect_plug)
 		mbhc->mbhc_fn->wcd_cancel_hs_detect_plug(mbhc,
 						&mbhc->correct_plug_swch);
 	else
@@ -1020,7 +1036,8 @@ static void wcd_mbhc_swch_irq_handler(struct wcd_mbhc *mbhc)
 		mbhc->btn_press_intr = false;
 		mbhc->is_btn_press = false;
 		mbhc->mbhc_cfg->flip_switch = false;
-		if (mbhc->mbhc_fn)
+		if (mbhc->mbhc_fn &&
+		    mbhc->mbhc_fn->wcd_mbhc_detect_plug_type)
 			mbhc->mbhc_fn->wcd_mbhc_detect_plug_type(mbhc);
 	} else if ((mbhc->current_plug != MBHC_PLUG_TYPE_NONE)
 			&& !detection_type) {
@@ -1203,6 +1220,9 @@ static bool wcd_mbhc_fw_validate(const void *data, size_t size)
 	struct wcd_mbhc_btn_detect_cfg *btn_cfg;
 	struct firmware_cal fw;
 
+	if (!data)
+		return false;
+
 	fw.data = (void *)data;
 	fw.size = size;
 
@@ -1226,6 +1246,9 @@ static irqreturn_t wcd_mbhc_btn_press_handler(int irq, void *data)
 	struct wcd_mbhc *mbhc = data;
 	int mask;
 	unsigned long msec_val;
+
+	if (!mbhc)
+		return IRQ_NONE;
 
 	pr_debug("%s: enter\n", __func__);
 	complete(&mbhc->btn_press_compl);
@@ -1276,6 +1299,9 @@ static irqreturn_t wcd_mbhc_release_handler(int irq, void *data)
 {
 	struct wcd_mbhc *mbhc = data;
 	int ret;
+
+	if (!mbhc)
+		return IRQ_NONE;
 
 	pr_debug("%s: enter\n", __func__);
 	WCD_MBHC_RSC_LOCK(mbhc);
@@ -1526,7 +1552,7 @@ static void wcd_mbhc_fw_read(struct work_struct *work)
 	struct delayed_work *dwork;
 	struct wcd_mbhc *mbhc;
 	struct snd_soc_component *component;
-	const struct firmware *fw;
+	const struct firmware *fw = NULL;
 	struct firmware_cal *fw_data = NULL;
 	int ret = -1, retry = 0;
 	bool use_default_cal = false;
@@ -1743,6 +1769,8 @@ int wcd_mbhc_start(struct wcd_mbhc *mbhc, struct wcd_mbhc_config *mbhc_cfg)
 		return -EINVAL;
 
 	component = mbhc->component;
+	if (!component || !component->card || !component->card->dev)
+		return -EINVAL;
 	card = component->card;
 
 	/* update the mbhc config */
@@ -1769,6 +1797,10 @@ int wcd_mbhc_start(struct wcd_mbhc *mbhc, struct wcd_mbhc_config *mbhc_cfg)
 		dev_dbg(mbhc->component->dev, "%s: usbc analog enabled\n",
 				__func__);
 		mbhc->swap_thr = GND_MIC_USBC_SWAP_THRESHOLD;
+		if (mbhc->fsa_np) {
+			of_node_put(mbhc->fsa_np);
+			mbhc->fsa_np = NULL;
+		}
 		mbhc->fsa_np = of_parse_phandle(card->dev->of_node,
 				"fsa4480-i2c-handle", 0);
 		if (!mbhc->fsa_np) {
@@ -1863,12 +1895,16 @@ int wcd_mbhc_init(struct wcd_mbhc *mbhc, struct snd_soc_component *component,
 	int hph_swh = 0;
 	int gnd_swh = 0;
 	u32 hph_moist_config[3];
-	struct snd_soc_card *card = component->card;
+	struct snd_soc_card *card;
 	const char *hph_switch = "qcom,msm-mbhc-hphl-swh";
 	const char *gnd_switch = "qcom,msm-mbhc-gnd-swh";
 	const char *hs_thre = "qcom,msm-mbhc-hs-mic-max-threshold-mv";
 	const char *hph_thre = "qcom,msm-mbhc-hs-mic-min-threshold-mv";
 
+	if (!mbhc || !component || !component->card || !component->card->dev)
+		return -EINVAL;
+
+	card = component->card;
 	pr_debug("%s: enter\n", __func__);
 
 	ret = of_property_read_u32(card->dev->of_node, hph_switch, &hph_swh);
@@ -2020,6 +2056,7 @@ int wcd_mbhc_init(struct wcd_mbhc *mbhc, struct snd_soc_component *component,
 	    !mbhc->mbhc_fn->wcd_mbhc_detect_plug_type ||
 	    !mbhc->mbhc_fn->wcd_cancel_hs_detect_plug) {
 		pr_err("%s: mbhc function pointer is NULL\n", __func__);
+		ret = -EINVAL;
 		goto err_mbhc_sw_irq;
 	}
 	ret = mbhc->mbhc_cb->request_irq(component,
@@ -2131,28 +2168,44 @@ EXPORT_SYMBOL(wcd_mbhc_init);
 
 void wcd_mbhc_deinit(struct wcd_mbhc *mbhc)
 {
-	struct snd_soc_component *component = mbhc->component;
+	struct snd_soc_component *component;
 
-	mbhc->mbhc_cb->free_irq(component, mbhc->intr_ids->mbhc_sw_intr, mbhc);
-	mbhc->mbhc_cb->free_irq(component, mbhc->intr_ids->mbhc_btn_press_intr,
-				mbhc);
-	mbhc->mbhc_cb->free_irq(component,
-				mbhc->intr_ids->mbhc_btn_release_intr,
-				mbhc);
-	mbhc->mbhc_cb->free_irq(component, mbhc->intr_ids->mbhc_hs_ins_intr,
-				mbhc);
-	mbhc->mbhc_cb->free_irq(component, mbhc->intr_ids->mbhc_hs_rem_intr,
-				mbhc);
-	mbhc->mbhc_cb->free_irq(component, mbhc->intr_ids->hph_left_ocp, mbhc);
-	mbhc->mbhc_cb->free_irq(component, mbhc->intr_ids->hph_right_ocp, mbhc);
+	if (!mbhc)
+		return;
+
+	component = mbhc->component;
+	mbhc->deinit_in_progress = true;
+	if (mbhc->mbhc_cb && mbhc->mbhc_cb->free_irq && mbhc->intr_ids) {
+		mbhc->mbhc_cb->free_irq(component, mbhc->intr_ids->mbhc_sw_intr,
+					mbhc);
+		mbhc->mbhc_cb->free_irq(component,
+					mbhc->intr_ids->mbhc_btn_press_intr,
+					mbhc);
+		mbhc->mbhc_cb->free_irq(component,
+					mbhc->intr_ids->mbhc_btn_release_intr,
+					mbhc);
+		mbhc->mbhc_cb->free_irq(component,
+					mbhc->intr_ids->mbhc_hs_ins_intr,
+					mbhc);
+		mbhc->mbhc_cb->free_irq(component,
+					mbhc->intr_ids->mbhc_hs_rem_intr,
+					mbhc);
+		mbhc->mbhc_cb->free_irq(component,
+					mbhc->intr_ids->hph_left_ocp, mbhc);
+		mbhc->mbhc_cb->free_irq(component,
+					mbhc->intr_ids->hph_right_ocp, mbhc);
+	}
 	if (mbhc->mbhc_cb && mbhc->mbhc_cb->register_notifier)
 		mbhc->mbhc_cb->register_notifier(mbhc, &mbhc->nblock, false);
-	if (mbhc->mbhc_fn->wcd_cancel_hs_detect_plug) {
+	if (mbhc->mbhc_fn && mbhc->mbhc_fn->wcd_cancel_hs_detect_plug) {
 		WCD_MBHC_RSC_LOCK(mbhc);
 		mbhc->mbhc_fn->wcd_cancel_hs_detect_plug(mbhc,
 					&mbhc->correct_plug_swch);
 		WCD_MBHC_RSC_UNLOCK(mbhc);
 	}
+	if (mbhc->mbhc_cb && mbhc->mbhc_cb->lock_sleep)
+		wcd_cancel_btn_work(mbhc);
+	cancel_delayed_work_sync(&mbhc->mbhc_firmware_dwork);
 	mutex_destroy(&mbhc->codec_resource_lock);
 }
 EXPORT_SYMBOL(wcd_mbhc_deinit);
