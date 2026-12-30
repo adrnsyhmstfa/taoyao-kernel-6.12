@@ -2037,7 +2037,7 @@ static int msm_dai_q6_power_mode_put(struct snd_kcontrol *kcontrol,
 static int msm_dai_q6_power_mode_get(struct snd_kcontrol *kcontrol,
 				      struct snd_ctl_elem_value *ucontrol)
 {
-	int value;
+	int value = 0;
 	u16 port_id = (u16)kcontrol->private_value;
 
 	afe_get_power_mode_cfg(port_id, &value);
@@ -2113,7 +2113,7 @@ static int msm_dai_q6_island_mode_put(struct snd_kcontrol *kcontrol,
 static int msm_dai_q6_island_mode_get(struct snd_kcontrol *kcontrol,
 				      struct snd_ctl_elem_value *ucontrol)
 {
-	int value;
+	int value = 0;
 	u16 port_id = (u16)kcontrol->private_value;
 
 	afe_get_island_mode_cfg(port_id, &value);
@@ -2264,8 +2264,11 @@ static int msm_dai_q6_aux_pcm_probe(struct snd_soc_dai *dai)
 
 	msm_dai_q6_set_dai_id(dai);
 	dai_data = dev_get_drvdata(dai->dev);
+	if (!dai_data)
+		return -EINVAL;
 
-	if (dai_data->is_island_dai)
+	if (dai_data->is_island_dai && dai->component &&
+	    dai->component->card && dai->component->card->snd_card)
 		rc = msm_dai_q6_add_island_mx_ctls(
 						dai->component->card->snd_card,
 						dai->name, dai_data->tx_pid,
@@ -2624,6 +2627,8 @@ static void msm_dai_q6_spdif_process_event(uint32_t opcode, uint32_t token,
 
 	evt = (struct msm_dai_q6_spdif_event_msg *)payload;
 	dai_data = (struct msm_dai_q6_spdif_dai_data *)private_data;
+	if (!evt || !dai_data)
+		return;
 
 	preemph_old = GET_PREEMPH(dai_data->fmt_event.channel_status[0]);
 	preemph_new = GET_PREEMPH(evt->fmt_event.channel_status[0]);
@@ -2754,7 +2759,7 @@ static ssize_t msm_dai_q6_spdif_sysfs_rda_audio_state(struct device *dev,
 		return -EINVAL;
 	}
 
-	ret = snprintf(buf, MSM_DAI_SYSFS_ENTRY_MAX_LEN, "%d\n",
+	ret = scnprintf(buf, MSM_DAI_SYSFS_ENTRY_MAX_LEN, "%d\n",
 		dai_data->fmt_event.status);
 	pr_debug("%s: '%d'\n", __func__, dai_data->fmt_event.status);
 
@@ -2772,7 +2777,7 @@ static ssize_t msm_dai_q6_spdif_sysfs_rda_audio_format(struct device *dev,
 		return -EINVAL;
 	}
 
-	ret = snprintf(buf, MSM_DAI_SYSFS_ENTRY_MAX_LEN, "%d\n",
+	ret = scnprintf(buf, MSM_DAI_SYSFS_ENTRY_MAX_LEN, "%d\n",
 		dai_data->fmt_event.data_format);
 	pr_debug("%s: '%d'\n", __func__, dai_data->fmt_event.data_format);
 
@@ -2790,7 +2795,7 @@ static ssize_t msm_dai_q6_spdif_sysfs_rda_audio_rate(struct device *dev,
 		return -EINVAL;
 	}
 
-	ret = snprintf(buf, MSM_DAI_SYSFS_ENTRY_MAX_LEN, "%d\n",
+	ret = scnprintf(buf, MSM_DAI_SYSFS_ENTRY_MAX_LEN, "%d\n",
 		dai_data->fmt_event.sample_rate);
 	pr_debug("%s: '%d'\n", __func__, dai_data->fmt_event.sample_rate);
 
@@ -2811,7 +2816,7 @@ static ssize_t msm_dai_q6_spdif_sysfs_rda_audio_preemph(struct device *dev,
 
 	preemph = GET_PREEMPH(dai_data->fmt_event.channel_status[0]);
 
-	ret = snprintf(buf, MSM_DAI_SYSFS_ENTRY_MAX_LEN, "%d\n", preemph);
+	ret = scnprintf(buf, MSM_DAI_SYSFS_ENTRY_MAX_LEN, "%d\n", preemph);
 	pr_debug("%s: '%d'\n", __func__, preemph);
 
 	return ret;
@@ -2874,8 +2879,9 @@ static int msm_dai_q6_spdif_dai_probe(struct snd_soc_dai *dai)
 		pr_err("%s: dai not found!!\n", __func__);
 		return -EINVAL;
 	}
-	if (!dai->dev) {
-		pr_err("%s: Invalid params dai dev\n", __func__);
+	if (!dai->dev || !dai->component || !dai->component->card ||
+	    !dai->component->card->snd_card) {
+		pr_err("%s: Invalid params dai dev or card\n", __func__);
 		return -EINVAL;
 	}
 
@@ -2968,6 +2974,8 @@ static int msm_dai_q6_spdif_dai_remove(struct snd_soc_dai *dai)
 	int rc;
 
 	dai_data = dev_get_drvdata(dai->dev);
+	if (!dai_data)
+		return 0;
 
 	/* If AFE port is still up, close it */
 	if (test_bit(STATUS_PORT_STARTED, dai_data->status_mask)) {
@@ -2989,6 +2997,7 @@ static int msm_dai_q6_spdif_dai_remove(struct snd_soc_dai *dai)
 
 	msm_dai_q6_spdif_sysfs_remove(dai, dai_data);
 
+	dev_set_drvdata(dai->dev, NULL);
 	kfree(dai_data);
 
 	return 0;
@@ -3205,10 +3214,9 @@ static int msm_dai_q6_cdc_hw_params(struct snd_pcm_hw_params *params,
 		dai_data->port_config.i2s.mono_stereo = MSM_AFE_MONO;
 		break;
 	default:
-		return -EINVAL;
 		pr_err("%s: err channels %d\n",
 			__func__, dai_data->channels);
-		break;
+		return -EINVAL;
 	}
 
 	switch (params_format(params)) {
@@ -3255,6 +3263,9 @@ static int msm_dai_q6_i2s_hw_params(struct snd_pcm_hw_params *params,
 	struct msm_dai_q6_dai_data *dai_data = dev_get_drvdata(dai->dev);
 	struct msm_i2s_data *i2s_pdata =
 			(struct msm_i2s_data *) dai->dev->platform_data;
+
+	if (!dai_data || !i2s_pdata)
+		return -EINVAL;
 
 	dai_data->channels = params_channels(params);
 	if (num_of_bits_set(i2s_pdata->sd_lines) == 1) {
@@ -3729,6 +3740,35 @@ static int msm_dai_q6_cal_info_get(struct snd_kcontrol *kcontrol,
 {
 	struct msm_dai_q6_dai_data *dai_data = kcontrol->private_data;
 
+	if (!dai_data)
+		return -EINVAL;
+	ucontrol->value.integer.value[0] = dai_data->cal_mode;
+	return 0;
+}
+
+static int msm_dai_q6_cdc_dma_cal_info_put(struct snd_kcontrol *kcontrol,
+					   struct snd_ctl_elem_value *ucontrol)
+{
+	struct msm_dai_q6_cdc_dma_dai_data *dai_data = kcontrol->private_data;
+	u16 port_id = ((struct soc_enum *)kcontrol->private_value)->reg;
+
+	if (!dai_data)
+		return -EINVAL;
+	dai_data->cal_mode = ucontrol->value.integer.value[0];
+	pr_debug("%s: setting cdc_dma cal_mode to %d\n",
+		 __func__, dai_data->cal_mode);
+	afe_set_cal_mode(port_id, dai_data->cal_mode);
+
+	return 0;
+}
+
+static int msm_dai_q6_cdc_dma_cal_info_get(struct snd_kcontrol *kcontrol,
+					   struct snd_ctl_elem_value *ucontrol)
+{
+	struct msm_dai_q6_cdc_dma_dai_data *dai_data = kcontrol->private_data;
+
+	if (!dai_data)
+		return -EINVAL;
 	ucontrol->value.integer.value[0] = dai_data->cal_mode;
 	return 0;
 }
@@ -4156,6 +4196,11 @@ static int msm_dai_q6_tws_channel_mode_put(struct snd_kcontrol *kcontrol,
 		goto exit;
 
 	if (format == ENC_FMT_APTX || format == ENC_FMT_APTX_ADAPTIVE) {
+		if (ucontrol->value.integer.value[0] !=
+		    MSM_DAI_TWS_CHANNEL_MODE_ONE &&
+		    ucontrol->value.integer.value[0] !=
+		    MSM_DAI_TWS_CHANNEL_MODE_TWO)
+			return -EINVAL;
 		if (test_bit(STATUS_PORT_STARTED, dai_data->status_mask)) {
 			ret = afe_set_tws_channel_mode(format,
 				dai->id, ucontrol->value.integer.value[0]);
@@ -4168,14 +4213,8 @@ static int msm_dai_q6_tws_channel_mode_put(struct snd_kcontrol *kcontrol,
 				__func__, dai_data->enc_config.mono_mode);
 			}
 		}
-		if (ucontrol->value.integer.value[0] ==
-			MSM_DAI_TWS_CHANNEL_MODE_ONE ||
-			ucontrol->value.integer.value[0] ==
-			MSM_DAI_TWS_CHANNEL_MODE_TWO)
-			dai_data->enc_config.mono_mode =
-				ucontrol->value.integer.value[0];
-		else
-			return -EINVAL;
+		dai_data->enc_config.mono_mode =
+			ucontrol->value.integer.value[0];
 	}
 exit:
 	return ret;
@@ -4217,6 +4256,11 @@ static int msm_dai_q6_lc3_channel_mode_put(struct snd_kcontrol *kcontrol,
 		goto exit;
 
 	if (format == ENC_FMT_LC3) {
+		if (ucontrol->value.integer.value[0] !=
+		    MSM_DAI_LC3_CHANNEL_MODE_ONE &&
+		    ucontrol->value.integer.value[0] !=
+		    MSM_DAI_LC3_CHANNEL_MODE_TWO)
+			return -EINVAL;
 		if (test_bit(STATUS_PORT_STARTED, dai_data->status_mask)) {
 			ret = afe_set_lc3_channel_mode(format,
 				dai->id, ucontrol->value.integer.value[0]);
@@ -4229,14 +4273,8 @@ static int msm_dai_q6_lc3_channel_mode_put(struct snd_kcontrol *kcontrol,
 				__func__, dai_data->enc_config.lc3_mono_mode);
 			}
 		}
-		if (ucontrol->value.integer.value[0] ==
-			MSM_DAI_LC3_CHANNEL_MODE_ONE ||
-			ucontrol->value.integer.value[0] ==
-			MSM_DAI_LC3_CHANNEL_MODE_TWO)
-			dai_data->enc_config.lc3_mono_mode =
-				ucontrol->value.integer.value[0];
-		else
-			return -EINVAL;
+		dai_data->enc_config.lc3_mono_mode =
+			ucontrol->value.integer.value[0];
 	}
 exit:
 	return ret;
@@ -4797,7 +4835,13 @@ static int msm_dai_q6_slim_rx_drift_get(struct snd_kcontrol *kcontrol,
 	int ret = -EINVAL;
 	struct afe_param_id_dev_timing_stats timing_stats;
 	struct snd_soc_dai *dai = kcontrol->private_data;
-	struct msm_dai_q6_dai_data *dai_data = dev_get_drvdata(dai->dev);
+	struct msm_dai_q6_dai_data *dai_data;
+
+	if (!dai || !dai->dev)
+		goto done;
+	dai_data = dev_get_drvdata(dai->dev);
+	if (!dai_data)
+		goto done;
 
 	if (!test_bit(STATUS_PORT_STARTED, dai_data->status_mask)) {
 		pr_debug("%s: afe port not started. dai_data->status_mask = %ld\n",
@@ -5105,6 +5149,8 @@ static int msm_dai_q6_dai_remove(struct snd_soc_dai *dai)
 	int rc;
 
 	dai_data = dev_get_drvdata(dai->dev);
+	if (!dai_data)
+		return 0;
 
 	/* If AFE port is still up, close it */
 	if (test_bit(STATUS_PORT_STARTED, dai_data->status_mask)) {
@@ -5114,6 +5160,7 @@ static int msm_dai_q6_dai_remove(struct snd_soc_dai *dai)
 			dev_err(dai->dev, "fail to close AFE port\n");
 		clear_bit(STATUS_PORT_STARTED, dai_data->status_mask);
 	}
+	dev_set_drvdata(dai->dev, NULL);
 	kfree(dai_data);
 
 	return 0;
@@ -5685,6 +5732,7 @@ static int msm_auxpcm_dev_probe(struct platform_device *pdev)
 	} else {
 		dev_err(&pdev->dev, "%s: invalid DT intf name %s\n",
 			__func__, intf_name);
+		rc = -EINVAL;
 		goto fail_invalid_intf;
 	}
 	rc = of_property_read_u32(pdev->dev.of_node,
@@ -5712,6 +5760,9 @@ static int msm_auxpcm_dev_probe(struct platform_device *pdev)
 	return rc;
 
 fail_reg_dai:
+	dev_set_drvdata(&pdev->dev, NULL);
+	pdev->dev.platform_data = NULL;
+	mutex_destroy(&dai_data->rlock);
 fail_invalid_intf:
 fail_nodev_intf:
 fail_invalid_dt1:
@@ -5752,7 +5803,7 @@ static const struct of_device_id msm_auxpcm_dev_dt_match[] = {
 };
 
 
-static struct platform_driver msm_auxpcm_dev_driver = {
+static struct platform_driver __maybe_unused msm_auxpcm_dev_driver = {
 	.probe  = msm_auxpcm_dev_probe,
 	.remove = msm_auxpcm_dev_remove,
 	.driver = {
@@ -6169,6 +6220,9 @@ static int msm_dai_q6_dai_mi2s_probe(struct snd_soc_dai *dai)
 	const struct snd_kcontrol_new *vi_feed_ctrl = NULL;
 	u16 dai_id = 0;
 
+	if (!mi2s_dai_data || !mi2s_pdata || !dai->component ||
+	    !dai->component->card || !dai->component->card->snd_card)
+		return -EINVAL;
 	dai->id = mi2s_pdata->intf_id;
 	if (mi2s_dai_data->mi2s_dai.mi2s_dai_data.port_config.i2s.channel_mode) {
 		if (dai->id == MSM_PRIM_MI2S_RX)
@@ -6246,6 +6300,9 @@ static int msm_dai_q6_dai_mi2s_remove(struct snd_soc_dai *dai)
 		dev_get_drvdata(dai->dev);
 	int rc;
 	bool rx_port_en = false;
+
+	if (!mi2s_dai_data)
+		return 0;
 
 	/* If AFE port is still up, close it */
 	if (strnstr(dev_name(dai->dev), "rx", strlen(dev_name(dai->dev)))
@@ -6706,10 +6763,13 @@ static void msm_dai_q6_mi2s_shutdown(struct snd_pcm_substream *substream,
 	 u16 port_id = 0;
 	int rc = 0;
 
+	if (!mi2s_dai_data)
+		return;
 	if (msm_mi2s_get_port_id(dai->id, substream->stream,
 				 &port_id) != 0) {
 		dev_err(dai->dev, "%s: Invalid Port ID 0x%x\n",
 				__func__, port_id);
+		return;
 	}
 
 	dev_dbg(dai->dev, "%s: closing afe port id = 0x%x\n",
@@ -7804,11 +7864,15 @@ static int msm_dai_q6_meta_mi2s_hw_params(struct snd_pcm_substream *substream,
 				port_cfg->member_port_id[idx] =
 					AFE_PORT_ID_INVALID;
 			} else {
+				u16 member_ch = msm_dai_q6_mi2s_get_num_channels(
+					port_cfg->member_port_channel_mode[idx]);
+
 				port_cfg->member_port_id[idx] =
 					dai_data->member_port_id[idx];
-				channels_left -=
-					msm_dai_q6_mi2s_get_num_channels(
-					port_cfg->member_port_channel_mode[idx]);
+				if (channels_left > member_ch)
+					channels_left -= member_ch;
+				else
+					channels_left = 0;
 			}
 		}
 	}
@@ -7904,10 +7968,13 @@ static void msm_dai_q6_meta_mi2s_shutdown(struct snd_pcm_substream *substream,
 	u16 port_id = 0;
 	int rc = 0;
 
+	if (!dai_data)
+		return;
 	if (msm_meta_mi2s_get_port_id(dai->id, substream->stream,
 				 &port_id) != 0) {
 		dev_err(dai->dev, "%s: Invalid Port ID 0x%x\n",
 			__func__, port_id);
+		return;
 	}
 
 	dev_dbg(dai->dev, "%s: closing afe port id = 0x%x\n",
@@ -8092,6 +8159,7 @@ static int msm_dai_q6_meta_mi2s_dev_probe(struct platform_device *pdev)
 		MAX_NUM_I2S_META_PORT_MEMBER_PORTS) {
 		dev_err(&pdev->dev, "%s: num-members %d too large from DT file\n",
 			__func__, meta_mi2s_pdata->num_member_ports);
+		rc = -EINVAL;
 		goto free_pdata;
 	}
 
@@ -10696,12 +10764,12 @@ static int msm_pcm_afe_port_logging_ctl_put(struct snd_kcontrol *kcontrol,
 		pr_err("%s: AFE port logging setting for port 0x%x failed %d\n",
 			__func__, port_id, ret);
 
-	afe_port_logging_port_id = port_id;
 	port_idx = port_id - AFE_PORT_ID_TDM_PORT_RANGE_START;
 	if (port_idx < 0 || port_idx >= IDX_TDM_MAX) {
 		pr_err_ratelimited("%s: port_idx = %d\n", __func__, port_idx);
 		return -EINVAL;
 	}
+	afe_port_logging_port_id = port_id;
 	afe_port_logging_item[port_idx] = ucontrol->value.integer.value[1];
 
 	return ret;
@@ -10725,11 +10793,10 @@ static int msm_pcm_add_afe_port_logging_control(struct snd_soc_dai *dai)
 	knew->put = msm_pcm_afe_port_logging_ctl_put;
 	knew->name = afe_port_logging_ctl_name;
 	knew->private_value = dai->id;
-	kctl = snd_ctl_new1(knew, knew);
-	if (!kctl) {
-		kfree(knew);
+	kctl = snd_ctl_new1(knew, NULL);
+	kfree(knew);
+	if (!kctl)
 		return -ENOMEM;
-	}
 
 	rc = snd_ctl_add(dai->component->card->snd_card, kctl);
 	if (rc < 0)
@@ -10871,11 +10938,10 @@ static int msm_pcm_add_afe_dyn_mclk_control(struct snd_soc_dai *dai)
 	knew->put = msm_pcm_afe_dyn_mclk_ctl_put;
 	knew->name = afe_dyn_mclk_ctl_name;
 	knew->private_value = dai->id;
-	kctl = snd_ctl_new1(knew, knew);
-	if (!kctl) {
-		kfree(knew);
+	kctl = snd_ctl_new1(knew, NULL);
+	kfree(knew);
+	if (!kctl)
 		return -ENOMEM;
-	}
 
 	rc = snd_ctl_add(dai->component->card->snd_card, kctl);
 	if (rc < 0)
@@ -10967,11 +11033,10 @@ static int msm_pcm_add_afe_port_limiter_control(struct snd_soc_dai *dai)
 	knew->put = msm_pcm_afe_limiter_param_ctl_put;
 	knew->name = afe_port_limiter_ctl_name;
 	knew->private_value = dai->id;
-	kctl = snd_ctl_new1(knew, knew);
-	if (!kctl) {
-		kfree(knew);
+	kctl = snd_ctl_new1(knew, NULL);
+	kfree(knew);
+	if (!kctl)
 		return -ENOMEM;
-	}
 
 	rc = snd_ctl_add(dai->component->card->snd_card, kctl);
 	if (rc < 0)
@@ -10994,6 +11059,11 @@ static int msm_dai_q6_dai_tdm_probe(struct snd_soc_dai *dai)
 	const struct snd_kcontrol_new *header_ctrl = NULL;
 
 	tdm_dai_data = dev_get_drvdata(dai->dev);
+	if (!tdm_dai_data || !dai->component || !dai->component->card ||
+	    !dai->component->card->snd_card) {
+		rc = -EINVAL;
+		goto rtn;
+	}
 
 	msm_dai_q6_set_dai_id(dai);
 
@@ -11118,9 +11188,13 @@ static int msm_dai_q6_dai_tdm_remove(struct snd_soc_dai *dai)
 	int rc = 0;
 	struct msm_dai_q6_tdm_dai_data *tdm_dai_data =
 		dev_get_drvdata(dai->dev);
-	u16 group_id = tdm_dai_data->group_cfg.tdm_cfg.group_id;
+	u16 group_id;
 	int group_idx = 0;
 	atomic_t *group_ref = NULL;
+
+	if (!tdm_dai_data)
+		return 0;
+	group_id = tdm_dai_data->group_cfg.tdm_cfg.group_id;
 
 	group_idx = msm_dai_q6_get_group_idx(dai->id);
 	if (group_idx < 0) {
@@ -11129,6 +11203,7 @@ static int msm_dai_q6_dai_tdm_remove(struct snd_soc_dai *dai)
 		return -EINVAL;
 	}
 
+	mutex_lock(&tdm_mutex);
 	group_ref = &tdm_group_ref[group_idx];
 
 	/* If AFE port is still up, close it */
@@ -11138,11 +11213,10 @@ static int msm_dai_q6_dai_tdm_remove(struct snd_soc_dai *dai)
 			dev_err(dai->dev, "%s: fail to close AFE port 0x%x\n",
 				__func__, dai->id);
 		}
-		atomic_dec(group_ref);
 		clear_bit(STATUS_PORT_STARTED,
 			  tdm_dai_data->status_mask);
 
-		if (atomic_read(group_ref) == 0) {
+		if (atomic_dec_if_positive(group_ref) == 0) {
 			rc = afe_port_group_enable(group_id,
 				NULL, false, NULL);
 			if (rc < 0) {
@@ -11160,6 +11234,7 @@ static int msm_dai_q6_dai_tdm_remove(struct snd_soc_dai *dai)
 			}
 		}
 	}
+	mutex_unlock(&tdm_mutex);
 
 	return 0;
 }
@@ -15071,6 +15146,10 @@ static int msm_dai_q6_tdm_dev_probe(struct platform_device *pdev)
 
 	/* TDM CFG */
 	tdm_parent_node = of_get_parent(pdev->dev.of_node);
+	if (!tdm_parent_node) {
+		rc = -EINVAL;
+		goto free_dai_data;
+	}
 	rc = of_property_read_u32(tdm_parent_node,
 		"qcom,msm-cpudai-tdm-sync-mode",
 		(u32 *)&dai_data->port_cfg.tdm.sync_mode);
@@ -15125,6 +15204,8 @@ static int msm_dai_q6_tdm_dev_probe(struct platform_device *pdev)
 	}
 	dev_dbg(&pdev->dev, "%s: Data Delay from DT file 0x%x\n",
 		__func__, dai_data->port_cfg.tdm.ctrl_sync_data_delay);
+	of_node_put(tdm_parent_node);
+	tdm_parent_node = NULL;
 
 	/* TDM CFG -- set default */
 	dai_data->port_cfg.tdm.data_format = AFE_LINEAR_PCM_DATA;
@@ -15238,6 +15319,7 @@ static int msm_dai_q6_tdm_dev_probe(struct platform_device *pdev)
 
 err_register:
 free_dai_data:
+	of_node_put(tdm_parent_node);
 	kfree(dai_data);
 rtn:
 	return rc;
@@ -15374,6 +15456,9 @@ static int msm_dai_q6_dai_cdc_dma_probe(struct snd_soc_dai *dai)
 
 	msm_dai_q6_set_dai_id(dai);
 	dai_data = dev_get_drvdata(dai->dev);
+	if (!dai_data || !dai->component || !dai->component->card ||
+	    !dai->component->card->snd_card)
+		return -EINVAL;
 
 	switch (dai->id) {
 	case AFE_PORT_ID_WSA_CODEC_DMA_TX_0:
@@ -16393,7 +16478,9 @@ dai_q6_mi2s_drv_fail:
 dai_q6_dev_fail:
 	platform_driver_unregister(&msm_dai_q6);
 dai_q6_fail:
+#ifndef CONFIG_AUXPCM_DISABLE
 	platform_driver_unregister(&msm_auxpcm_dev_driver);
+#endif
 	return rc;
 }
 
@@ -16409,7 +16496,9 @@ void msm_dai_q6_exit(void)
 	platform_driver_unregister(&msm_dai_q6_mi2s_driver);
 	platform_driver_unregister(&msm_dai_q6_dev);
 	platform_driver_unregister(&msm_dai_q6);
+#ifndef CONFIG_AUXPCM_DISABLE
 	platform_driver_unregister(&msm_auxpcm_dev_driver);
+#endif
 }
 
 /* Module information */
