@@ -176,6 +176,9 @@ static int msm_pcm_capture_copy(struct snd_pcm_substream *substream,
 	struct dtmf_drv_info *prtd = runtime->private_data;
 	unsigned long dsp_flags = 0;
 
+	if (!prtd)
+		return -EINVAL;
+
 	ret = wait_event_interruptible_timeout(prtd->out_wait,
 				(!list_empty(&prtd->out_queue)),
 				1 * HZ);
@@ -183,6 +186,10 @@ static int msm_pcm_capture_copy(struct snd_pcm_substream *substream,
 	if (ret > 0) {
 		if (fbytes <= DTMF_PKT_SIZE) {
 			spin_lock_irqsave(&prtd->dsp_lock, dsp_flags);
+			if (list_empty(&prtd->out_queue)) {
+				spin_unlock_irqrestore(&prtd->dsp_lock, dsp_flags);
+				return -EAGAIN;
+			}
 			buf_node = list_first_entry(&prtd->out_queue,
 					struct dtmf_buf_node, list);
 			list_del(&buf_node->list);
@@ -284,7 +291,8 @@ static int msm_pcm_close(struct snd_soc_component *component,
 		mutex_lock(&prtd->lock);
 		wake_up(&prtd->out_wait);
 
-		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE &&
+		    prtd->capture_instance > 0)
 			prtd->capture_instance--;
 
 		if (!prtd->capture_instance) {
@@ -299,7 +307,10 @@ static int msm_pcm_close(struct snd_soc_component *component,
 			c_substream = prtd->capture_substream;
 			if (c_substream == NULL) {
 				pr_debug("c_substream is NULL\n");
+				runtime->private_data = NULL;
 				mutex_unlock(&prtd->lock);
+				mutex_destroy(&prtd->lock);
+				kfree(prtd);
 				return -EINVAL;
 			}
 
@@ -335,8 +346,13 @@ static int msm_pcm_close(struct snd_soc_component *component,
 				c_dma_buf->area = NULL;
 			}
 		}
+		spin_lock_irqsave(&prtd->dsp_lock, dsp_flags);
 		prtd->capture_substream = NULL;
+		spin_unlock_irqrestore(&prtd->dsp_lock, dsp_flags);
+		runtime->private_data = NULL;
 		mutex_unlock(&prtd->lock);
+		mutex_destroy(&prtd->lock);
+		kfree(prtd);
 	}
 
 	return ret;
@@ -350,12 +366,34 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 	struct dtmf_drv_info *prtd = runtime->private_data;
 	struct snd_dma_buffer *dma_buf = &substream->dma_buffer;
 	struct dtmf_buf_node *buf_node = NULL;
+	struct list_head *ptr = NULL;
+	struct list_head *next = NULL;
+	unsigned long dsp_flags = 0;
 	int i = 0, offset = 0;
 	int ret = 0;
 
 	pr_debug("%s: DTMF\n", __func__);
+	if (!prtd)
+		return -EINVAL;
 	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
 		mutex_lock(&prtd->lock);
+		if (dma_buf->area != NULL) {
+			spin_lock_irqsave(&prtd->dsp_lock, dsp_flags);
+			list_for_each_safe(ptr, next, &prtd->out_queue) {
+				buf_node = list_entry(ptr, struct dtmf_buf_node, list);
+				list_del(&buf_node->list);
+			}
+			list_for_each_safe(ptr, next, &prtd->free_out_queue) {
+				buf_node = list_entry(ptr, struct dtmf_buf_node, list);
+				list_del(&buf_node->list);
+			}
+			spin_unlock_irqrestore(&prtd->dsp_lock, dsp_flags);
+			dma_free_coherent(substream->pcm->card->dev,
+					  dma_buf->bytes,
+					  dma_buf->area,
+					  dma_buf->addr);
+			dma_buf->area = NULL;
+		}
 		dma_buf->dev.type = SNDRV_DMA_TYPE_DEV;
 		dma_buf->dev.dev = substream->pcm->card->dev;
 		dma_buf->private_data = NULL;
@@ -372,6 +410,7 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 		dma_buf->bytes = runtime->hw.buffer_bytes_max;
 		memset(dma_buf->area, 0, runtime->hw.buffer_bytes_max);
 
+		spin_lock_irqsave(&prtd->dsp_lock, dsp_flags);
 		for (i = 0; i < DTMF_MAX_Q_LEN; i++) {
 			pr_debug("node =%d\n", i);
 			buf_node = (void *) dma_buf->area + offset;
@@ -379,6 +418,7 @@ static int msm_pcm_hw_params(struct snd_soc_component *component,
 				      &prtd->free_out_queue);
 			offset = offset + sizeof(struct dtmf_buf_node);
 		}
+		spin_unlock_irqrestore(&prtd->dsp_lock, dsp_flags);
 
 		snd_pcm_set_runtime_buffer(substream, &substream->dma_buffer);
 		mutex_unlock(&prtd->lock);
@@ -407,6 +447,8 @@ static int msm_pcm_prepare(struct snd_soc_component *component,
 	struct dtmf_drv_info *prtd = runtime->private_data;
 
 	pr_debug("%s: DTMF\n", __func__);
+	if (!prtd)
+		return -EINVAL;
 
 	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
 		mutex_lock(&prtd->lock);
@@ -437,7 +479,10 @@ static int msm_pcm_trigger(struct snd_soc_component *component,
 {
 	int ret = 0;
 	struct snd_pcm_runtime *runtime = substream->runtime;
-	struct dtmf_drv_info *prtd = runtime->private_data;
+	struct dtmf_drv_info *prtd = runtime ? runtime->private_data : NULL;
+
+	if (!prtd)
+		return -EINVAL;
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
