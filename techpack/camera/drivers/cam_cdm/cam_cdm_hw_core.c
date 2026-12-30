@@ -2185,7 +2185,7 @@ int cam_hw_cdm_deinit(void *hw_priv,
 static int cam_hw_cdm_component_bind(struct device *dev,
 	struct device *master_dev, void *data)
 {
-	int rc, i, j;
+	int rc, len = 0, i, j;
 	struct cam_hw_info *cdm_hw = NULL;
 	struct cam_hw_intf *cdm_hw_intf = NULL;
 	struct cam_cdm *cdm_core = NULL;
