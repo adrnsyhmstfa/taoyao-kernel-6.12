@@ -906,11 +906,11 @@ int cal_utils_alloc_cal(size_t data_size, void *data,
 	cal_block = get_matching_cal_block(cal_type,
 		data);
 	if (cal_block != NULL) {
+		cal_block->cma_mem = alloc_data->cal_data.cma_mem;
 		ret = unmap_memory(cal_type, cal_block);
 		if (ret < 0)
 			goto err;
-		ret = realloc_memory(cal_block, alloc_data->cal_data.cma_mem,
-				     alloc_data->cal_data.mem_handle);
+		ret = realloc_memory(cal_block);
 		if (ret < 0)
 			goto err;
 	} else {
