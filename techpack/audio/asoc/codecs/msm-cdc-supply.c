@@ -555,8 +555,8 @@ int msm_cdc_init_supplies_v2(struct device *dev,
 	int rc;
 	int i;
 
-	if (!dev || !cdc_vreg) {
-		pr_err("%s: device pointer or dce_vreg is NULL\n",
+	if (!dev || !cdc_vreg || !supplies) { /* COS17_R9_W1A_MSM_CDC_SUPPLY_FIX */
+		pr_err("%s: device pointer, cdc_vreg, or supplies is NULL\n",
 				__func__);
 		return -EINVAL;
 	}
@@ -648,8 +648,8 @@ int msm_cdc_get_power_supplies(struct device *dev,
 	struct cdc_regulator *cdc_reg;
 	int rc;
 
-	if (!dev) {
-		pr_err("%s: device pointer is NULL\n", __func__);
+	if (!dev || !cdc_vreg || !total_num_supplies) {
+		pr_err("%s: invalid supply output pointers\n", __func__);
 		return -EINVAL;
 	}
 	static_sup_cnt = of_property_count_strings(dev->of_node,
@@ -763,13 +763,14 @@ EXPORT_SYMBOL(msm_cdc_init_wcd_supply);
  */
 int msm_cdc_enable_wcd_supply(struct cdc_wcd_supply *cdc_supply, bool enable)
 {
-	struct snd_soc_component *component = cdc_supply->component;
+	struct snd_soc_component *component;
 	int rc;
 
-	if (!component) {
-		pr_err("%s: Component memory is NULL\n", __func__);
+	if (!cdc_supply || !cdc_supply->component || !cdc_supply->name) {
+		pr_err("%s: cdc_supply, component, or name is NULL\n", __func__);
 		return -EINVAL;
 	}
+	component = cdc_supply->component;
 
 	if (enable)
 		rc = snd_soc_dapm_force_enable_pin(
