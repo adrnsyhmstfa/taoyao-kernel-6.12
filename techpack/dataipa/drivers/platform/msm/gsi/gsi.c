@@ -1579,7 +1579,7 @@ int gsi_register_device(struct gsi_per_props *props, unsigned long *dev_hdl)
 		if (res)
 			GSIERR("failed to enable wake irq %u\n", props->irq);
 		else
-			GSIERR("GSI irq is wake enabled %u\n", props->irq);
+			pr_debug("gsi: GSI irq is wake enabled %u\n", props->irq);
 
 	} else {
 		GSIERR("do not support interrupt type %u\n", props->intr);
@@ -6013,12 +6013,12 @@ static int msm_gsi_probe(struct platform_device *pdev)
 	gsi_ctx->ipc_logbuf = ipc_log_context_create(GSI_IPC_LOG_PAGES,
 		"gsi", MINIDUMP_MASK);
 	if (gsi_ctx->ipc_logbuf == NULL)
-		GSIERR("failed to create IPC log, continue...\n");
+		pr_debug("gsi: failed to create IPC log, continue...\n");
 
 	result = of_property_read_u32(pdev->dev.of_node, "qcom,num-msi",
 			&gsi_ctx->msi.num);
 	if (result)
-		GSIERR("No MSIs configured\n");
+		pr_debug("gsi: No MSIs configured\n");
 	else {
 		if (gsi_ctx->msi.num > GSI_MAX_NUM_MSI) {
 			GSIERR("Num MSIs %u larger than max %u, normalizing\n",
