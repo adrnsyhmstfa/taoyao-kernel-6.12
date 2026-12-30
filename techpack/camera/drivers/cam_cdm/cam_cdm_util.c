@@ -188,6 +188,8 @@ struct cdm_prefetch_disable_event_cmd {
 
 uint32_t cdm_get_cmd_header_size(unsigned int command)
 {
+	if (command >= ARRAY_SIZE(CDMCmdHeaderSizes)) /* COS17_R10_W1B_CAM_CDM_UTIL_FIX */
+		return 0;
 	return CDMCmdHeaderSizes[command];
 }
 
@@ -323,7 +325,7 @@ uint32_t *cdm_write_indirect(uint32_t *pCmdBuffer, uint32_t indirectBufAddr,
 
 	pHeader->cmd = CAM_CDM_CMD_BUFF_INDIRECT;
 	pHeader->addr = indirectBufAddr;
-	pHeader->length = length - 1;
+	pHeader->length = length ? (length - 1) : 0;
 
 	pCmdBuffer += cdm_get_cmd_header_size(CAM_CDM_CMD_BUFF_INDIRECT);
 
@@ -337,6 +339,9 @@ void cdm_write_genirq(uint32_t *pCmdBuffer, uint32_t userdata,
 
 	CAM_DBG(CAM_CDM, "userdata 0x%x, fifo_idx %d",
 		userdata, fifo_idx);
+
+	if (fifo_idx >= 4)
+		return;
 
 	if (bit_wr_enable)
 		pHeader->reserved = (unsigned int)((fifo_idx << 1)
@@ -464,6 +469,10 @@ int cam_cdm_get_ioremap_from_base(uint32_t hw_base,
 {
 	int ret = -EINVAL, i;
 
+	if (!base_table || !device_base ||
+		base_array_size > CAM_SOC_MAX_BLOCK)
+		return -EINVAL;
+
 	for (i = 0; i < base_array_size; i++) {
 		if (base_table[i])
 			CAM_DBG(CAM_CDM, "In loop %d ioremap for %x addr=%x",
@@ -484,10 +493,11 @@ static int cam_cdm_util_reg_cont_write(void __iomem *base_addr,
 {
 	int ret = 0;
 	uint32_t *data;
+	uint32_t hdr_bytes = 4 * cdm_get_cmd_header_size(CAM_CDM_CMD_REG_CONT);
 	struct cdm_regcontinuous_cmd *reg_cont;
 
-	if ((cmd_buf_size < cdm_get_cmd_header_size(CAM_CDM_CMD_REG_CONT)) ||
-		(!base_addr)) {
+	if (!base_addr || !cmd_buf || !used_bytes ||
+		(cmd_buf_size < hdr_bytes)) {
 		CAM_ERR(CAM_CDM, "invalid base addr and data length  %d %pK",
 			cmd_buf_size, base_addr);
 		return -EINVAL;
@@ -495,9 +505,8 @@ static int cam_cdm_util_reg_cont_write(void __iomem *base_addr,
 
 	reg_cont = (struct cdm_regcontinuous_cmd *)cmd_buf;
 	if ((!reg_cont->count) || (reg_cont->count > 0x10000) ||
-		(((reg_cont->count * sizeof(uint32_t)) +
-			cdm_get_cmd_header_size(CAM_CDM_CMD_REG_CONT)) >
-			cmd_buf_size)) {
+		(((size_t)reg_cont->count * sizeof(uint32_t) +
+			hdr_bytes) > cmd_buf_size)) {
 		CAM_ERR(CAM_CDM, "buffer size %d is not sufficient for count%d",
 			cmd_buf_size, reg_cont->count);
 		return -EINVAL;
@@ -518,17 +527,18 @@ static int cam_cdm_util_reg_random_write(void __iomem *base_addr,
 	uint32_t i;
 	struct cdm_regrandom_cmd *reg_random;
 	uint32_t *data;
+	uint32_t hdr_bytes = 4 * cdm_get_cmd_header_size(CAM_CDM_CMD_REG_RANDOM);
 
-	if (!base_addr) {
+	if (!base_addr || !cmd_buf || !used_bytes ||
+		(cmd_buf_size < hdr_bytes)) {
 		CAM_ERR(CAM_CDM, "invalid base address");
 		return -EINVAL;
 	}
 
 	reg_random = (struct cdm_regrandom_cmd *) cmd_buf;
 	if ((!reg_random->count) || (reg_random->count > 0x10000) ||
-		(((reg_random->count * (sizeof(uint32_t) * 2)) +
-		cdm_get_cmd_header_size(CAM_CDM_CMD_REG_RANDOM)) >
-			cmd_buf_size)) {
+		(((size_t)reg_random->count * (sizeof(uint32_t) * 2) +
+			hdr_bytes) > cmd_buf_size)) {
 		CAM_ERR(CAM_CDM, "invalid reg_count  %d cmd_buf_size %d",
 			reg_random->count, cmd_buf_size);
 		return -EINVAL;
@@ -556,10 +566,15 @@ static int cam_cdm_util_swd_dmi_write(uint32_t cdm_cmd_type,
 	uint32_t i;
 	struct cdm_dmi_cmd *swd_dmi;
 	uint32_t *data;
+	uint32_t hdr_bytes = 4 * cdm_required_size_dmi();
+
+	if (!base_addr || !cmd_buf || !used_bytes ||
+		(cmd_buf_size < hdr_bytes))
+		return -EINVAL;
 
 	swd_dmi = (struct cdm_dmi_cmd *)cmd_buf;
 
-	if (cmd_buf_size < (cdm_required_size_dmi() + swd_dmi->length + 1)) {
+	if (((size_t)hdr_bytes + swd_dmi->length + 1) > cmd_buf_size) {
 		CAM_ERR(CAM_CDM, "invalid CDM_SWD_DMI length %d",
 			swd_dmi->length + 1);
 		return -EINVAL;
@@ -601,9 +616,19 @@ int cam_cdm_util_cmd_buf_write(void __iomem **current_device_base,
 	uint32_t cdm_cmd_type = 0, total_cmd_buf_size = 0;
 	uint32_t used_bytes = 0;
 
+	if (!current_device_base || !cmd_buf || !base_table)
+		return -EINVAL;
+
 	total_cmd_buf_size = cmd_buf_size;
 
 	while (cmd_buf_size > 0) {
+		if (cmd_buf_size < sizeof(uint32_t)) {
+			CAM_ERR(CAM_CDM, "Trailing truncated cmd bytes %u",
+				cmd_buf_size);
+			ret = -EINVAL;
+			break;
+		}
+		used_bytes = 0;
 		CAM_DBG(CAM_CDM, "cmd data=%x", *cmd_buf);
 		cdm_cmd_type = (*cmd_buf >> CAM_CDM_COMMAND_OFFSET);
 		switch (cdm_cmd_type) {
@@ -613,10 +638,13 @@ int cam_cdm_util_cmd_buf_write(void __iomem **current_device_base,
 			if (ret)
 				break;
 
-			if (used_bytes > 0) {
-				cmd_buf_size -= used_bytes;
-				cmd_buf += used_bytes/4;
+			if ((used_bytes == 0) || (used_bytes > cmd_buf_size) ||
+				(used_bytes & 0x3)) {
+				ret = -EINVAL;
+				break;
 			}
+			cmd_buf_size -= used_bytes;
+			cmd_buf += used_bytes / 4;
 			}
 			break;
 		case CAM_CDM_CMD_REG_RANDOM: {
@@ -626,10 +654,13 @@ int cam_cdm_util_cmd_buf_write(void __iomem **current_device_base,
 			if (ret)
 				break;
 
-			if (used_bytes > 0) {
-				cmd_buf_size -= used_bytes;
-				cmd_buf += used_bytes / 4;
+			if ((used_bytes == 0) || (used_bytes > cmd_buf_size) ||
+				(used_bytes & 0x3)) {
+				ret = -EINVAL;
+				break;
 			}
+			cmd_buf_size -= used_bytes;
+			cmd_buf += used_bytes / 4;
 			}
 			break;
 		case CAM_CDM_CMD_DMI:
@@ -648,16 +679,24 @@ int cam_cdm_util_cmd_buf_write(void __iomem **current_device_base,
 			if (ret)
 				break;
 
-			if (used_bytes > 0) {
-				cmd_buf_size -= used_bytes;
-				cmd_buf += used_bytes / 4;
+			if ((used_bytes == 0) || (used_bytes > cmd_buf_size) ||
+				(used_bytes & 0x3)) {
+				ret = -EINVAL;
+				break;
 			}
+			cmd_buf_size -= used_bytes;
+			cmd_buf += used_bytes / 4;
 			}
 			break;
 		case CAM_CDM_CMD_CHANGE_BASE: {
 			struct cdm_changebase_cmd *change_base_cmd =
 				(struct cdm_changebase_cmd *)cmd_buf;
+			uint32_t cb_bytes = 4 * cdm_required_size_changebase();
 
+			if (cmd_buf_size < cb_bytes) {
+				ret = -EINVAL;
+				break;
+			}
 			ret = cam_cdm_get_ioremap_from_base(
 				change_base_cmd->base, base_array_size,
 				base_table, current_device_base);
@@ -670,8 +709,7 @@ int cam_cdm_util_cmd_buf_write(void __iomem **current_device_base,
 			CAM_DBG(CAM_CDM, "Got ioremap for %x addr=%pK",
 				change_base_cmd->base,
 				current_device_base);
-			cmd_buf_size -= (4 *
-				cdm_required_size_changebase());
+			cmd_buf_size -= cb_bytes;
 			cmd_buf += cdm_required_size_changebase();
 			}
 			break;
@@ -700,10 +738,13 @@ static long cam_cdm_util_dump_dmi_cmd(uint32_t *cmd_buf_addr,
 	temp_ptr += CDMCmdHeaderSizes[CAM_CDM_CMD_DMI];
 	ret += CDMCmdHeaderSizes[CAM_CDM_CMD_DMI];
 
-	if (temp_ptr > cmd_buf_addr_end)
+	if ((cmd_buf_addr_end < cmd_buf_addr) ||
+		((cmd_buf_addr_end - cmd_buf_addr + 1) < ret)) {
 		CAM_ERR(CAM_CDM,
 			"Invalid cmd start addr:%pK end addr:%pK",
 			temp_ptr, cmd_buf_addr_end);
+		return ret;
+	}
 
 	CAM_INFO(CAM_CDM,
 		"DMI: LEN: %u DMIAddr: 0x%X DMISel: 0x%X LUT_addr: 0x%X",
@@ -723,10 +764,13 @@ static long cam_cdm_util_dump_buff_indirect(uint32_t *cmd_buf_addr,
 	temp_ptr += CDMCmdHeaderSizes[CAM_CDM_CMD_BUFF_INDIRECT];
 	ret += CDMCmdHeaderSizes[CAM_CDM_CMD_BUFF_INDIRECT];
 
-	if (temp_ptr > cmd_buf_addr_end)
+	if ((cmd_buf_addr_end < cmd_buf_addr) ||
+		((cmd_buf_addr_end - cmd_buf_addr + 1) < ret)) {
 		CAM_ERR(CAM_CDM,
 			"Invalid cmd start addr:%pK end addr:%pK",
 			temp_ptr, cmd_buf_addr_end);
+		return ret;
+	}
 
 	CAM_INFO(CAM_CDM,
 		"Buff Indirect: LEN: %u addr: 0x%X",
@@ -745,6 +789,10 @@ static long cam_cdm_util_dump_reg_cont_cmd(uint32_t *cmd_buf_addr,
 	p_regcont_cmd = (struct cdm_regcontinuous_cmd *)temp_ptr;
 	temp_ptr += CDMCmdHeaderSizes[CAM_CDM_CMD_REG_CONT];
 	ret += CDMCmdHeaderSizes[CAM_CDM_CMD_REG_CONT];
+
+	if ((cmd_buf_addr_end < cmd_buf_addr) ||
+		((cmd_buf_addr_end - cmd_buf_addr + 1) < ret))
+		return ret;
 
 	CAM_INFO(CAM_CDM, "REG_CONT: COUNT: %u OFFSET: 0x%X",
 		p_regcont_cmd->count, p_regcont_cmd->offset);
@@ -781,7 +829,7 @@ static long cam_cdm_util_dump_reg_random_cmd(uint32_t *cmd_buf_addr,
 		p_regrand_cmd->count);
 
 	for (i = 0; i < p_regrand_cmd->count; i++) {
-		if (temp_ptr > cmd_buf_addr_end) {
+		if (temp_ptr >= cmd_buf_addr_end) {
 			CAM_ERR(CAM_CDM,
 				"Invalid cmd(%d) start addr:%pK end addr:%pK",
 				i, temp_ptr, cmd_buf_addr_end);
@@ -870,7 +918,8 @@ void cam_cdm_util_dump_cmd_buf(
 	uint32_t *buf_end = cmd_buf_end;
 	uint32_t cmd = 0;
 
-	if (!cmd_buf_start || !cmd_buf_end) {
+	if (!cmd_buf_start || !cmd_buf_end ||
+		(cmd_buf_start > cmd_buf_end)) {
 		CAM_ERR(CAM_CDM, "Invalid args");
 		return;
 	}
@@ -939,8 +988,17 @@ static uint32_t cam_cdm_util_dump_reg_cont_cmd_v2(
 	struct cam_cdm_cmd_dump_header *hdr;
 
 	p_regcont_cmd = (struct cdm_regcontinuous_cmd *)temp_ptr;
-	temp_ptr += cdm_get_cmd_header_size(CAM_CDM_CMD_REG_CONT);
 	ret = cdm_get_cmd_header_size(CAM_CDM_CMD_REG_CONT);
+	if ((dump_info->src_end < cmd_buf_addr) ||
+		((dump_info->src_end - cmd_buf_addr + 1) < ret))
+		return ret;
+	temp_ptr += ret;
+	if (((dump_info->src_end - cmd_buf_addr + 1) - ret) <
+		p_regcont_cmd->count) {
+		CAM_WARN_RATE_LIMIT(CAM_CDM,
+			"Truncated REG_CONT count %u", p_regcont_cmd->count);
+		return dump_info->src_end - cmd_buf_addr + 1;
+	}
 
 	min_len = (sizeof(uint32_t) * p_regcont_cmd->count) +
 		sizeof(struct cam_cdm_cmd_dump_header) +
@@ -951,7 +1009,8 @@ static uint32_t cam_cdm_util_dump_reg_cont_cmd_v2(
 		CAM_WARN_RATE_LIMIT(CAM_CDM,
 			"Dump buffer exhaust remain %zu min %u",
 			remain_len, min_len);
-		return ret;
+		dump_info->dst_offset = dump_info->dst_max_size;
+		return ret + p_regcont_cmd->count;
 	}
 
 	dst = (char *)dump_info->dst_start + dump_info->dst_offset;
@@ -990,8 +1049,17 @@ static uint32_t cam_cdm_util_dump_reg_random_cmd_v2(
 	struct cam_cdm_cmd_dump_header *hdr;
 
 	p_regrand_cmd = (struct cdm_regrandom_cmd *)temp_ptr;
-	temp_ptr += cdm_get_cmd_header_size(CAM_CDM_CMD_REG_RANDOM);
 	ret = cdm_get_cmd_header_size(CAM_CDM_CMD_REG_RANDOM);
+	if ((dump_info->src_end < cmd_buf_addr) ||
+		((dump_info->src_end - cmd_buf_addr + 1) < ret))
+		return ret;
+	temp_ptr += ret;
+	if (((dump_info->src_end - cmd_buf_addr + 1) - ret) <
+		(2UL * p_regrand_cmd->count)) {
+		CAM_WARN_RATE_LIMIT(CAM_CDM,
+			"Truncated REG_RANDOM count %u", p_regrand_cmd->count);
+		return dump_info->src_end - cmd_buf_addr + 1;
+	}
 
 	min_len = (2 * sizeof(uint32_t) * p_regrand_cmd->count) +
 		sizeof(struct cam_cdm_cmd_dump_header) + sizeof(uint32_t);
@@ -1001,7 +1069,8 @@ static uint32_t cam_cdm_util_dump_reg_random_cmd_v2(
 		CAM_WARN_RATE_LIMIT(CAM_CDM,
 			"Dump buffer exhaust remain %zu min %u",
 			remain_len, min_len);
-		return ret;
+		dump_info->dst_offset = dump_info->dst_max_size;
+		return ret + (2 * p_regrand_cmd->count);
 	}
 
 	dst = (char *)dump_info->dst_start + dump_info->dst_offset;
@@ -1032,6 +1101,7 @@ int cam_cdm_util_dump_cmd_bufs_v2(
 	int rc = 0;
 
 	if (!dump_info || !dump_info->src_start || !dump_info->src_end ||
+		(dump_info->src_start > dump_info->src_end) ||
 		!dump_info->dst_start) {
 		CAM_INFO(CAM_CDM, "Invalid args");
 		return -EINVAL;
