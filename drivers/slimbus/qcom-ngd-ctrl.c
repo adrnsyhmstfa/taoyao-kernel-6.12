@@ -2144,7 +2144,7 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
 	ctrl->ipc_slimbus_log = ipc_log_context_create(IPC_SLIMBUS_LOG_PAGES,
 						dev_name(&pdev->dev), 0);
 	if (!ctrl->ipc_slimbus_log) {
-		dev_err(&pdev->dev, "error creating ipc_logging context\n");
+		dev_dbg(&pdev->dev, "error creating ipc_logging context\n");
 	} else {
 		/* Initialize the log mask */
 		ctrl->ipc_log_mask = INFO_LEV;
@@ -2161,7 +2161,7 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
 		ipc_log_context_create(IPC_SLIMBUS_LOG_PAGES,
 						ipc_err_log_name, 0);
 	if (!ctrl->ipc_slimbus_log_err)
-		dev_err(&pdev->dev,
+		dev_dbg(&pdev->dev,
 			"error creating ipc_error_logging context\n");
 	else
 		SLIM_INFO(ctrl, "start error logging for slim dev %s\n",
