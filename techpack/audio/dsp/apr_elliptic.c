@@ -13,6 +13,7 @@
 #include <sound/control.h>
 #include <ipc/apr.h>
 #include <dsp/q6audio-v2.h>
+#include <dsp/q6afe-v2.h>
 #include <dsp/q6common.h>
 #include <dsp/apr_audio-v2.h>
 #include <dsp/apr_elliptic.h>
