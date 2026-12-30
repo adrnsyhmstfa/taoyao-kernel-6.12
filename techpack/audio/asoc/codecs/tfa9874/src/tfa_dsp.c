@@ -2901,7 +2901,7 @@ enum Tfa98xx_Error tfaRunSpeakerStartup(struct tfa_device *tfa, int force, int p
 		}
 		/* Startup with CF in bypass then return here */
 		if (tfa_cf_enabled(tfa) == 0) {
-			pr_err("tfa_cf_enabled==0\n");
+			pr_debug("tfa_cf_enabled==0\n");
 			return err;
 		}
 
