@@ -210,7 +210,10 @@ static struct elliptic_shared_data_block shared_data_blocks[] = {
 
 void elliptic_set_calibration_data(uint8_t *calib_data, size_t size)
 {
-	struct elliptic_shared_data_block *calibration_obj = NULL;
+	struct elliptic_shared_data_block *calibration_obj = NULL; /* COS17_R9_W3A_ELLIPTIC_MIXER_FIX */
+
+	if (!calib_data)
+		return;
 
 	if (size == ELLIPTIC_CALIBRATION_DATA_SIZE) {
 		calibration_obj = elliptic_get_shared_obj(
@@ -224,7 +227,8 @@ void elliptic_set_calibration_data(uint8_t *calib_data, size_t size)
 		memcpy((uint8_t *)&elliptic_engine_calibration_v2_data_cache,
 			calib_data, size);
 	}
-	if (calibration_obj == NULL) {
+	if (calibration_obj == NULL || !calibration_obj->buffer ||
+	    size > calibration_obj->size) {
 		EL_PRINT_E(
 			"ell..set_calibration_data() calib=NULL (%zu)", size);
 		return;
@@ -236,11 +240,15 @@ void elliptic_set_diagnostics_data(uint8_t *diag_data, size_t size)
 {
 	struct elliptic_shared_data_block *diagnostics_obj = NULL;
 
+	if (!diag_data)
+		return;
+
 	if (size <= ELLIPTIC_DIAGNOSTICS_DATA_SIZE) {
 		diagnostics_obj =
 			elliptic_get_shared_obj(
 				ELLIPTIC_OBJ_ID_DIAGNOSTICS_DATA);
-		if (diagnostics_obj == NULL) {
+		if (diagnostics_obj == NULL || !diagnostics_obj->buffer ||
+		    size > diagnostics_obj->size) {
 			EL_PRINT_E("el..set_diagnostics_data() NULL (%zu)",
 				size);
 			return;
@@ -279,6 +287,9 @@ int get_elliptic_calibration_data(uint8_t *caldata, uint32_t max_size)
 {
 	uint32_t copied;
 
+	if (!caldata)
+		return -EINVAL;
+
 	copied = ELLIPTIC_CALIBRATION_DATA_SIZE;
 	if (max_size < ELLIPTIC_CALIBRATION_DATA_SIZE) {
 		copied = max_size;
@@ -295,6 +306,9 @@ int get_elliptic_calibration_v2_data(uint8_t *caldata, uint32_t max_size)
 {
 	uint32_t copied;
 
+	if (!caldata)
+		return -EINVAL;
+
 	copied = ELLIPTIC_CALIBRATION_V2_DATA_SIZE;
 	if (max_size < ELLIPTIC_CALIBRATION_V2_DATA_SIZE) {
 		copied = max_size;
@@ -310,6 +324,9 @@ int get_elliptic_calibration_v2_data(uint8_t *caldata, uint32_t max_size)
 int get_elliptic_diagnostics_data(uint8_t *diagdata, uint32_t max_size)
 {
 	uint32_t copied;
+
+	if (!diagdata)
+		return -EINVAL;
 
 	copied = ELLIPTIC_DIAGNOSTICS_DATA_SIZE;
 	if (max_size < ELLIPTIC_DIAGNOSTICS_DATA_SIZE) {
@@ -665,7 +682,7 @@ static int elliptic_calibration_param_put(
 {
 	struct soc_mixer_control *mc =
 		(struct soc_mixer_control *)kcontrol->private_value;
-	struct elliptic_system_configuration_parameter param;
+	struct elliptic_system_configuration_parameter param = {0};
 
 	memset(&param, 0, sizeof(param));
 	if (mc->reg != ELLIPTIC_CALIBRATION)
@@ -821,7 +838,7 @@ static int elliptic_system_configuration_param_put(
 {
 	struct soc_mixer_control *mc =
 		(struct soc_mixer_control *)kcontrol->private_value;
-	struct elliptic_system_configuration_parameter param;
+	struct elliptic_system_configuration_parameter param = {0};
 
 	memset(&param, 0, sizeof(param));
 	pr_debug("%s: reg: %d shift: %u val: %ld\n", __func__, mc->reg, mc->shift,
