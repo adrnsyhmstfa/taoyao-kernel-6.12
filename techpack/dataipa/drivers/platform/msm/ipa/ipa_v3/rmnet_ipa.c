@@ -2793,7 +2793,7 @@ static int ipa3_wwan_ioctl(struct net_device *dev, struct ifreq *ifr, void __use
 					(rmnet_ipa3_ctx->ipa_config_is_apq)) {
 				mux_mutex_ptr =
 					&rmnet_ipa3_ctx->add_mux_channel_lock;
-				IPAWANERR_RL("dev(%s) register to IPA\n",
+				pr_debug("ipa-wan: dev(%s) register to IPA\n",
 					v_name);
 				rc = ipa3_wwan_register_to_ipa(
 						rmnet_ipa3_ctx->rmnet_index);
@@ -3847,7 +3847,7 @@ static int ipa3_wwan_probe(struct platform_device *pdev)
 		egress_pipe_status[j].status = 0;
 	}
 
-	IPAERR_BOOTUP("rmnet_ipa completed initialization\n");
+	IPADBG_BOOTUP("rmnet_ipa completed initialization\n");
 	return 0;
 config_err:
 	if (ipa3_rmnet_res.ipa_napi_enable)
