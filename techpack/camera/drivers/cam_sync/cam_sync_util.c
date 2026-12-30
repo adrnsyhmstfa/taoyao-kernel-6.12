@@ -13,6 +13,9 @@ int cam_sync_util_find_and_set_empty_row(struct sync_device *sync_dev,
 {
 	int rc = 0;
 
+	if (!sync_dev || !idx) /* COS17_R10_W1A_CAM_SYNC_UTIL_FIX */
+		return -EINVAL;
+
 	mutex_lock(&sync_dev->table_lock);
 
 	*idx = find_first_zero_bit(sync_dev->bitmap, CAM_SYNC_MAX_OBJS);
@@ -30,10 +33,12 @@ int cam_sync_util_find_and_set_empty_row(struct sync_device *sync_dev,
 int cam_sync_init_row(struct sync_table_row *table,
 	uint32_t idx, const char *name, uint32_t type)
 {
-	struct sync_table_row *row = table + idx;
+	struct sync_table_row *row;
 
 	if (!table || idx <= 0 || idx >= CAM_SYNC_MAX_OBJS)
 		return -EINVAL;
+
+	row = table + idx;
 
 	memset(row, 0, sizeof(*row));
 
@@ -64,10 +69,18 @@ int cam_sync_init_group_object(struct sync_table_row *table,
 	int i, rc = 0;
 	struct sync_child_info *child_info;
 	struct sync_parent_info *parent_info;
-	struct sync_table_row *row = table + idx;
+	struct sync_table_row *row;
 	struct sync_table_row *child_row = NULL;
 
-	cam_sync_init_row(table, idx, "merged_fence", CAM_SYNC_TYPE_GROUP);
+	if (!table || idx <= 0 || idx >= CAM_SYNC_MAX_OBJS ||
+		!sync_objs || num_objs <= 1)
+		return -EINVAL;
+
+	row = table + idx;
+	rc = cam_sync_init_row(table, idx, "merged_fence",
+		CAM_SYNC_TYPE_GROUP);
+	if (rc)
+		return rc;
 
 	/*
 	 * While traversing for children, parent's row list is updated with
@@ -75,6 +88,11 @@ int cam_sync_init_group_object(struct sync_table_row *table,
 	 * If any child state is ERROR or SUCCESS, it will not be added to list.
 	 */
 	for (i = 0; i < num_objs; i++) {
+		if (sync_objs[i] <= 0 || sync_objs[i] >= CAM_SYNC_MAX_OBJS ||
+			sync_objs[i] == idx) {
+			rc = -EINVAL;
+			goto clean_children_info;
+		}
 		child_row = table + sync_objs[i];
 		spin_lock_bh(&sync_dev->row_spinlocks[sync_objs[i]]);
 
@@ -136,6 +154,7 @@ int cam_sync_init_group_object(struct sync_table_row *table,
 	return 0;
 
 clean_children_info:
+	row->remaining = 0;
 	row->state = CAM_SYNC_STATE_INVALID;
 	for (i = i-1; i >= 0; i--) {
 		spin_lock_bh(&sync_dev->row_spinlocks[sync_objs[i]]);
@@ -151,7 +170,7 @@ clean_children_info:
 
 int cam_sync_deinit_object(struct sync_table_row *table, uint32_t idx)
 {
-	struct sync_table_row      *row = table + idx;
+	struct sync_table_row      *row;
 	struct sync_child_info     *child_info, *temp_child;
 	struct sync_callback_info  *sync_cb, *temp_cb;
 	struct sync_parent_info    *parent_info, *temp_parent;
@@ -161,6 +180,8 @@ int cam_sync_deinit_object(struct sync_table_row *table, uint32_t idx)
 
 	if (!table || idx <= 0 || idx >= CAM_SYNC_MAX_OBJS)
 		return -EINVAL;
+
+	row = table + idx;
 
 	CAM_DBG(CAM_SYNC,
 		"row name:%s sync_id:%i [idx:%u] row_state:%u",
@@ -188,8 +209,12 @@ int cam_sync_deinit_object(struct sync_table_row *table, uint32_t idx)
 
 	list_for_each_entry_safe(child_info, temp_child, &row->children_list,
 		list) {
-		if (child_info->sync_id <= 0)
+		if (child_info->sync_id <= 0 ||
+			child_info->sync_id >= CAM_SYNC_MAX_OBJS) {
+			list_del_init(&child_info->list);
+			kfree(child_info);
 			continue;
+		}
 
 		list_del_init(&child_info->list);
 		list_add_tail(&child_info->list, &temp_child_list);
@@ -197,8 +222,12 @@ int cam_sync_deinit_object(struct sync_table_row *table, uint32_t idx)
 
 	list_for_each_entry_safe(parent_info, temp_parent, &row->parents_list,
 		list) {
-		if (parent_info->sync_id <= 0)
+		if (parent_info->sync_id <= 0 ||
+			parent_info->sync_id >= CAM_SYNC_MAX_OBJS) {
+			list_del_init(&parent_info->list);
+			kfree(parent_info);
 			continue;
+		}
 
 		list_del_init(&parent_info->list);
 		list_add_tail(&parent_info->list, &temp_parent_list);
@@ -291,16 +320,24 @@ int cam_sync_deinit_object(struct sync_table_row *table, uint32_t idx)
 
 void cam_sync_util_cb_dispatch(struct work_struct *cb_dispatch_work)
 {
-	struct sync_callback_info *cb_info = container_of(cb_dispatch_work,
+	struct sync_callback_info *cb_info;
+	sync_callback sync_data;
+
+	if (!cb_dispatch_work)
+		return;
+
+	cb_info = container_of(cb_dispatch_work,
 		struct sync_callback_info,
 		cb_dispatch_work);
-	sync_callback sync_data = cb_info->callback_func;
+	sync_data = cb_info->callback_func;
 
 	cam_common_util_thread_switch_delay_detect(
 		"CAM-SYNC workq schedule",
 		cb_info->workq_scheduled_ts,
 		CAM_WORKQ_SCHEDULE_TIME_THRESHOLD);
-	sync_data(cb_info->sync_obj, cb_info->status, cb_info->cb_data);
+	if (sync_data)
+		sync_data(cb_info->sync_obj, cb_info->status,
+			cb_info->cb_data);
 
 	kfree(cb_info);
 }
@@ -326,8 +363,11 @@ void cam_sync_util_dispatch_signaled_cb(int32_t sync_obj,
 		temp_sync_cb, &signalable_row->callback_list, list) {
 		sync_cb->status = status;
 		list_del_init(&sync_cb->list);
-		queue_work(sync_dev->work_queue,
-			&sync_cb->cb_dispatch_work);
+		if (sync_dev->work_queue)
+			queue_work(sync_dev->work_queue,
+				&sync_cb->cb_dispatch_work);
+		else
+			kfree(sync_cb);
 	}
 
 	/* Dispatch user payloads if any were registered earlier */
