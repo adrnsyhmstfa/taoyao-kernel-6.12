@@ -53,11 +53,12 @@ static int32_t cam_flash_driver_cmd(struct cam_flash_ctrl *fctrl,
 			goto release_mutex;
 		}
 
-		rc = copy_from_user(&flash_acq_dev,
+		rc = copy_from_user(&flash_acq_dev, /* COS17_R10_W2_CAM_FLASH_DEV_FIX */
 			u64_to_user_ptr(cmd->handle),
 			sizeof(flash_acq_dev));
 		if (rc) {
 			CAM_ERR(CAM_FLASH, "Failed Copying from User");
+			rc = -EFAULT;
 			goto release_mutex;
 		}
 
@@ -87,6 +88,9 @@ static int32_t cam_flash_driver_cmd(struct cam_flash_ctrl *fctrl,
 		if (rc) {
 			CAM_ERR(CAM_FLASH, "Failed Copy to User with rc = %d",
 				rc);
+			cam_destroy_device_hdl(flash_acq_dev.device_handle);
+			fctrl->bridge_intf.device_hdl = -1;
+			fctrl->bridge_intf.session_hdl = -1;
 			rc = -EFAULT;
 			goto release_mutex;
 		}
@@ -302,6 +306,10 @@ static long cam_flash_subdev_ioctl(struct v4l2_subdev *sd,
 	CAM_DBG(CAM_FLASH, "Enter");
 
 	fctrl = v4l2_get_subdevdata(sd);
+	if (!fctrl) {
+		CAM_ERR(CAM_FLASH, "fctrl is NULL");
+		return -EINVAL;
+	}
 	soc_private = fctrl->soc_info.soc_private;
 
 	switch (cmd) {
@@ -386,9 +394,24 @@ int cam_flash_i2c_driver_remove_common(struct i2c_client *client)
 		return rc;
 	}
 	CAM_INFO(CAM_FLASH, "i2c driver remove invoked");
+	if (fctrl->bridge_intf.ops.get_dev_info) {
+		mutex_lock(&fctrl->flash_mutex);
+		cam_flash_shutdown(fctrl);
+		mutex_unlock(&fctrl->flash_mutex);
+		cam_unregister_subdev(&(fctrl->v4l2_dev_str));
+		mutex_destroy(&fctrl->flash_mutex);
+	}
+	cam_flash_put_source_node_data(fctrl);
 	/*Free Allocated Mem */
+	kfree(fctrl->power_info.gpio_num_info);
+	fctrl->power_info.gpio_num_info = NULL;
+	kfree(fctrl->io_master_info.cci_client);
+	fctrl->io_master_info.cci_client = NULL;
+	kfree(fctrl->soc_info.soc_private);
+	fctrl->soc_info.soc_private = NULL;
 	kfree(fctrl->i2c_data.per_frame);
 	fctrl->i2c_data.per_frame = NULL;
+	v4l2_set_subdevdata(&fctrl->v4l2_dev_str.sd, NULL);
 	kfree(fctrl);
 
 	return 0;
@@ -564,13 +587,27 @@ free_cci_resource:
 	kfree(fctrl->io_master_info.cci_client);
 	fctrl->io_master_info.cci_client = NULL;
 free_resource:
+	cam_flash_put_source_node_data(fctrl);
+	kfree(fctrl->power_info.gpio_num_info);
 	kfree(fctrl->i2c_data.per_frame);
 	kfree(fctrl->soc_info.soc_private);
 	cam_soc_util_release_platform_resource(&fctrl->soc_info);
 	fctrl->i2c_data.per_frame = NULL;
 	fctrl->soc_info.soc_private = NULL;
+	platform_set_drvdata(pdev, NULL);
 	kfree(fctrl);
 	fctrl = NULL;
+	return rc;
+free_after_powerup:
+	cam_flash_put_source_node_data(fctrl);
+	kfree(fctrl->power_info.gpio_num_info);
+	kfree(fctrl->io_master_info.cci_client);
+	kfree(fctrl->i2c_data.per_frame);
+	kfree(fctrl->soc_info.soc_private);
+	cam_soc_util_release_platform_resource(&fctrl->soc_info);
+	fctrl->soc_info.soc_private = NULL;
+	platform_set_drvdata(pdev, NULL);
+	kfree(fctrl);
 	return rc;
 }
 
@@ -590,7 +627,13 @@ static void cam_flash_component_unbind(struct device *dev,
 	cam_flash_shutdown(fctrl);
 	mutex_unlock(&fctrl->flash_mutex);
 	cam_unregister_subdev(&(fctrl->v4l2_dev_str));
+	mutex_destroy(&fctrl->flash_mutex);
 	cam_flash_put_source_node_data(fctrl);
+	kfree(fctrl->power_info.gpio_num_info);
+	kfree(fctrl->io_master_info.cci_client);
+	kfree(fctrl->i2c_data.per_frame);
+	kfree(fctrl->soc_info.soc_private);
+	cam_soc_util_release_platform_resource(&fctrl->soc_info);
 	platform_set_drvdata(pdev, NULL);
 	v4l2_set_subdevdata(&fctrl->v4l2_dev_str.sd, NULL);
 	kfree(fctrl);
@@ -901,8 +944,10 @@ int32_t cam_flash_init_module(void)
 	}
 
 	rc = i2c_add_driver(&cam_flash_i2c_driver);
-	if (rc < 0)
+	if (rc < 0) {
 		CAM_ERR(CAM_FLASH, "i2c_add_driver failed rc: %d", rc);
+		platform_driver_unregister(&cam_flash_platform_driver);
+	}
 
 	return rc;
 }
