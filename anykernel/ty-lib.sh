@@ -50,7 +50,6 @@ ty_print() {
 
 ty_meta() {
   ty_log_raw "$1";
-  ui_print "$1";
 }
 
 ty_sync_bdir_log() {
@@ -146,9 +145,9 @@ ty_init() {
     fi;
   done;
   ty_meta "taoyao-run: $TY_RUN";
-  ty_print "--------------------------------------";
-  ty_print " taoyao - Linux 6.12";
-  ty_print "--------------------------------------";
+  ty_print "--------------------------------";
+  ty_print " taoyao 6.12";
+  ty_print "--------------------------------";
 }
 
 ty_check_device() {
@@ -831,10 +830,10 @@ ty_detect_rom() {
   if [ "$TY_ROM_STATE" = "unknown" ] && [ -z "$override" ]; then
     ty_print "! Warning: IPA: super/vendor not mounted; will infer IPA UAPI from vendor_boot ramdisk (or create taoyao-ipa-stock / taoyao-ipa-native to override).";
   else
-    ty_print "- ROM & IPA UAPI: $TY_IPA_REASON";
+    ty_log_raw "- ROM & IPA UAPI: $TY_IPA_REASON";
   fi;
   if [ "$TY_AUDIO_STOCK" != "-1" ] || [ -n "$audio_override" ]; then
-    ty_print "- Audio FE PCM map: $TY_AUDIO_REASON";
+    ty_log_raw "- Audio FE PCM map: $TY_AUDIO_REASON";
   fi;
 }
 
@@ -963,7 +962,7 @@ ty_stage_images() {
   local hv vb_comp cpio_target rd_dir n_ko n_load old_cl new_cl fw fw_copied=0;
   mkdir -p "$raw" "$vb_dir" "$b_dir" || ty_abort_clean "!! Failed to create staging directories.";
 
-  ty_print "- Reading current boot$SLOT, vendor_boot$SLOT and dtbo$SLOT...";
+  ty_print "- Reading slot$SLOT...";
   cat "$DEV_BOOT" > "$raw/boot.img" || ty_abort_clean "!! Failed to read boot$SLOT.";
   cat "$DEV_VBOOT" > "$raw/vendor_boot.img" || ty_abort_clean "!! Failed to read vendor_boot$SLOT.";
   cat "$DEV_DTBO" > "$raw/dtbo.img" || ty_abort_clean "!! Failed to read dtbo$SLOT.";
@@ -1015,28 +1014,28 @@ ty_stage_images() {
   TY_IS_HYBRID_RD=0;
   if ty_is_hybrid_recovery_rd "$rd_dir"; then
     TY_IS_HYBRID_RD=1;
-    ty_print "- Hybrid recovery vendor_boot detected: preserving recovery ramdisk & updating 6.12 modules/DTB";
+    ty_log_raw "- Hybrid recovery vendor_boot detected: preserving recovery ramdisk & updating 6.12 modules/DTB";
   fi;
   ty_check_mixed_slot "$rd_dir";
   if [ "$TY_ROM_STATE" = "unknown" ] && [ "$TY_IPA_STOCK" = "-1" ] && ! printf '%s' "$old_cl" | grep -qE '(^|[[:space:]])ipam\.uapi_stock=[01]([[:space:]]|$)'; then
     if [ "$TY_RD_KIND" = "stock" ]; then
       TY_IPA_STOCK="-1";
       TY_IPA_REASON="auto: stock vendor_boot ramdisk (kernel auto-detect)";
-      ty_print "- ROM & IPA UAPI: $TY_IPA_REASON";
+      ty_log_raw "- ROM & IPA UAPI: $TY_IPA_REASON";
     elif [ "$TY_RD_KIND" = "hybrid" ]; then
       TY_IPA_STOCK="-1";
       TY_IPA_REASON="auto: hybrid recovery ramdisk (kernel auto-detect)";
-      ty_print "- ROM & IPA UAPI: $TY_IPA_REASON";
+      ty_log_raw "- ROM & IPA UAPI: $TY_IPA_REASON";
     elif [ "$TY_RD_KIND" = "custom" ]; then
       TY_IPA_STOCK="0";
       TY_IPA_REASON="0: inferred from custom vendor_boot ramdisk";
-      ty_print "- ROM & IPA UAPI: $TY_IPA_REASON";
+      ty_log_raw "- ROM & IPA UAPI: $TY_IPA_REASON";
     fi;
   fi;
   if [ "$TY_AUDIO_STOCK" = "-1" ] && ! printf '%s' "$old_cl" | grep -qE '(^|[[:space:]])machine_dlkm\.fe_num_stock=[01]([[:space:]]|$)'; then
     TY_AUDIO_STOCK="1";
     TY_AUDIO_REASON="1: default taoyao FE map (vendor_boot fallback)";
-    ty_print "- Audio FE PCM map: $TY_AUDIO_REASON";
+    ty_log_raw "- Audio FE PCM map: $TY_AUDIO_REASON";
   fi;
   if [ "$TY_DISPFEAT" = "keep" ]; then
     if [ "$TY_RD_KIND" = "stock" ]; then
@@ -1082,7 +1081,7 @@ ty_stage_images() {
 
   n_ko=$(ls -1 "$rd_dir/lib/modules/$TY_KREL/"*.ko 2>/dev/null | wc -l | tr -d ' ');
   n_load=$(grep -c '\.ko$' "$rd_dir/lib/modules/$TY_KREL/modules.load" 2>/dev/null || echo 0);
-  ty_print "- Installing $n_ko modules into lib/modules/$TY_KREL, $n_load in modules.load";
+  ty_log_raw "- Installing $n_ko modules into lib/modules/$TY_KREL, $n_load in modules.load";
 
   # Copy touch, speaker amp, and haptic firmware blobs into vendor_boot ramdisk for early probe
   local touch_fw_copied=0;
@@ -1417,7 +1416,7 @@ ty_pstore_to_disk() {
   mkdir -p "$1/pstore-$TY_STAMP" 2>/dev/null && \
     cp -rf /sys/fs/pstore/* "$1/pstore-$TY_STAMP/" 2>/dev/null && \
     chmod 0644 "$1/pstore-$TY_STAMP/"* 2>/dev/null && \
-    ty_print "- pstore logs of the last boot: $1/pstore-$TY_STAMP";
+    ty_log_raw "- pstore logs of the last boot: $1/pstore-$TY_STAMP";
   return 0;
 }
 
@@ -1496,7 +1495,8 @@ ty_backup() {
   if [ -n "$found" ]; then
     TY_BDIR="$found";
     rm -rf "$raw";
-    ty_print "- Backup of slot $SLOT (already there): $TY_BDIR";
+    ty_print "- Backup ready (reused)";
+    ty_log_raw "- Backup of slot $SLOT (already there): $TY_BDIR";
     ty_meta "taoyao-backup: $TY_BDIR";
     case "$found" in
       "$ram_tmp"/*) ty_pstore_ram_note "$ram_tmp";;
@@ -1648,25 +1648,26 @@ ty_rollback() {
 }
 
 ty_write_slot() {
-  ty_print "- Writing vendor_boot$SLOT...";
+  ty_print "- Flashing vendor_boot$SLOT...";
   if ! ty_write_verify "$AKHOME/stage/vendor_boot-new.img" "$DEV_VBOOT"; then
     ty_print "!! Write or SHA-256 readback failed on vendor_boot$SLOT!";
     ty_rollback;
   fi;
 
-  ty_print "- Writing boot$SLOT...";
+  ty_print "- Flashing boot$SLOT...";
   if ! ty_write_verify "$AKHOME/stage/boot-new.img" "$DEV_BOOT"; then
     ty_print "!! Write or SHA-256 readback failed on boot$SLOT!";
     ty_rollback;
   fi;
 
-  ty_print "- Writing dtbo$SLOT...";
+  ty_print "- Flashing dtbo$SLOT...";
   if ! ty_write_verify "$AKHOME/stage/dtbo-new.img" "$DEV_DTBO"; then
     ty_print "!! Write or SHA-256 readback failed on dtbo$SLOT!";
     ty_rollback;
   fi;
 
-  ty_print "Done: boot${SLOT}, vendor_boot${SLOT} and dtbo${SLOT} written and read back.";
+  ty_print "- Done (verified)";
+  ty_log_raw "Done: boot${SLOT}, vendor_boot${SLOT} and dtbo${SLOT} written and read back.";
   ty_meta "taoyao-result: done";
   ty_sync_bdir_log;
   ty_cleanup;
