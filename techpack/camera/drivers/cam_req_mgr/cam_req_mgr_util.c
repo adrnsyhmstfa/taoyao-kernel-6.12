@@ -25,7 +25,7 @@ int cam_req_mgr_util_init(void)
 {
 	int rc = 0;
 	int bitmap_size;
-	static struct cam_req_mgr_util_hdl_tbl *hdl_tbl_local;
+	struct cam_req_mgr_util_hdl_tbl *hdl_tbl_local; /* COS17_R10_W1A_CAM_REQ_MGR_UTIL_FIX */
 
 	if (hdl_tbl) {
 		rc = -EINVAL;
@@ -181,6 +181,9 @@ int32_t cam_create_device_hdl(struct cam_create_dev_hdl *hdl_data)
 	int32_t handle;
 	bool crm_active;
 
+	if (!hdl_data)
+		return -EINVAL;
+
 	crm_active = cam_req_mgr_is_open(CAM_CRM);
 	if (!crm_active) {
 		CAM_ERR(CAM_CRM, "CRM is not ACTIVE");
@@ -223,14 +226,30 @@ int32_t cam_get_dev_handle_info(uint64_t handle,
 	int32_t idx;
 	struct v4l2_subdev *sd = (struct v4l2_subdev *)handle;
 
+	if (!ctx || !sd || dev_index < -1) {
+		if (ctx)
+			*ctx = NULL;
+		return CAM_REQ_MGR_MAX_HANDLES_V2;
+	}
+
+	spin_lock_bh(&hdl_tbl_lock);
+	if (!hdl_tbl) {
+		spin_unlock_bh(&hdl_tbl_lock);
+		*ctx = NULL;
+		return CAM_REQ_MGR_MAX_HANDLES_V2;
+	}
+
 	for (idx = dev_index + 1; idx < CAM_REQ_MGR_MAX_HANDLES_V2; idx++) {
-		if (hdl_tbl->hdl[idx].state == HDL_ACTIVE) {
-			*ctx = (struct cam_context *)cam_get_device_priv(
-					hdl_tbl->hdl[idx].hdl_value);
-			if ((*ctx) && !strcmp(sd->name, (*ctx)->dev_name))
+		if (hdl_tbl->hdl[idx].state == HDL_ACTIVE &&
+			hdl_tbl->hdl[idx].type == HDL_TYPE_DEV) {
+			*ctx = (struct cam_context *)hdl_tbl->hdl[idx].priv;
+			if ((*ctx) && !strcmp(sd->name, (*ctx)->dev_name)) {
+				spin_unlock_bh(&hdl_tbl_lock);
 				return idx;
+			}
 		}
 	}
+	spin_unlock_bh(&hdl_tbl_lock);
 	*ctx = NULL;
 	return CAM_REQ_MGR_MAX_HANDLES_V2;
 }
@@ -240,9 +259,16 @@ uint64_t cam_get_dev_handle_status(void)
 	int32_t idx;
 	uint64_t active_dev_hdls = 0;
 
+	spin_lock_bh(&hdl_tbl_lock);
+	if (!hdl_tbl) {
+		spin_unlock_bh(&hdl_tbl_lock);
+		return 0;
+	}
+
 	for (idx = 0; idx < CAM_REQ_MGR_MAX_HANDLES_V2; idx++)
 		if (hdl_tbl->hdl[idx].state == HDL_ACTIVE)
 			active_dev_hdls |= hdl_tbl->hdl[idx].dev_id;
+	spin_unlock_bh(&hdl_tbl_lock);
 
 	return active_dev_hdls;
 }
@@ -252,6 +278,9 @@ int32_t cam_create_link_hdl(struct cam_create_dev_hdl *hdl_data)
 	int idx;
 	int rand = 0;
 	int32_t handle;
+
+	if (!hdl_data)
+		return -EINVAL;
 
 	spin_lock_bh(&hdl_tbl_lock);
 	if (!hdl_tbl) {
