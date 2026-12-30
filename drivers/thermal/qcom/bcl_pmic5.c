@@ -949,7 +949,7 @@ static int bcl_probe(struct platform_device *pdev)
 	bcl_perph->ipc_log = ipc_log_context_create(IPC_LOGPAGES,
 							bcl_name, 0);
 	if (!bcl_perph->ipc_log)
-		pr_err("unable to create IPC Logging for %s\n", bcl_name);
+		pr_debug("unable to create IPC Logging for %s\n", bcl_name);
 	err = devm_add_action_or_reset(&pdev->dev, bcl_destroy_ipc_log,
 				       bcl_perph);
 	if (err)
