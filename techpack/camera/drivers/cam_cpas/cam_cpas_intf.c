@@ -738,11 +738,10 @@ int cam_cpas_subdev_cmd(struct cam_cpas_intf *cpas_intf,
 	case CAM_QUERY_CAP: {
 		struct cam_cpas_query_cap query;
 
-		rc = copy_from_user(&query, u64_to_user_ptr(cmd->handle),
-			sizeof(query));
-		if (rc) {
-			CAM_ERR(CAM_CPAS, "Failed in copy from user, rc=%d",
-				rc);
+		if (copy_from_user(&query, u64_to_user_ptr(cmd->handle), /* COS17_R10_W1B_CAM_CPAS_INTF_FIX */
+			sizeof(query))) {
+			CAM_ERR(CAM_CPAS, "Failed in copy from user");
+			rc = -EFAULT;
 			break;
 		}
 
@@ -752,21 +751,21 @@ int cam_cpas_subdev_cmd(struct cam_cpas_intf *cpas_intf,
 		if (rc)
 			break;
 
-		rc = copy_to_user(u64_to_user_ptr(cmd->handle), &query,
-			sizeof(query));
-		if (rc)
-			CAM_ERR(CAM_CPAS, "Failed in copy to user, rc=%d", rc);
+		if (copy_to_user(u64_to_user_ptr(cmd->handle), &query,
+			sizeof(query))) {
+			CAM_ERR(CAM_CPAS, "Failed in copy to user");
+			rc = -EFAULT;
+		}
 
 		break;
 	}
 	case CAM_QUERY_CAP_V2: {
 		struct cam_cpas_query_cap_v2 query;
 
-		rc = copy_from_user(&query, u64_to_user_ptr(cmd->handle),
-			sizeof(query));
-		if (rc) {
-			CAM_ERR(CAM_CPAS, "Failed in copy from user, rc=%d",
-				rc);
+		if (copy_from_user(&query, u64_to_user_ptr(cmd->handle),
+			sizeof(query))) {
+			CAM_ERR(CAM_CPAS, "Failed in copy from user");
+			rc = -EFAULT;
 			break;
 		}
 
@@ -777,10 +776,11 @@ int cam_cpas_subdev_cmd(struct cam_cpas_intf *cpas_intf,
 		if (rc)
 			break;
 
-		rc = copy_to_user(u64_to_user_ptr(cmd->handle), &query,
-			sizeof(query));
-		if (rc)
-			CAM_ERR(CAM_CPAS, "Failed in copy to user, rc=%d", rc);
+		if (copy_to_user(u64_to_user_ptr(cmd->handle), &query,
+			sizeof(query))) {
+			CAM_ERR(CAM_CPAS, "Failed in copy to user");
+			rc = -EFAULT;
+		}
 
 		break;
 	}
@@ -1005,6 +1005,7 @@ static int cam_cpas_dev_component_bind(struct device *dev,
 		}
 	} else {
 		CAM_ERR(CAM_CPAS, "Invalid get_hw_caps ops");
+		rc = -EINVAL;
 		goto error_hw_remove;
 	}
 
@@ -1044,6 +1045,7 @@ static void cam_cpas_dev_component_unbind(struct device *dev,
 	g_cpas_intf->probe_done = false;
 	cam_unregister_subdev(&g_cpas_intf->subdev);
 	cam_cpas_hw_remove(g_cpas_intf->hw_intf);
+	platform_set_drvdata(g_cpas_intf->pdev, NULL);
 	mutex_unlock(&g_cpas_intf->intf_lock);
 	mutex_destroy(&g_cpas_intf->intf_lock);
 	kfree(g_cpas_intf);
