@@ -292,6 +292,7 @@ int mi_dsi_panel_drv_init(struct dsi_panel *panel);
 void mi_dsi_panel_drv_deinit(struct dsi_panel *panel);
 bool mi_dsi_panel_backlight_set_skip(struct dsi_panel *panel, u32 bl_lvl);
 void mi_dsi_panel_backlight_updated(struct dsi_panel *panel, u32 bl_lvl);
+bool mi_dsi_panel_skip_lp(struct dsi_panel *panel);
 bool mi_dsi_panel_set_lp(struct dsi_panel *panel, int lp_mode, int *rc);
 bool mi_dsi_panel_skip_nolp(struct dsi_panel *panel);
 bool mi_dsi_panel_set_nolp(struct dsi_panel *panel, int *rc);
@@ -335,6 +336,11 @@ static inline bool mi_dsi_panel_backlight_set_skip(struct dsi_panel *panel,
 static inline void mi_dsi_panel_backlight_updated(struct dsi_panel *panel,
 		u32 bl_lvl)
 {
+}
+
+static inline bool mi_dsi_panel_skip_lp(struct dsi_panel *panel)
+{
+	return false;
 }
 
 static inline bool mi_dsi_panel_set_lp(struct dsi_panel *panel, int lp_mode,
