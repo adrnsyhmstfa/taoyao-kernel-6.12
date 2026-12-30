@@ -51,7 +51,10 @@ int elliptic_io_close_port(int portid)
 int32_t elliptic_data_io_write(uint32_t message_id, const char *data,
 	size_t data_size)
 {
-	int32_t result = 0;
+	int32_t result = 0; /* COS17_R9_W3A_ELLIPTIC_MSM_IO_FIX */
+
+	if (!data || !data_size || data_size > (64 * 1024))
+		return -EINVAL;
 
 	/* msm_pcm_routing_acquire_lock(); */
 
