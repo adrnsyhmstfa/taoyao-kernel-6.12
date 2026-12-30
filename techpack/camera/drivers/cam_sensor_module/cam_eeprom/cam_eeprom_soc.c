@@ -130,7 +130,12 @@ int cam_eeprom_parse_dt_memory_map(struct device_node *node,
 		return rc;
 	}
 
-	map = vzalloc((sizeof(*map) * data->num_map));
+	if (!data->num_map || data->num_map > /* COS17_R10_W2_CAM_EEPROM_SOC_FIX */
+		(MSM_EEPROM_MAX_MEM_MAP_CNT * MSM_EEPROM_MEMORY_MAP_MAX_SIZE)) {
+		CAM_ERR(CAM_EEPROM, "invalid num-blocks %u", data->num_map);
+		return -EINVAL;
+	}
+	map = vzalloc(array_size(data->num_map, sizeof(*map)));
 	if (!map) {
 		rc = -ENOMEM;
 		return rc;
@@ -176,9 +181,19 @@ int cam_eeprom_parse_dt_memory_map(struct device_node *node,
 				rc);
 			goto ERROR;
 		}
+		if (map[i].mem.valid_size > U32_MAX - data->num_data) {
+			CAM_ERR(CAM_EEPROM, "num_data overflow");
+			rc = -EINVAL;
+			goto ERROR;
+		}
 		data->num_data += map[i].mem.valid_size;
 	}
 
+	if (!data->num_data) {
+		CAM_ERR(CAM_EEPROM, "num_data is zero");
+		rc = -EINVAL;
+		goto ERROR;
+	}
 	data->mapdata = vzalloc(data->num_data);
 	if (!data->mapdata) {
 		rc = -ENOMEM;
@@ -328,13 +343,14 @@ int cam_eeprom_parse_dt(struct cam_eeprom_ctrl_t *e_ctrl)
 		}
 
 		of_parent = of_get_parent(of_node);
-		if (of_property_read_u32(of_parent, "cell-index",
+		if (!of_parent || of_property_read_u32(of_parent, "cell-index",
 				&e_ctrl->cci_num) < 0)
 			/* Set default master 0 */
 			e_ctrl->cci_num = CCI_DEVICE_0;
+		of_node_put(of_parent);
 
 		e_ctrl->io_master_info.cci_client->cci_device = e_ctrl->cci_num;
-		CAM_DBG(CAM_EEPROM, "cci-index %d", e_ctrl->cci_num, rc);
+		CAM_DBG(CAM_EEPROM, "cci-index %d", e_ctrl->cci_num);
 	}
 
 	if (e_ctrl->io_master_info.master_type == SPI_MASTER) {
@@ -349,18 +365,21 @@ int cam_eeprom_parse_dt(struct cam_eeprom_ctrl_t *e_ctrl)
 
 	if ((e_ctrl->userspace_probe == false) &&
 			(e_ctrl->io_master_info.master_type != SPI_MASTER)) {
+		temp = 0;
 		rc = of_property_read_u32(of_node, "slave-addr", &temp);
 		if (rc < 0)
 			CAM_DBG(CAM_EEPROM, "failed: no slave-addr rc %d", rc);
+		else
+			soc_private->i2c_info.slave_addr = temp;
 
-		soc_private->i2c_info.slave_addr = temp;
-
+		temp = 0;
 		rc = of_property_read_u32(of_node, "i2c-freq-mode", &temp);
-		soc_private->i2c_info.i2c_freq_mode = temp;
 		if (rc < 0) {
 			CAM_ERR(CAM_EEPROM,
 				"i2c-freq-mode read fail %d", rc);
 			soc_private->i2c_info.i2c_freq_mode = 0;
+		} else {
+			soc_private->i2c_info.i2c_freq_mode = temp;
 		}
 		if (soc_private->i2c_info.i2c_freq_mode >= I2C_MAX_MODES) {
 			CAM_ERR(CAM_EEPROM, "invalid i2c_freq_mode = %d",
