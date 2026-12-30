@@ -1184,6 +1184,9 @@ static int rx_macro_hw_params(struct snd_pcm_substream *substream,
 		 dai->name, dai->id, params_rate(params),
 		 params_channels(params));
 
+	if (dai->id < 0 || dai->id >= RX_MACRO_MAX_DAIS) /* COS17_R9_W1A_RX_MACRO_FIX */
+		return -EINVAL;
+
 	switch (substream->stream) {
 	case SNDRV_PCM_STREAM_PLAYBACK:
 		ret = rx_macro_set_interpolator_rate(dai, params_rate(params));
@@ -1225,6 +1228,8 @@ static int rx_macro_get_channel_map( struct snd_soc_dai *dai,
 	case RX_MACRO_AIF2_PB:
 	case RX_MACRO_AIF3_PB:
 	case RX_MACRO_AIF4_PB:
+		if (!rx_slot || !rx_num)
+			return -EINVAL;
 		for_each_set_bit(temp, &rx_priv->active_ch_mask[dai->id],
 			 RX_MACRO_PORTS_MAX) {
 			ch_mask |= (1 << temp);
@@ -1495,6 +1500,8 @@ static int rx_macro_event_handler(struct snd_soc_component *component,
 	switch (event) {
 	case BOLERO_MACRO_EVT_RX_MUTE:
 		rx_idx = data >> 0x10;
+		if (rx_idx >= INTERP_MAX)
+			return -EINVAL;
 		mute = data & 0xffff;
 		val = mute ? 0x10 : 0x00;
 		reg = BOLERO_CDC_RX_RX0_RX_PATH_CTL + (rx_idx *
@@ -1508,7 +1515,7 @@ static int rx_macro_event_handler(struct snd_soc_component *component,
 		break;
 	case BOLERO_MACRO_EVT_RX_COMPANDER_SOFT_RST:
 		rx_idx = data >> 0x10;
-		if (rx_idx == INTERP_AUX)
+		if (rx_idx >= RX_MACRO_COMP_MAX)
 			goto done;
 		reg = BOLERO_CDC_RX_COMPANDER0_CTL0 +
 				(rx_idx * RX_MACRO_COMP_OFFSET);
@@ -1954,9 +1961,6 @@ static int rx_macro_load_compander_coeff(struct snd_soc_component *component,
 	int i = 0;
 	int hph_pwr_mode = HPH_LOHIFI;
 
-	if (!rx_priv->comp_enabled[comp])
-		return 0;
-
 	if (interp_n == INTERP_HPHL) {
 		comp_coeff_lsb_reg = BOLERO_CDC_RX_TOP_HPHL_COMP_WR_LSB;
 		comp_coeff_msb_reg = BOLERO_CDC_RX_TOP_HPHL_COMP_WR_MSB;
@@ -1969,6 +1973,8 @@ static int rx_macro_load_compander_coeff(struct snd_soc_component *component,
 	}
 
 	comp = interp_n;
+	if (!rx_priv->comp_enabled[comp])
+		return 0;
 	hph_pwr_mode = rx_priv->hph_pwr_mode;
 	dev_dbg(component->dev, "%s: event %d compander %d, enabled %d\n",
 		__func__, event, comp + 1, rx_priv->comp_enabled[comp]);
@@ -1997,6 +2003,10 @@ static void rx_macro_enable_softclip_clk(struct snd_soc_component *component,
 				0x01, 0x01);
 		rx_priv->softclip_clk_users++;
 	} else {
+		if (rx_priv->softclip_clk_users <= 0) {
+			rx_priv->softclip_clk_users = 0;
+			return;
+		}
 		rx_priv->softclip_clk_users--;
 		if (rx_priv->softclip_clk_users == 0)
 			snd_soc_component_update_bits(component,
@@ -2259,6 +2269,9 @@ static int rx_macro_mux_get(struct snd_kcontrol *kcontrol,
 	if (!rx_macro_get_data(component, &rx_dev, &rx_priv, __func__))
 		return -EINVAL;
 
+	if (widget->shift >= RX_MACRO_PORTS_MAX)
+		return -EINVAL;
+
 	ucontrol->value.integer.value[0] =
 			rx_priv->rx_port_value[widget->shift];
 	return 0;
@@ -2280,6 +2293,16 @@ static int rx_macro_mux_put(struct snd_kcontrol *kcontrol,
 
 	if (!rx_macro_get_data(component, &rx_dev, &rx_priv, __func__))
 		return -EINVAL;
+
+	if (widget->shift >= RX_MACRO_PORTS_MAX)
+		return -EINVAL;
+
+	if (rx_port_value > RX_MACRO_AIF4_PB) {
+		dev_err(component->dev,
+			"%s:Invalid AIF_ID for RX_MACRO MUX %d\n",
+			__func__, rx_port_value);
+		return -EINVAL;
+	}
 
 	aif_rst = rx_priv->rx_port_value[widget->shift];
 	if (!rx_port_value) {
@@ -2752,6 +2775,9 @@ static int rx_macro_enable_interp_clk(struct snd_soc_component *component,
 	if (!rx_macro_get_data(component, &rx_dev, &rx_priv, __func__))
 		return -EINVAL;
 
+	if (interp_idx < 0 || interp_idx >= INTERP_MAX)
+		return -EINVAL;
+
 	main_reg = BOLERO_CDC_RX_RX0_RX_PATH_CTL +
 			(interp_idx * RX_MACRO_RX_PATH_OFFSET);
 	dsm_reg = BOLERO_CDC_RX_RX0_RX_PATH_DSM_CTL +
@@ -2917,6 +2943,10 @@ static int rx_macro_iir_enable_audio_mixer_get(struct snd_kcontrol *kcontrol,
 	/* IIR filter band registers are at integer multiples of 0x80 */
 	u16 iir_reg = BOLERO_CDC_RX_SIDETONE_IIR0_IIR_CTL + 0x80 * iir_idx;
 
+	if (iir_idx < 0 || iir_idx >= IIR_MAX ||
+	    band_idx < 0 || band_idx >= BAND_MAX)
+		return -EINVAL;
+
 	ucontrol->value.integer.value[0] = (
 				snd_soc_component_read(component, iir_reg) &
 				(1 << band_idx)) != 0;
@@ -2945,11 +2975,15 @@ static int rx_macro_iir_enable_audio_mixer_put(struct snd_kcontrol *kcontrol,
 	if (!rx_macro_get_data(component, &rx_dev, &rx_priv, __func__))
 		return -EINVAL;
 
+	if (iir_idx < 0 || iir_idx >= IIR_MAX ||
+	    band_idx < 0 || band_idx >= BAND_MAX)
+		return -EINVAL;
+
 	rx_macro_restore_iir_coeff(rx_priv, iir_idx, band_idx);
 
 	/* Mask first 5 bits, 6-8 are reserved */
 	snd_soc_component_update_bits(component, iir_reg, (1 << band_idx),
-			    (value << band_idx));
+			    (value ? (1 << band_idx) : 0));
 
 	iir_band_en_status = ((snd_soc_component_read(component, iir_reg) &
 			      (1 << band_idx)) != 0);
@@ -3864,8 +3898,8 @@ static int rx_macro_core_vote(void *handle, bool enable)
 		else
 			rc = -ENOTSYNC;
 	} else {
-		pm_runtime_put_autosuspend(rx_priv->dev);
 		pm_runtime_mark_last_busy(rx_priv->dev);
+		pm_runtime_put_autosuspend(rx_priv->dev);
 	}
 	return rc;
 }
@@ -3873,9 +3907,12 @@ static int rx_macro_core_vote(void *handle, bool enable)
 static int rx_swrm_clock(void *handle, bool enable)
 {
 	struct rx_macro_priv *rx_priv = (struct rx_macro_priv *) handle;
-	struct regmap *regmap = dev_get_regmap(rx_priv->dev->parent, NULL);
+	struct regmap *regmap;
 	int ret = 0;
 
+	if (!rx_priv || !rx_priv->dev || !rx_priv->dev->parent)
+		return -EINVAL;
+	regmap = dev_get_regmap(rx_priv->dev->parent, NULL);
 	if (regmap == NULL) {
 		dev_err(rx_priv->dev, "%s: regmap is NULL\n", __func__);
 		return -EINVAL;
@@ -4153,10 +4190,11 @@ static void rx_macro_add_child_devices(struct work_struct *work)
 			dev_err(rx_priv->dev, "%s: pdev memory alloc failed\n",
 				__func__);
 			ret = -ENOMEM;
+			of_node_put(node);
 			goto err;
 		}
 		pdev->dev.parent = rx_priv->dev;
-		pdev->dev.of_node = node;
+		pdev->dev.of_node = of_node_get(node);
 
 		if (rx_swr_master_node) {
 			ret = platform_device_add_data(pdev, platdata,
@@ -4193,16 +4231,26 @@ static void rx_macro_add_child_devices(struct work_struct *work)
 			goto fail_pdev_add;
 		}
 
-		if (rx_priv->child_count < RX_MACRO_CHILD_DEVICES_MAX)
+		if (rx_priv->child_count < RX_MACRO_CHILD_DEVICES_MAX) {
 			rx_priv->pdev_child_devices[
 					rx_priv->child_count++] = pdev;
-		else
+		} else {
+			platform_device_unregister(pdev);
+			of_node_put(node);
 			goto err;
+		}
 	}
 	return;
 fail_pdev_add:
-	for (count = 0; count < rx_priv->child_count; count++)
-		platform_device_put(rx_priv->pdev_child_devices[count]);
+	of_node_put(node);
+	platform_device_put(pdev);
+	for (count = 0; count < rx_priv->child_count; count++) {
+		platform_device_unregister(rx_priv->pdev_child_devices[count]);
+		rx_priv->pdev_child_devices[count] = NULL;
+	}
+	rx_priv->child_count = 0;
+	kfree(swr_ctrl_data);
+	rx_priv->swr_ctrl_data = NULL;
 err:
 	return;
 }
@@ -4294,6 +4342,7 @@ static int rx_macro_probe(struct platform_device *pdev)
 		is_used_rx_swr_gpio) {
 		dev_err(&pdev->dev, "%s: failed to get swr pin state\n",
 			__func__);
+		of_node_put(rx_priv->rx_swr_gpio_p);
 		return -EPROBE_DEFER;
 	}
 	msm_cdc_pinctrl_set_wakeup_capable(
@@ -4303,6 +4352,7 @@ static int rx_macro_probe(struct platform_device *pdev)
 				  RX_MACRO_MAX_OFFSET);
 	if (!rx_io_base) {
 		dev_err(&pdev->dev, "%s: ioremap failed\n", __func__);
+		of_node_put(rx_priv->rx_swr_gpio_p);
 		return -ENOMEM;
 	}
 	rx_priv->rx_io_base = rx_io_base;
@@ -4310,6 +4360,7 @@ static int rx_macro_probe(struct platform_device *pdev)
 	if (!muxsel_io) {
 		dev_err(&pdev->dev, "%s: ioremap failed for muxsel\n",
 			__func__);
+		of_node_put(rx_priv->rx_swr_gpio_p);
 		return -ENOMEM;
 	}
 	rx_priv->rx_mclk_mode_muxsel = muxsel_io;
