@@ -94,7 +94,9 @@ int q6common_pack_pp_params(u8 *dest, struct param_hdr_v3 *v3_hdr,
 	 * Make param_data optional for cases when there is no data
 	 * present as in some set cases and all get cases.
 	 */
-	if (param_data != NULL) {
+	if (param_data != NULL) { /* COS17_R9_W3A_Q6COMMON_FIX */
+		if (param_size > U32_MAX - packed_size)
+			return -EINVAL;
 		memcpy(dest + packed_size, param_data, param_size);
 		packed_size += param_size;
 	}
@@ -166,6 +168,8 @@ int q6common_pack_pp_params_v2(u8 *dest, struct param_hdr_v3 *v3_hdr,
 	 * present as in some set cases and all get cases.
 	 */
 	if (param_data != NULL) {
+		if (param_size > U32_MAX - packed_size)
+			return -EINVAL;
 		memcpy(dest + packed_size, param_data, param_size);
 		packed_size += param_size;
 	}
