@@ -55,7 +55,11 @@ static long cam_subdev_ioctl(struct v4l2_subdev *sd, unsigned int cmd,
 	}
 
 	switch (cmd) {
-	case VIDIOC_CAM_CONTROL:
+	case VIDIOC_CAM_CONTROL: /* COS17_R10_W1A_CAM_SUBDEV_FIX */
+		if (!arg) {
+			rc = -EINVAL;
+			goto end;
+		}
 		cam_req_mgr_rwsem_read_op(CAM_SUBDEV_LOCK);
 		rc = cam_node_handle_ioctl(node,
 			(struct cam_control *) arg);
@@ -88,6 +92,9 @@ static long cam_subdev_compat_ioctl(struct v4l2_subdev *sd,
 {
 	struct cam_control cmd_data;
 	int rc;
+
+	if (cmd != VIDIOC_CAM_CONTROL)
+		return -EINVAL;
 
 	if (copy_from_user(&cmd_data, (void __user *)arg,
 		sizeof(cmd_data))) {
@@ -131,6 +138,7 @@ int cam_subdev_remove(struct cam_subdev *sd)
 	cam_unregister_subdev(sd);
 	cam_node_deinit((struct cam_node *)sd->token);
 	kfree(sd->token);
+	sd->token = NULL;
 
 	return 0;
 }
@@ -166,6 +174,7 @@ int cam_subdev_probe(struct cam_subdev *sd, struct platform_device *pdev,
 	platform_set_drvdata(sd->pdev, sd);
 	return rc;
 err:
+	sd->token = NULL;
 	kfree(node);
 	return rc;
 }
