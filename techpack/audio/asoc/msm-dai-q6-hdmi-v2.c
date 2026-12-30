@@ -81,10 +81,12 @@ static int msm_dai_q6_ext_disp_format_put(struct snd_kcontrol *kcontrol,
 	struct msm_dai_q6_hdmi_dai_data *dai_data = kcontrol->private_data;
 	int value = ucontrol->value.integer.value[0];
 
-	if (!dai_data) {
+	if (!dai_data) { /* COS17_R9_W2A_DAI_HDMI_FIX */
 		pr_err("%s: dai_data is NULL\n", __func__);
 		return -EINVAL;
 	}
+	if (value < 0 || value > 1)
+		return -EINVAL;
 
 	dai_data->port_config.hdmi_multi_ch.datatype = value;
 	pr_debug("%s: value = %d\n", __func__, value);
@@ -240,7 +242,13 @@ static int msm_dai_q6_ext_disp_drift_get(struct snd_kcontrol *kcontrol,
 	int ret = -EINVAL;
 	struct afe_param_id_dev_timing_stats timing_stats;
 	struct snd_soc_dai *dai = kcontrol->private_data;
-	struct msm_dai_q6_hdmi_dai_data *dai_data = dev_get_drvdata(dai->dev);
+	struct msm_dai_q6_hdmi_dai_data *dai_data;
+
+	if (!dai || !dai->dev)
+		goto done;
+	dai_data = dev_get_drvdata(dai->dev);
+	if (!dai_data)
+		goto done;
 
 	if (!test_bit(STATUS_PORT_STARTED, dai_data->status_mask)) {
 		pr_debug("%s:  afe port not started. status_mask = %ld\n",
@@ -356,6 +364,9 @@ static int msm_dai_q6_hdmi_hw_params(struct snd_pcm_substream *substream,
 {
 	struct msm_dai_q6_hdmi_dai_data *dai_data = dev_get_drvdata(dai->dev);
 
+	if (!dai_data)
+		return -EINVAL;
+
 	dai_data->channels = params_channels(params);
 	dai_data->rate = params_rate(params);
 	dai_data->port_config.hdmi_multi_ch.reserved = 0;
@@ -369,6 +380,8 @@ static int msm_dai_q6_hdmi_hw_params(struct snd_pcm_substream *substream,
 	case SNDRV_PCM_FORMAT_S24_3LE:
 		dai_data->port_config.hdmi_multi_ch.bit_width = 24;
 		break;
+	default:
+		return -EINVAL;
 	}
 
 	/*refer to HDMI spec CEA-861-E: Table 28 Audio InfoFrame Data Byte 4*/
@@ -418,6 +431,9 @@ static void msm_dai_q6_hdmi_shutdown(struct snd_pcm_substream *substream,
 	struct msm_dai_q6_hdmi_dai_data *dai_data = dev_get_drvdata(dai->dev);
 	int rc = 0;
 
+	if (!dai_data)
+		return;
+
 	if (!test_bit(STATUS_PORT_STARTED, dai_data->status_mask)) {
 		pr_info("%s:  afe port not started. dai_data->status_mask = %ld\n",
 		 __func__, *dai_data->status_mask);
@@ -440,6 +456,9 @@ static int msm_dai_q6_hdmi_prepare(struct snd_pcm_substream *substream,
 {
 	struct msm_dai_q6_hdmi_dai_data *dai_data = dev_get_drvdata(dai->dev);
 	int rc = 0;
+
+	if (!dai_data)
+		return -EINVAL;
 
 	if (dai_data->ca.set_ca)
 		dai_data->port_config.hdmi_multi_ch.channel_allocation =
@@ -489,8 +508,9 @@ static int msm_dai_q6_hdmi_dai_probe(struct snd_soc_dai *dai)
 	struct snd_soc_dapm_context *dapm;
 	const char *aif_name;
 
-	if (!dai || !dai->driver) {
-		pr_err("%s: dai or dai->driver is NULL\n", __func__);
+	if (!dai || !dai->driver || !dai->dev || !dai->component ||
+	    !dai->component->card || !dai->component->card->snd_card) {
+		pr_err("%s: dai or card context is NULL\n", __func__);
 		return -EINVAL;
 	}
 	dai_data = kzalloc(sizeof(struct msm_dai_q6_hdmi_dai_data),
@@ -499,9 +519,9 @@ static int msm_dai_q6_hdmi_dai_probe(struct snd_soc_dai *dai)
 	if (!dai_data) {
 		dev_err(dai->dev, "DAI-%d: fail to allocate dai data\n",
 		dai->id);
-		rc = -ENOMEM;
-	} else
-		dev_set_drvdata(dai->dev, dai_data);
+		return -ENOMEM;
+	}
+	dev_set_drvdata(dai->dev, dai_data);
 
 	msm_dai_q6_hdmi_set_dai_id(dai);
 
@@ -597,6 +617,8 @@ static int msm_dai_q6_hdmi_dai_remove(struct snd_soc_dai *dai)
 	int rc;
 
 	dai_data = dev_get_drvdata(dai->dev);
+	if (!dai_data)
+		return 0;
 
 	/* If AFE port is still up, close it */
 	if (test_bit(STATUS_PORT_STARTED, dai_data->status_mask)) {
@@ -606,6 +628,7 @@ static int msm_dai_q6_hdmi_dai_remove(struct snd_soc_dai *dai)
 
 		clear_bit(STATUS_PORT_STARTED, dai_data->status_mask);
 	}
+	dev_set_drvdata(dai->dev, NULL);
 	kfree(dai_data);
 
 	return 0;
