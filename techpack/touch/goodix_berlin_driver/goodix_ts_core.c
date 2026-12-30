@@ -2420,7 +2420,10 @@ static int goodix_get_charging_status(void)
 			return val.intval;
 	}
 
-	ts_err("Couldn't get usb online status, rc=%d\n", rc);
+	if (rc == -ENODEV)
+		ts_dbg("usb psy not ready yet, rc=%d\n", rc);
+	else
+		ts_err("Couldn't get usb online status, rc=%d\n", rc);
 	return rc < 0 ? rc : -EIO;
 }
 
