@@ -6184,6 +6184,10 @@ int dsi_panel_set_lp1(struct dsi_panel *panel)
 		dsi_pwr_panel_regulator_mode_set(&panel->power_info,
 			"ibb", REGULATOR_MODE_IDLE);
 
+	/* match 5.10: skip LP1/doze enter while backlight updates are blocked */
+	if (mi_dsi_panel_skip_lp(panel))
+		goto exit;
+
 	/* with the displayfeature HAL, the HAL sets the doze brightness */
 	if (panel->disp_op == MSM_DISP_OP_HWIO &&
 	    !mi_dsi_panel_set_lp(panel, SDE_MODE_DPMS_LP1, &rc)) {
@@ -6215,6 +6219,9 @@ int dsi_panel_set_lp2(struct dsi_panel *panel)
 
 	mutex_lock(&panel->panel_lock);
 	if (!panel->panel_initialized)
+		goto exit;
+
+	if (mi_dsi_panel_skip_lp(panel))
 		goto exit;
 
 	if (panel->disp_op == MSM_DISP_OP_HWIO &&
