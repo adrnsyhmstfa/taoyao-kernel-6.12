@@ -326,6 +326,9 @@ static int wcd938x_set_port_params(struct snd_soc_component *component,
 		return -EINVAL;
 	}
 
+	if (num_ports >= MAX_PORT) /* COS17_R9_W1B_WCD938X_FIX */
+		return -EINVAL;
+
 	for (i = 0; i <= num_ports; i++) {
 		for (j = 0; j < MAX_CH_PER_PORT; j++) {
 			if ((*map)[i][j].slave_port_type == slv_prt_type)
@@ -455,6 +458,12 @@ static int wcd938x_parse_port_mapping(struct device *dev,
 	}
 
 	map_length = map_size / (NUM_SWRS_DT_PARAMS * sizeof(u32));
+	if (!map_size || !map_length) {
+		dev_err(dev, "%s: invalid port map size %u\n",
+			__func__, map_size);
+		ret = -EINVAL;
+		goto err_port_map;
+	}
 
 	dt_array = kzalloc(map_size, GFP_KERNEL);
 
@@ -472,9 +481,12 @@ static int wcd938x_parse_port_mapping(struct device *dev,
 
 	for (i = 0; i < map_length; i++) {
 		port_num = dt_array[NUM_SWRS_DT_PARAMS * i];
+		if (port_num != old_port_num)
+			ch_iter = 0;
 
 		if (port_num >= MAX_PORT || ch_iter >= MAX_CH_PER_PORT) {
 			dev_err(dev, "%s: Invalid port or channel number\n", __func__);
+			ret = -EINVAL;
 			goto err_pdata_fail;
 		}
 
@@ -482,9 +494,6 @@ static int wcd938x_parse_port_mapping(struct device *dev,
 		ch_mask = dt_array[NUM_SWRS_DT_PARAMS * i + 2];
 		ch_rate = dt_array[NUM_SWRS_DT_PARAMS * i + 3];
 		master_port_type = dt_array[NUM_SWRS_DT_PARAMS * i + 4];
-
-		if (port_num != old_port_num)
-			ch_iter = 0;
 
 		(*map)[port_num][ch_iter].slave_port_type = slave_port_type;
 		(*map)[port_num][ch_iter].ch_mask = ch_mask;
@@ -602,6 +611,9 @@ static int wcd938x_rx_clk_disable(struct snd_soc_component *component)
 {
 	struct wcd938x_priv *wcd938x = snd_soc_component_get_drvdata(component);
 
+	if (wcd938x->rx_clk_cnt == 0)
+		return 0;
+
 	wcd938x->rx_clk_cnt--;
 	if (wcd938x->rx_clk_cnt == 0) {
 		snd_soc_component_update_bits(component,
@@ -687,7 +699,7 @@ static int wcd938x_codec_hphl_dac_event(struct snd_soc_dapm_widget *w,
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		snd_soc_component_update_bits(component,
-			WCD938X_HPH_NEW_INT_RDAC_HD2_CTL_R,
+			WCD938X_HPH_NEW_INT_RDAC_HD2_CTL_L,
 			0x0F, 0x01);
 		break;
 	}
@@ -959,9 +971,10 @@ static int wcd938x_codec_enable_hphr_pa(struct snd_soc_dapm_widget *w,
 			usleep_range(7000, 7100);
 		snd_soc_component_update_bits(component, WCD938X_ANA_HPH,
 						0x40, 0x00);
-		blocking_notifier_call_chain(&wcd938x->mbhc->notifier,
-					     WCD_EVENT_PRE_HPHR_PA_OFF,
-					     &wcd938x->mbhc->wcd_mbhc);
+		if (wcd938x->mbhc)
+			blocking_notifier_call_chain(&wcd938x->mbhc->notifier,
+						     WCD_EVENT_PRE_HPHR_PA_OFF,
+						     &wcd938x->mbhc->wcd_mbhc);
 		set_bit(HPH_PA_DELAY, &wcd938x->status_mask);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
@@ -977,9 +990,10 @@ static int wcd938x_codec_enable_hphr_pa(struct snd_soc_dapm_widget *w,
 				usleep_range(7000, 7100);
 			clear_bit(HPH_PA_DELAY, &wcd938x->status_mask);
 		}
-		blocking_notifier_call_chain(&wcd938x->mbhc->notifier,
-					     WCD_EVENT_POST_HPHR_PA_OFF,
-					     &wcd938x->mbhc->wcd_mbhc);
+		if (wcd938x->mbhc)
+			blocking_notifier_call_chain(&wcd938x->mbhc->notifier,
+						     WCD_EVENT_POST_HPHR_PA_OFF,
+						     &wcd938x->mbhc->wcd_mbhc);
 		snd_soc_component_update_bits(component, WCD938X_ANA_HPH,
 						0x10, 0x00);
 		snd_soc_component_update_bits(component,
@@ -1098,9 +1112,10 @@ static int wcd938x_codec_enable_hphl_pa(struct snd_soc_dapm_widget *w,
 			usleep_range(7000, 7100);
 		snd_soc_component_update_bits(component, WCD938X_ANA_HPH,
 						0x80, 0x00);
-		blocking_notifier_call_chain(&wcd938x->mbhc->notifier,
-					     WCD_EVENT_PRE_HPHL_PA_OFF,
-					     &wcd938x->mbhc->wcd_mbhc);
+		if (wcd938x->mbhc)
+			blocking_notifier_call_chain(&wcd938x->mbhc->notifier,
+						     WCD_EVENT_PRE_HPHL_PA_OFF,
+						     &wcd938x->mbhc->wcd_mbhc);
 		set_bit(HPH_PA_DELAY, &wcd938x->status_mask);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
@@ -1116,9 +1131,10 @@ static int wcd938x_codec_enable_hphl_pa(struct snd_soc_dapm_widget *w,
 				usleep_range(7000, 7100);
 			clear_bit(HPH_PA_DELAY, &wcd938x->status_mask);
 		}
-		blocking_notifier_call_chain(&wcd938x->mbhc->notifier,
-					     WCD_EVENT_POST_HPHL_PA_OFF,
-					     &wcd938x->mbhc->wcd_mbhc);
+		if (wcd938x->mbhc)
+			blocking_notifier_call_chain(&wcd938x->mbhc->notifier,
+						     WCD_EVENT_POST_HPHL_PA_OFF,
+						     &wcd938x->mbhc->wcd_mbhc);
 		snd_soc_component_update_bits(component, WCD938X_ANA_HPH,
 						0x20, 0x00);
 		snd_soc_component_update_bits(component,
@@ -1190,7 +1206,8 @@ static int wcd938x_codec_enable_aux_pa(struct snd_soc_dapm_widget *w,
 			     WCD_CLSH_STATE_AUX,
 			     hph_mode);
 
-		wcd938x->flyback_cur_det_disable--;
+		if (wcd938x->flyback_cur_det_disable > 0)
+			wcd938x->flyback_cur_det_disable--;
 		if (wcd938x->flyback_cur_det_disable == 0)
 			snd_soc_component_update_bits(component,
 						      WCD938X_FLYBACK_EN,
@@ -1303,7 +1320,8 @@ static int wcd938x_codec_enable_ear_pa(struct snd_soc_dapm_widget *w,
 			     WCD_CLSH_STATE_EAR,
 			     hph_mode);
 
-		wcd938x->flyback_cur_det_disable--;
+		if (wcd938x->flyback_cur_det_disable > 0)
+			wcd938x->flyback_cur_det_disable--;
 		if (wcd938x->flyback_cur_det_disable == 0)
 			snd_soc_component_update_bits(component,
 						      WCD938X_FLYBACK_EN,
@@ -1650,6 +1668,8 @@ static int wcd938x_tx_swr_ctrl(struct snd_soc_dapm_widget *w,
 
 	/* power mode is applicable only to analog mics */
 	if (strnstr(w->name, "ADC", sizeof("ADC"))) {
+		if (w->shift < ADC1 || (w->shift - ADC1) >= TX_ADC_MAX)
+			return -EINVAL;
 		/* Get channel rate */
 		rate = wcd938x_get_clk_rate(wcd938x->tx_mode[w->shift - ADC1]);
 	}
@@ -2102,7 +2122,7 @@ int wcd938x_micbias_control(struct snd_soc_component *component,
 				WCD938X_MICB4_TEST_CTL_2, 0x01, 0x01);
 			snd_soc_component_update_bits(component,
 				micb_reg, 0xC0, 0x40);
-			if (post_on_event)
+			if (post_on_event && wcd938x->mbhc)
 				blocking_notifier_call_chain(
 						&wcd938x->mbhc->notifier,
 						post_on_event,
@@ -2202,6 +2222,8 @@ int wcd938x_swr_dmic_register_notifier(struct snd_soc_component *component,
 	}
 
 	wcd938x_priv = snd_soc_component_get_drvdata(component);
+	if (!wcd938x_priv)
+		return -EINVAL;
 	wcd938x_priv->notify_swr_dmic = enable;
 	if (enable)
 		return blocking_notifier_chain_register(&wcd938x_priv->notifier,
@@ -2218,9 +2240,18 @@ static int wcd938x_event_notify(struct notifier_block *block,
 {
 	u16 event = (val & 0xffff);
 	int ret = 0;
-	struct wcd938x_priv *wcd938x = dev_get_drvdata((struct device *)data);
-	struct snd_soc_component *component = wcd938x->component;
+	struct wcd938x_priv *wcd938x;
+	struct snd_soc_component *component;
 	struct wcd_mbhc *mbhc;
+
+	if (!data)
+		return -EINVAL;
+
+	wcd938x = dev_get_drvdata((struct device *)data);
+	if (!wcd938x || !wcd938x->component)
+		return -EINVAL;
+
+	component = wcd938x->component;
 
 	switch (event) {
 	case BOLERO_SLV_EVT_TX_CH_HOLD_CLEAR:
@@ -2565,14 +2596,21 @@ int wcd938x_codec_force_enable_micbias_v2(struct snd_soc_component *component,
 	}
 
 	wcd938x_priv = snd_soc_component_get_drvdata(component);
+	if (!wcd938x_priv) {
+		pr_err("%s: wcd938x_priv is NULL\n", __func__);
+		return -EINVAL;
+	}
 
 	if (!wcd938x_priv->dev_up) {
+		mutex_lock(&wcd938x_priv->micb_lock);
 		if ((wcd938x_priv->pullup_ref[micb_index] > 0) &&
 			(event == SND_SOC_DAPM_POST_PMD)) {
 			wcd938x_priv->pullup_ref[micb_index]--;
 			ret = -ENODEV;
+			mutex_unlock(&wcd938x_priv->micb_lock);
 			goto done;
 		}
+		mutex_unlock(&wcd938x_priv->micb_lock);
 	}
 
 	switch (event) {
@@ -2652,6 +2690,8 @@ static int wcd938x_tx_mode_get(struct snd_kcontrol *kcontrol,
 	ret = wcd938x_tx_path_get(kcontrol->id.name, &path);
 	if (ret < 0)
 		return ret;
+	if (path >= TX_ADC_MAX)
+		return -EINVAL;
 
 	ucontrol->value.integer.value[0] = wcd938x->tx_mode[path];
 
@@ -2679,8 +2719,12 @@ static int wcd938x_tx_mode_put(struct snd_kcontrol *kcontrol,
 	ret = wcd938x_tx_path_get(kcontrol->id.name, &path);
 	if (ret)
 		return ret;
+	if (path >= TX_ADC_MAX)
+		return -EINVAL;
 
 	mode_val = ucontrol->value.enumerated.item[0];
+	if (mode_val >= ARRAY_SIZE(tx_mode_bit))
+		return -EINVAL;
 
 	dev_dbg(component->dev, "%s: mode: %d\n", __func__, mode_val);
 
@@ -2707,6 +2751,8 @@ static int wcd938x_rx_hph_mode_put(struct snd_kcontrol *kcontrol,
 	u32 mode_val;
 
 	mode_val = ucontrol->value.enumerated.item[0];
+	if (mode_val >= CLS_NONE)
+		return -EINVAL;
 
 	dev_dbg(component->dev, "%s: mode: %d\n", __func__, mode_val);
 
@@ -3807,10 +3853,10 @@ static ssize_t wcd938x_version_read(struct snd_info_entry *entry,
 
 	switch (priv->version) {
 	case WCD938X_VERSION_1_0:
-		len = snprintf(buffer, sizeof(buffer), "WCD938X_1_0\n");
+		len = scnprintf(buffer, sizeof(buffer), "WCD938X_1_0\n");
 		break;
 	default:
-		len = snprintf(buffer, sizeof(buffer), "VER_UNDEFINED\n");
+		len = scnprintf(buffer, sizeof(buffer), "VER_UNDEFINED\n");
 	}
 
 	return simple_read_from_buffer(buf, count, &pos, buffer, len);
@@ -3838,13 +3884,13 @@ static ssize_t wcd938x_variant_read(struct snd_info_entry *entry,
 
 	switch (priv->variant) {
 	case WCD9380:
-		len = snprintf(buffer, sizeof(buffer), "WCD9380\n");
+		len = scnprintf(buffer, sizeof(buffer), "WCD9380\n");
 		break;
 	case WCD9385:
-		len = snprintf(buffer, sizeof(buffer), "WCD9385\n");
+		len = scnprintf(buffer, sizeof(buffer), "WCD9385\n");
 		break;
 	default:
-		len = snprintf(buffer, sizeof(buffer), "VER_UNDEFINED\n");
+		len = scnprintf(buffer, sizeof(buffer), "VER_UNDEFINED\n");
 	}
 
 	return simple_read_from_buffer(buf, count, &pos, buffer, len);
@@ -3900,6 +3946,8 @@ int wcd938x_info_create_codec_entry(struct snd_info_entry *codec_root,
 		return -EINVAL;
 
 	priv = snd_soc_component_get_drvdata(component);
+	if (!priv || !component->card || !component->card->snd_card)
+		return -EINVAL;
 	if (priv->entry) {
 		dev_dbg(priv->dev,
 			"%s:wcd938x module already created\n", __func__);
@@ -3917,6 +3965,7 @@ int wcd938x_info_create_codec_entry(struct snd_info_entry *codec_root,
 	priv->entry->mode = S_IFDIR | 0555;
 	if (snd_info_register(priv->entry) < 0) {
 		snd_info_free_entry(priv->entry);
+		priv->entry = NULL;
 		return -ENOMEM;
 	}
 	version_entry = snd_info_create_card_entry(card->snd_card,
@@ -3926,6 +3975,7 @@ int wcd938x_info_create_codec_entry(struct snd_info_entry *codec_root,
 		dev_dbg(component->dev, "%s: failed to create wcd938x version entry\n",
 			__func__);
 		snd_info_free_entry(priv->entry);
+		priv->entry = NULL;
 		return -ENOMEM;
 	}
 
@@ -3937,6 +3987,7 @@ int wcd938x_info_create_codec_entry(struct snd_info_entry *codec_root,
 	if (snd_info_register(version_entry) < 0) {
 		snd_info_free_entry(version_entry);
 		snd_info_free_entry(priv->entry);
+		priv->entry = NULL;
 		return -ENOMEM;
 	}
 	priv->version_entry = version_entry;
@@ -3948,7 +3999,9 @@ int wcd938x_info_create_codec_entry(struct snd_info_entry *codec_root,
 		dev_dbg(component->dev, "%s: failed to create wcd938x variant entry\n",
 			__func__);
 		snd_info_free_entry(version_entry);
+		priv->version_entry = NULL;
 		snd_info_free_entry(priv->entry);
+		priv->entry = NULL;
 		return -ENOMEM;
 	}
 
@@ -3960,7 +4013,9 @@ int wcd938x_info_create_codec_entry(struct snd_info_entry *codec_root,
 	if (snd_info_register(variant_entry) < 0) {
 		snd_info_free_entry(variant_entry);
 		snd_info_free_entry(version_entry);
+		priv->version_entry = NULL;
 		snd_info_free_entry(priv->entry);
+		priv->entry = NULL;
 		return -ENOMEM;
 	}
 	priv->variant_entry = variant_entry;
@@ -4391,6 +4446,9 @@ static int wcd938x_bind(struct device *dev)
 	int ret = 0, i = 0;
 	struct wcd938x_pdata *pdata = dev_get_platdata(dev);
 	struct wcd938x_priv *wcd938x = dev_get_drvdata(dev);
+
+	if (!pdata || !wcd938x)
+		return -EINVAL;
 
 	/*
 	 * Add 5msec delay to provide sufficient time for
