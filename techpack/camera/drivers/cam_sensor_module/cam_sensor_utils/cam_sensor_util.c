@@ -23,6 +23,9 @@ static struct i2c_settings_list*
 {
 	struct i2c_settings_list *tmp;
 
+	if (!i2c_reg_settings || !size) /* COS17_R10_W2_CAM_SENSOR_UTIL_FIX */
+		return NULL;
+
 	tmp = kzalloc(sizeof(struct i2c_settings_list), GFP_KERNEL);
 
 	if (tmp != NULL)
@@ -32,7 +35,7 @@ static struct i2c_settings_list*
 		return NULL;
 
 	tmp->i2c_settings.reg_setting = (struct cam_sensor_i2c_reg_array *)
-		vzalloc(size * sizeof(struct cam_sensor_i2c_reg_array));
+		vzalloc(array_size(size, sizeof(struct cam_sensor_i2c_reg_array)));
 	if (tmp->i2c_settings.reg_setting == NULL) {
 		list_del(&(tmp->list));
 		kfree(tmp);
@@ -130,9 +133,13 @@ int32_t cam_sensor_handle_delay(
 		i2c_list =
 			list_entry(list_ptr, struct i2c_settings_list, list);
 		if (generic_op_code ==
-			CAMERA_SENSOR_WAIT_OP_HW_UCND)
+			CAMERA_SENSOR_WAIT_OP_HW_UCND) {
+			if (!i2c_list->i2c_settings.reg_setting ||
+				offset > i2c_list->i2c_settings.size)
+				return -EINVAL;
 			i2c_list->i2c_settings.reg_setting[offset - 1].delay =
 				cmd_uncond_wait->delay;
+		}
 		else
 			i2c_list->i2c_settings.delay = cmd_uncond_wait->delay;
 		(*cmd_buf) +=
@@ -255,8 +262,12 @@ static int32_t cam_sensor_handle_continuous_write(
 	else if (cam_cmd_i2c_continuous_wr->header.op_code ==
 		CAMERA_SENSOR_I2C_OP_CONT_WR_SEQN)
 		i2c_list->op_code = CAM_SENSOR_I2C_WRITE_SEQ;
-	else
+	else {
+		list_del(&(i2c_list->list));
+		vfree(i2c_list->i2c_settings.reg_setting);
+		kfree(i2c_list);
 		return -EINVAL;
+	}
 
 	i2c_list->i2c_settings.addr_type =
 		cam_cmd_i2c_continuous_wr->header.addr_type;
@@ -388,7 +399,7 @@ int32_t cam_sensor_util_write_qtimer_to_io_buffer(
 static int32_t cam_sensor_handle_random_read(
 	struct cam_cmd_i2c_random_rd *cmd_i2c_random_rd,
 	struct i2c_settings_array *i2c_reg_settings,
-	uint16_t *cmd_length_in_bytes,
+	uint32_t *cmd_length_in_bytes,
 	int32_t *offset,
 	struct list_head **list,
 	struct cam_buf_io_cfg *io_cfg, uint32_t payload_count)
@@ -409,6 +420,9 @@ static int32_t cam_sensor_handle_random_read(
 	rc = cam_sensor_get_io_buffer(io_cfg, &(i2c_list->i2c_settings));
 	if (rc) {
 		CAM_ERR(CAM_SENSOR, "Failed to get read buffer: %d", rc);
+		list_del(&(i2c_list->list));
+		vfree(i2c_list->i2c_settings.reg_setting);
+		kfree(i2c_list);
 	} else {
 		*cmd_length_in_bytes = sizeof(struct i2c_rdwr_header) +
 			(sizeof(struct cam_cmd_read) *
@@ -435,7 +449,7 @@ static int32_t cam_sensor_handle_random_read(
 static int32_t cam_sensor_handle_continuous_read(
 	struct cam_cmd_i2c_continuous_rd *cmd_i2c_continuous_rd,
 	struct i2c_settings_array *i2c_reg_settings,
-	uint16_t *cmd_length_in_bytes, int32_t *offset,
+	uint32_t *cmd_length_in_bytes, int32_t *offset,
 	struct list_head **list,
 	struct cam_buf_io_cfg *io_cfg)
 {
@@ -454,6 +468,9 @@ static int32_t cam_sensor_handle_continuous_read(
 	rc = cam_sensor_get_io_buffer(io_cfg, &(i2c_list->i2c_settings));
 	if (rc) {
 		CAM_ERR(CAM_SENSOR, "Failed to get read buffer: %d", rc);
+		list_del(&(i2c_list->list));
+		vfree(i2c_list->i2c_settings.reg_setting);
+		kfree(i2c_list);
 	} else {
 		*cmd_length_in_bytes = sizeof(struct cam_cmd_i2c_continuous_rd);
 		i2c_list->op_code = CAM_SENSOR_I2C_READ_SEQ;
@@ -701,6 +718,13 @@ int cam_sensor_i2c_command_parser(
 
 				} else if (generic_op_code ==
 					CAMERA_SENSOR_WAIT_OP_COND) {
+					if ((remain_len - byte_cnt) <
+						sizeof(struct cam_cmd_conditional_wait)) {
+						CAM_ERR(CAM_SENSOR,
+							"Not enough poll buffer");
+						rc = -EINVAL;
+						goto end;
+					}
 					rc = cam_sensor_handle_poll(
 						&cmd_buf, i2c_reg_settings,
 						&byte_cnt, &j, &list);
@@ -743,7 +767,7 @@ int cam_sensor_i2c_command_parser(
 				break;
 			}
 			case CAMERA_SENSOR_CMD_TYPE_I2C_RNDM_RD: {
-				uint16_t cmd_length_in_bytes   = 0;
+				uint32_t cmd_length_in_bytes   = 0;
 				struct cam_cmd_i2c_random_rd *i2c_random_rd =
 				(struct cam_cmd_i2c_random_rd *)cmd_buf;
 				payload_count = i2c_random_rd->header.count;
@@ -785,7 +809,7 @@ int cam_sensor_i2c_command_parser(
 				break;
 			}
 			case CAMERA_SENSOR_CMD_TYPE_I2C_CONT_RD: {
-				uint16_t cmd_length_in_bytes   = 0;
+				uint32_t cmd_length_in_bytes   = 0;
 				struct cam_cmd_i2c_continuous_rd
 				*i2c_continuous_rd =
 				(struct cam_cmd_i2c_continuous_rd *)cmd_buf;
@@ -922,11 +946,16 @@ int32_t cam_sensor_i2c_read_data(
 	uint32_t                  buff_length = 0;
 	uint32_t                  read_length = 0;
 
+	if (!i2c_settings || !io_master_info)
+		return -EINVAL;
+
 	list_for_each_entry(i2c_list,
 		&(i2c_settings->list_head), list) {
 		read_buff = i2c_list->i2c_settings.read_buff;
 		buff_length = i2c_list->i2c_settings.read_buff_len;
-		if ((read_buff == NULL) || (buff_length == 0)) {
+		if ((read_buff == NULL) || (buff_length == 0) ||
+			!i2c_list->i2c_settings.reg_setting ||
+			i2c_list->i2c_settings.data_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {
 			CAM_ERR(CAM_SENSOR,
 				"Invalid input buffer, buffer: %pK, length: %d",
 				read_buff, buff_length);
@@ -934,10 +963,11 @@ int32_t cam_sensor_i2c_read_data(
 		}
 
 		if (i2c_list->op_code == CAM_SENSOR_I2C_READ_RANDOM) {
-			read_length = i2c_list->i2c_settings.data_type *
-				i2c_list->i2c_settings.size;
-			if ((read_length > buff_length) ||
-				(read_length < i2c_list->i2c_settings.size)) {
+			if (i2c_list->i2c_settings.data_type <=
+				CAMERA_SENSOR_I2C_TYPE_INVALID ||
+				check_mul_overflow((uint32_t)i2c_list->i2c_settings.data_type,
+				i2c_list->i2c_settings.size, &read_length) ||
+				(read_length > buff_length)) {
 				CAM_ERR(CAM_SENSOR,
 				"Invalid size, readLen:%d, bufLen:%d, size: %d",
 				read_length, buff_length,
@@ -970,7 +1000,8 @@ int32_t cam_sensor_i2c_read_data(
 			}
 		} else if (i2c_list->op_code == CAM_SENSOR_I2C_READ_SEQ) {
 			read_length = i2c_list->i2c_settings.size;
-			if (read_length > buff_length) {
+			if (!read_length || read_length > INT_MAX ||
+				read_length > buff_length) {
 				CAM_ERR(CAM_SENSOR,
 				"Invalid buffer size, readLen: %d, bufLen: %d",
 				read_length, buff_length);
@@ -1470,9 +1501,10 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
 
 			tot_size = tot_size +
 				sizeof(struct cam_cmd_unconditional_wait);
-			if (tot_size > cmd_length) {
+			if (tot_size > (size_t)cmd_length) {
 				CAM_ERR(CAM_SENSOR, "Command Buffer is wrong");
-				return -EINVAL;
+				rc = -EINVAL;
+				goto free_power_settings;
 			}
 			scr = (void *) (wait_cmd);
 			ptr = (void *)
@@ -1553,7 +1585,7 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
 		}
 	}
 
-	goto free_power_command;
+	return rc;
 free_power_settings:
 	kfree(power_info->power_down_setting);
 	kfree(power_info->power_setting);
@@ -1561,9 +1593,6 @@ free_power_settings:
 	power_info->power_setting = NULL;
 	power_info->power_down_setting_size = 0;
 	power_info->power_setting_size = 0;
-free_power_command:
-	kfree(pwr_cmd);
-	pwr_cmd = NULL;
 	return rc;
 }
 
@@ -1582,12 +1611,14 @@ int cam_get_dt_power_setting_data(struct device_node *of_node,
 		return -EINVAL;
 
 	count = of_property_count_strings(of_node, "qcom,cam-power-seq-type");
-	power_info->power_setting_size = count;
 
 	CAM_DBG(CAM_SENSOR, "qcom,cam-power-seq-type count %d", count);
 
 	if (count <= 0)
 		return 0;
+	if (count > MAX_POWER_CONFIG)
+		return -EINVAL;
+	power_info->power_setting_size = count;
 
 	ps = kcalloc(count, sizeof(*ps), GFP_KERNEL);
 	if (!ps)
@@ -1673,6 +1704,8 @@ ERROR2:
 	kfree(array);
 ERROR1:
 	kfree(ps);
+	power_info->power_setting = NULL;
+	power_info->power_setting_size = 0;
 	return rc;
 }
 
@@ -1760,6 +1793,7 @@ int cam_sensor_util_init_gpio_pin_tbl(
 			goto free_gpio_info;
 		} else if (val >= gpio_array_size) {
 			CAM_ERR(CAM_SENSOR, "gpio-vio invalid %d", val);
+			rc = -EINVAL;
 			goto free_gpio_info;
 		}
 		gpio_num_info->gpio_num[SENSOR_VIO] =
@@ -1906,7 +1940,7 @@ int cam_sensor_util_init_gpio_pin_tbl(
 
 free_gpio_info:
 	kfree(gpio_num_info);
-	gpio_num_info = NULL;
+	*pgpio_num_info = NULL;
 	return rc;
 }
 
@@ -1943,7 +1977,12 @@ int cam_sensor_bob_pwm_mode_switch(struct cam_hw_soc_info *soc_info,
 	int bob_reg_idx, bool flag)
 {
 	int rc = 0;
-	uint32_t op_current =
+	uint32_t op_current;
+
+	if (!soc_info || bob_reg_idx < 0 ||
+		bob_reg_idx >= soc_info->num_rgltr)
+		return -EINVAL;
+	op_current =
 		(flag == true) ? soc_info->rgltr_op_mode[bob_reg_idx] : 0;
 
 	if (soc_info->rgltr[bob_reg_idx] != NULL) {
@@ -1962,7 +2001,8 @@ int msm_cam_sensor_handle_reg_gpio(int seq_type,
 {
 	int gpio_offset = -1;
 
-	if (!gpio_num_info) {
+	if (!gpio_num_info || seq_type < 0 ||
+		seq_type >= SENSOR_SEQ_TYPE_MAX) {
 		CAM_INFO(CAM_SENSOR, "Input Parameters are not proper");
 		return 0;
 	}
@@ -2039,10 +2079,13 @@ int cam_sensor_core_power_up(struct cam_sensor_power_ctrl_t *ctrl,
 	struct msm_camera_gpio_num_info *gpio_num_info = NULL;
 
 	CAM_DBG(CAM_SENSOR, "Enter");
-	if (!ctrl) {
+	if (!ctrl || !soc_info) {
 		CAM_ERR(CAM_SENSOR, "Invalid ctrl handle");
 		return -EINVAL;
 	}
+	if (ctrl->power_setting_size > MAX_POWER_CONFIG ||
+		(ctrl->power_setting_size && !ctrl->power_setting))
+		return -EINVAL;
 
 	gpio_num_info = ctrl->gpio_num_info;
 	num_vreg = soc_info->num_rgltr;
@@ -2094,6 +2137,7 @@ int cam_sensor_core_power_up(struct cam_sensor_power_ctrl_t *ctrl,
 				CAM_ERR(CAM_SENSOR, "clk index %d >= max %u",
 					power_setting->seq_val,
 					soc_info->num_clk);
+				rc = -EINVAL;
 				goto power_up_failed;
 			}
 			for (j = 0; j < num_vreg; j++) {
@@ -2161,10 +2205,12 @@ int cam_sensor_core_power_up(struct cam_sensor_power_ctrl_t *ctrl,
 		case SENSOR_CUSTOM_GPIO2:
 			if (no_gpio) {
 				CAM_ERR(CAM_SENSOR, "request gpio failed");
+				rc = no_gpio;
 				goto power_up_failed;
 			}
 			if (!gpio_num_info) {
 				CAM_ERR(CAM_SENSOR, "Invalid gpio_num_info");
+				rc = -EINVAL;
 				goto power_up_failed;
 			}
 			CAM_DBG(CAM_SENSOR, "gpio set val %d",
@@ -2196,6 +2242,7 @@ int cam_sensor_core_power_up(struct cam_sensor_power_ctrl_t *ctrl,
 				CAM_ERR(CAM_SENSOR, "vreg index %d >= max %d",
 					power_setting->seq_val,
 					CAM_VREG_MAX);
+				rc = -EINVAL;
 				goto power_up_failed;
 			}
 			if (power_setting->seq_val < num_vreg) {
@@ -2351,7 +2398,10 @@ power_up_failed:
 			ctrl->pinctrl_info.gpio_state_suspend);
 		if (ret)
 			CAM_ERR(CAM_SENSOR, "cannot set pin to suspend state");
-		devm_pinctrl_put(ctrl->pinctrl_info.pinctrl);
+		if (ctrl->pinctrl_info.pinctrl) {
+			devm_pinctrl_put(ctrl->pinctrl_info.pinctrl);
+			ctrl->pinctrl_info.pinctrl = NULL;
+		}
 	}
 
 	ctrl->cam_pinctrl_status = 0;
@@ -2403,9 +2453,10 @@ int cam_sensor_util_power_down(struct cam_sensor_power_ctrl_t *ctrl,
 		return -EINVAL;
 	}
 
-	if (ctrl->power_down_setting_size > MAX_POWER_CONFIG) {
+	if (ctrl->power_down_setting_size > MAX_POWER_CONFIG ||
+		(ctrl->power_down_setting_size && !ctrl->power_down_setting)) {
 		CAM_ERR(CAM_SENSOR, "Invalid: power setting size %d",
-			ctrl->power_setting_size);
+			ctrl->power_down_setting_size);
 		return -EINVAL;
 	}
 
@@ -2443,7 +2494,7 @@ int cam_sensor_util_power_down(struct cam_sensor_power_ctrl_t *ctrl,
 				CAM_ERR(CAM_SENSOR, "failed: No gpio");
 				continue;
 			}
-			if (!gpio_num_info->valid[pd->seq_type])
+			if (!gpio_num_info || !gpio_num_info->valid[pd->seq_type])
 				continue;
 
 			cam_res_mgr_gpio_set_value(
@@ -2467,7 +2518,7 @@ int cam_sensor_util_power_down(struct cam_sensor_power_ctrl_t *ctrl,
 				ctrl, pd->seq_type,
 				pd->seq_val);
 			if (ps) {
-				if (pd->seq_val < num_vreg) {
+				if (ps->seq_val < num_vreg) {
 					CAM_DBG(CAM_SENSOR,
 						"Disable Regulator");
 					ret =  cam_soc_util_regulator_disable(
@@ -2528,7 +2579,10 @@ int cam_sensor_util_power_down(struct cam_sensor_power_ctrl_t *ctrl,
 		if (ret)
 			CAM_ERR(CAM_SENSOR, "cannot set pin to suspend state");
 
-		devm_pinctrl_put(ctrl->pinctrl_info.pinctrl);
+		if (ctrl->pinctrl_info.pinctrl) {
+			devm_pinctrl_put(ctrl->pinctrl_info.pinctrl);
+			ctrl->pinctrl_info.pinctrl = NULL;
+		}
 	}
 
 	cam_sensor_util_request_gpio_table(soc_info, 0);
