@@ -413,9 +413,12 @@ static bool proxy_afe_started = false;
 static bool is_afe_proxy_port(int port_id);
 static bool q6afe_is_afe_lsm_port(int port_id);
 
-static void q6afe_unload_avcs_modules(u16 port_id, int index)
+static void q6afe_unload_avcs_modules(u16 port_id, int index) /* COS17_R9_W3B_Q6AFE_FIX */
 {
 	int ret = 0;
+
+	if (index < 0 || index >= MAX_ALLOWED_USE_CASES || !pm[index])
+		return;
 
 	ret = q6core_avcs_load_unload_modules(pm[index]->payload,
 			AVCS_UNLOAD_MODULES);
@@ -438,7 +441,7 @@ static int q6afe_load_avcs_modules(int num_modules, u16 port_id,
 	struct afe_avcs_payload_port_mapping payload_map;
 	struct avcs_load_unload_modules_sec_payload sec_payload;
 
-	if (num_modules <= 0) {
+	if (num_modules <= 0 || num_modules > 0xFF) {
 		pr_err("%s: Invalid number of modules to load\n", __func__);
 		return -EINVAL;
 	}
@@ -481,6 +484,12 @@ static int q6afe_load_avcs_modules(int num_modules, u16 port_id,
 					pm[i]->payload->load_unload_info[0].id1 =
 					AVS_MODULE_ID_PACKETIZER_COP_V2;
 
+				if (num_modules < 2) {
+					pr_err("%s: Invalid num_modules %d\n",
+					       __func__, num_modules);
+					ret = -EINVAL;
+					goto fail;
+				}
 				pm[i]->payload->load_unload_info[1].module_type =
 						AMDB_MODULE_TYPE_ENCODER;
 				pm[i]->payload->load_unload_info[1].id1 =
@@ -505,6 +514,12 @@ static int q6afe_load_avcs_modules(int num_modules, u16 port_id,
 					goto load_unload;
 				}
 
+				if (num_modules < 2) {
+					pr_err("%s: Invalid num_modules %d\n",
+					       __func__, num_modules);
+					ret = -EINVAL;
+					goto fail;
+				}
 				pm[i]->payload->load_unload_info[1].module_type =
 						AMDB_MODULE_TYPE_DECODER;
 				pm[i]->payload->load_unload_info[1].id1 =
@@ -587,6 +602,8 @@ void afe_get_spk_r0(int *spk_r0)
 {
 	uint16_t i = 0;
 
+	if (!spk_r0)
+		return;
 	for (; i < SP_V2_NUM_MAX_SPKRS; i++)
 		spk_r0[i] = this_afe.prot_cfg.r0[i];
 }
@@ -595,6 +612,8 @@ void afe_get_spk_t0(int *spk_t0)
 {
 	uint16_t i = 0;
 
+	if (!spk_t0)
+		return;
 	for (; i < SP_V2_NUM_MAX_SPKRS; i++)
 		spk_t0[i] = this_afe.prot_cfg.t0[i];
 }
@@ -608,6 +627,8 @@ void afe_get_spk_v_vali_sts(int *spk_v_vali_sts)
 {
 	uint16_t i = 0;
 
+	if (!spk_v_vali_sts)
+		return;
 	for (; i < SP_V2_NUM_MAX_SPKRS; i++)
 		spk_v_vali_sts[i] =
 			this_afe.th_vi_v_vali_resp.param.status[i];
@@ -651,6 +672,8 @@ EXPORT_SYMBOL(afe_get_topology);
  */
 void afe_set_aanc_info(struct aanc_data *q6_aanc_info)
 {
+	if (!q6_aanc_info)
+		return;
 	this_afe.aanc_info.aanc_active = q6_aanc_info->aanc_active;
 	this_afe.aanc_info.aanc_rx_port = q6_aanc_info->aanc_rx_port;
 	this_afe.aanc_info.aanc_tx_port = q6_aanc_info->aanc_tx_port;
@@ -668,6 +691,8 @@ static void afe_callback_debug_print(struct apr_client_data *data)
 	uint32_t *payload;
 
 	payload = data->payload;
+	if (!payload)
+		return;
 
 	if (data->payload_size >= 8)
 		pr_debug("%s: code = 0x%x PL#0[0x%x], PL#1[0x%x], size = %d\n",
@@ -898,7 +923,8 @@ static int32_t sp_make_afe_callback(uint32_t opcode, uint32_t *payload,
 				__func__,num_ch);
 			return -EINVAL;
 		}
-		if (param_hdr.param_size != (num_ch * sizeof(struct afe_sp_rx_tmax_xmax_logging_param))) {
+		if (param_hdr.param_size >
+		    sizeof(struct afe_sp_rx_tmax_xmax_logging_param)) {
 			pr_err("%s: Error: param_size %d is greater than expected\n",
 				 __func__, param_hdr.param_size);
 			return -EINVAL;
@@ -1143,9 +1169,11 @@ static int32_t afe_callback(struct apr_client_data *data, void *priv)
 			this_afe.cal_data);
 
 		/* Reset the custom topology mode: to resend again to AFE. */
-		mutex_lock(&this_afe.cal_data[AFE_CUST_TOPOLOGY_CAL]->lock);
-		this_afe.set_custom_topology = 1;
-		mutex_unlock(&this_afe.cal_data[AFE_CUST_TOPOLOGY_CAL]->lock);
+		if (this_afe.cal_data[AFE_CUST_TOPOLOGY_CAL]) {
+			mutex_lock(&this_afe.cal_data[AFE_CUST_TOPOLOGY_CAL]->lock);
+			this_afe.set_custom_topology = 1;
+			mutex_unlock(&this_afe.cal_data[AFE_CUST_TOPOLOGY_CAL]->lock);
+		}
 		rtac_clear_mapping(AFE_RTAC_CAL);
 
 		if (this_afe.apr) {
@@ -1815,8 +1843,11 @@ static int q6afe_set_params_v2(u16 port_id, int index,
 	uint32_t size = sizeof(struct afe_port_cmd_set_param_v2);
 	int rc = 0;
 
-	if (packed_param_data != NULL)
+	if (packed_param_data != NULL) {
+		if (packed_data_size > U16_MAX - size)
+			return -EINVAL;
 		size += packed_data_size;
+	}
 	set_param = kzalloc(size, GFP_KERNEL);
 	if (set_param == NULL)
 		return -ENOMEM;
@@ -1864,8 +1895,11 @@ static int q6afe_set_params_v3(u16 port_id, int index,
 	uint32_t size = sizeof(struct afe_port_cmd_set_param_v3);
 	int rc = 0;
 
-	if (packed_param_data != NULL)
+	if (packed_param_data != NULL) {
+		if (packed_data_size > U16_MAX - size)
+			return -EINVAL;
 		size += packed_data_size;
+	}
 	set_param = kzalloc(size, GFP_KERNEL);
 	if (set_param == NULL)
 		return -ENOMEM;
@@ -1936,9 +1970,12 @@ static int q6afe_pack_and_set_param_in_band(u16 port_id, int index,
 					    u8 *param_data)
 {
 	u8 *packed_param_data = NULL;
-	int packed_data_size = sizeof(union param_hdrs) + param_hdr.param_size;
+	int packed_data_size = 0;
 	int ret;
 
+	if (param_hdr.param_size > U16_MAX - sizeof(union param_hdrs))
+		return -EINVAL;
+	packed_data_size = sizeof(union param_hdrs) + param_hdr.param_size;
 	packed_param_data = kzalloc(packed_data_size, GFP_KERNEL);
 	if (packed_param_data == NULL)
 		return -ENOMEM;
@@ -2081,6 +2118,9 @@ static int q6afe_get_params(u16 port_id, struct mem_mapping_hdr *mem_hdr,
 	int index;
 	int ret;
 
+	if (!param_hdr)
+		return -EINVAL;
+
 	ret = afe_q6_interface_prepare();
 	if (ret != 0) {
 		pr_err("%s: Q6 interface prepare failed %d\n", __func__, ret);
@@ -2118,8 +2158,11 @@ static int q6afe_svc_set_params_v1(int index, struct mem_mapping_hdr *mem_hdr,
 	uint32_t size = sizeof(struct afe_svc_cmd_set_param_v1);
 	int rc = 0;
 
-	if (packed_param_data != NULL)
+	if (packed_param_data != NULL) {
+		if (packed_data_size > U16_MAX - size)
+			return -EINVAL;
 		size += packed_data_size;
+	}
 	svc_set_param = kzalloc(size, GFP_KERNEL);
 	if (svc_set_param == NULL)
 		return -ENOMEM;
@@ -2162,11 +2205,14 @@ static int q6afe_svc_set_params_v2(int index, struct mem_mapping_hdr *mem_hdr,
 				   u8 *packed_param_data, u32 packed_data_size)
 {
 	struct afe_svc_cmd_set_param_v2 *svc_set_param = NULL;
-	uint16_t size = sizeof(struct afe_svc_cmd_set_param_v2);
+	uint32_t size = sizeof(struct afe_svc_cmd_set_param_v2);
 	int rc = 0;
 
-	if (packed_param_data != NULL)
+	if (packed_param_data != NULL) {
+		if (packed_data_size > U16_MAX - size)
+			return -EINVAL;
 		size += packed_data_size;
+	}
 	svc_set_param = kzalloc(size, GFP_KERNEL);
 	if (svc_set_param == NULL)
 		return -ENOMEM;
@@ -2212,8 +2258,11 @@ static int q6afe_clk_set_params_v1(int index, struct mem_mapping_hdr *mem_hdr,
 	uint32_t size = sizeof(struct afe_svc_cmd_set_param_v1);
 	int rc = 0;
 
-	if (packed_param_data != NULL)
+	if (packed_param_data != NULL) {
+		if (packed_data_size > U16_MAX - size)
+			return -EINVAL;
 		size += packed_data_size;
+	}
 	svc_set_param = kzalloc(size, GFP_KERNEL);
 	if (svc_set_param == NULL)
 		return -ENOMEM;
@@ -2256,11 +2305,14 @@ static int q6afe_clk_set_params_v2(int index, struct mem_mapping_hdr *mem_hdr,
 				   u8 *packed_param_data, u32 packed_data_size)
 {
 	struct afe_svc_cmd_set_param_v2 *svc_set_param = NULL;
-	uint16_t size = sizeof(struct afe_svc_cmd_set_param_v2);
+	uint32_t size = sizeof(struct afe_svc_cmd_set_param_v2);
 	int rc = 0;
 
-	if (packed_param_data != NULL)
+	if (packed_param_data != NULL) {
+		if (packed_data_size > U16_MAX - size)
+			return -EINVAL;
 		size += packed_data_size;
+	}
 	svc_set_param = kzalloc(size, GFP_KERNEL);
 	if (svc_set_param == NULL)
 		return -ENOMEM;
@@ -2323,6 +2375,11 @@ static int q6afe_svc_set_params(int index, struct mem_mapping_hdr *mem_hdr,
 {
 	int ret;
 
+	if (index < 0 || index >= AFE_MAX_PORTS) {
+		pr_err("%s: AFE port index[%d] invalid\n", __func__, index);
+		return -EINVAL;
+	}
+
 	ret = afe_q6_interface_prepare();
 	if (ret != 0) {
 		pr_err("%s: Q6 interface prepare failed %d\n", __func__, ret);
@@ -2344,11 +2401,14 @@ static int q6afe_svc_pack_and_set_param_in_band(int index,
 						u8 *param_data)
 {
 	u8 *packed_param_data = NULL;
-	u32 packed_data_size =
-		sizeof(struct param_hdr_v3) + param_hdr.param_size;
+	u32 packed_data_size = 0;
 	int ret = 0;
 	bool is_iid_supported = q6common_is_instance_id_supported();
 
+	if (param_hdr.param_size > U16_MAX - sizeof(struct param_hdr_v3))
+		return -EINVAL;
+	packed_data_size =
+		sizeof(struct param_hdr_v3) + param_hdr.param_size;
 	packed_param_data = kzalloc(packed_data_size, GFP_KERNEL);
 	if (!packed_param_data)
 		return -ENOMEM;
@@ -2552,12 +2612,15 @@ static int afe_send_cps_config(int src_port)
 	size_t param_size = 0;
 
 	if ((-1 == this_afe.vi_tx_port) || (!this_afe.cps_ch_mask) ||
-	    (!this_afe.cps_config)) {
+	    (!this_afe.cps_config) || (!this_afe.cps_config->spkr_dep_cfg) ||
+	    (!this_afe.num_spkrs) ||
+	    (this_afe.num_spkrs > SP_V4_NUM_MAX_SPKRS)) {
 		pr_err("%s: speaker prot not configured for 0x%x\n", __func__,
 		       src_port);
 		return -EINVAL;
 	}
 
+	memset(&param_info, 0, sizeof(param_info));
 	param_size = sizeof(struct afe_cps_hw_intf_cfg) -
 			sizeof(this_afe.cps_config->spkr_dep_cfg) +
 			(sizeof(struct lpass_swr_spkr_dep_cfg_t)
@@ -2573,14 +2636,13 @@ static int afe_send_cps_config(int src_port)
 	memcpy(packed_payload, this_afe.cps_config, cpy_size);
 
 	while (ch_copied < this_afe.num_spkrs) {
-		if (!(this_afe.cps_ch_mask & (1 << i))) {
-			i++;
-			continue;
-		}
-
-		if (i >= this_afe.num_spkrs) {
+		if (i >= this_afe.num_spkrs || i >= 32) {
 			pr_err("%s: invalid ch index %d\n", __func__, i);
 			goto fail_cmd;
+		}
+		if (!(this_afe.cps_ch_mask & (1U << i))) {
+			i++;
+			continue;
 		}
 		memcpy(packed_payload + cpy_size,
 			&this_afe.cps_config->spkr_dep_cfg[i],
@@ -3424,9 +3486,8 @@ static int afe_get_cal_topology_id(u16 port_id, u32 *topology_id,
 
 	afe_top_info = ((struct audio_cal_info_afe_top *)
 		cal_block->cal_info);
-	if (!afe_top_info->topology) {
-		pr_err("%s: invalid topology id : [%d, %d]\n",
-		       __func__, afe_top_info->acdb_id, afe_top_info->topology);
+	if (!afe_top_info || !afe_top_info->topology) {
+		pr_err("%s: invalid topology id\n", __func__);
 		ret = -EINVAL;
 		goto unlock;
 	}
@@ -3915,7 +3976,7 @@ static int send_afe_cal_type(int cal_index, int port_id)
 		goto done;
 	}
 
-	if (afe_port_index < 0) {
+	if (afe_port_index < 0 || afe_port_index >= AFE_MAX_PORTS) {
 		pr_err("%s: Error getting AFE port index %d\n",
 			__func__, afe_port_index);
 		ret = -EINVAL;
@@ -4197,6 +4258,7 @@ int aw_send_afe_cal_apr(uint32_t param_id, void *buf, int cmd_size, bool write)
 	port_index = q6audio_get_port_index(port_id);
 	if (port_index >= AFE_MAX_PORTS) {
 		pr_err("%s: Invalid AFE port = 0x%x\n", __func__, port_id);
+		result = -EINVAL;
 		goto err;
 	}
 
@@ -5388,9 +5450,14 @@ EXPORT_SYMBOL(afe_set_cal_mode);
 void afe_set_vad_cfg(u32 vad_enable, u32 preroll_config,
 		     u32 port_id)
 {
-	uint16_t port_index;
+	int port_index;
 
 	port_index = afe_get_port_index(port_id);
+	if (port_index < 0 || port_index >= AFE_MAX_PORTS) {
+		pr_err("%s: AFE port index[%d] invalid!\n",
+		       __func__, port_index);
+		return;
+	}
 	this_afe.vad_cfg[port_index].is_enable = vad_enable;
 	this_afe.vad_cfg[port_index].pre_roll = preroll_config;
 }
@@ -8326,8 +8393,11 @@ int q6afe_audio_client_buf_alloc_contiguous(unsigned int dir,
 	struct afe_audio_buffer *buf;
 	size_t len;
 
-	if (!(ac) || ((dir != IN) && (dir != OUT))) {
-		pr_err("%s: ac %pK dir %d\n", __func__, ac, dir);
+	if (!(ac) || !bufsz || !bufcnt || ((dir != IN) && (dir != OUT)) ||
+	    bufcnt > (U32_MAX / sizeof(struct afe_audio_buffer)) ||
+	    (U32_MAX / bufcnt) < bufsz) {
+		pr_err("%s: ac %pK dir %u bufsz %u bufcnt %u\n",
+		       __func__, ac, dir, bufsz, bufcnt);
 		return -EINVAL;
 	}
 
@@ -8373,6 +8443,7 @@ int q6afe_audio_client_buf_alloc_contiguous(unsigned int dir,
 			if (!buf[cnt].data) {
 				pr_err("%s: Buf alloc failed\n",
 							__func__);
+				ac->port[dir].max_buf_cnt = cnt;
 				mutex_unlock(&ac->cmd_lock);
 				goto fail;
 			}
@@ -8410,6 +8481,9 @@ int afe_memory_map(phys_addr_t dma_addr_p, u32 dma_buf_sz,
 			struct afe_audio_client *ac)
 {
 	int ret = 0;
+
+	if (!ac)
+		return -EINVAL;
 
 	mutex_lock(&this_afe.afe_cmd_lock);
 	ac->mem_map_handle = 0;
@@ -8548,7 +8622,7 @@ int afe_cmd_memory_map_nowait(int port_id, phys_addr_t dma_addr_p,
 						mmap_region_cmd;
 	mregion->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 				APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
-	mregion->hdr.pkt_size = sizeof(mregion);
+	mregion->hdr.pkt_size = cmd_size;
 	mregion->hdr.src_port = 0;
 	mregion->hdr.dest_port = 0;
 	mregion->hdr.token = AFE_NOWAIT_TOKEN;
@@ -8587,6 +8661,9 @@ int q6afe_audio_client_buf_free_contiguous(unsigned int dir,
 	struct afe_audio_port_data *port;
 	int cnt = 0;
 
+	if (!ac || ((dir != IN) && (dir != OUT)))
+		return -EINVAL;
+
 	mutex_lock(&ac->cmd_lock);
 	port = &ac->port[dir];
 	if (!port->buf) {
@@ -8596,7 +8673,7 @@ int q6afe_audio_client_buf_free_contiguous(unsigned int dir,
 	}
 	cnt = port->max_buf_cnt - 1;
 
-	if (port->buf[0].data) {
+	if (cnt >= 0 && port->buf[0].data) {
 		pr_debug("%s: data[%pK], phys[%pK], mem_handle[%pK]\n",
 			__func__,
 			port->buf[0].data,
@@ -9111,7 +9188,7 @@ static ssize_t afe_debug_write(struct file *filp,
 	int rc;
 	unsigned long param[5];
 
-	if (cnt > sizeof(lbuf) - 1) {
+	if (!lb_str || cnt > sizeof(lbuf) - 1) {
 		pr_err("%s: cnt %zd size %zd\n", __func__, cnt, sizeof(lbuf)-1);
 		return -EINVAL;
 	}
@@ -9141,6 +9218,8 @@ static ssize_t afe_debug_write(struct file *filp,
 			    (q6audio_validate_port(param[2])) < 0) {
 				pr_err("%s: Error, invalid afe port\n",
 					__func__);
+				rc = -EINVAL;
+				goto afe_error;
 			}
 			if (this_afe.apr == NULL) {
 				pr_err("%s: Error, AFE not opened\n", __func__);
@@ -9376,10 +9455,24 @@ static int afe_sidetone_iir(u16 tx_port_id)
 	/* Cache data from cal block while inside lock to reduce locked time */
 	st_iir_cal_info =
 		(struct audio_cal_info_sidetone_iir *) cal_block->cal_info;
+	if (!st_iir_cal_info) {
+		pr_err("%s: st_iir_cal_info is NULL\n", __func__);
+		mutex_unlock(&this_afe.cal_data[cal_index]->lock);
+		ret = -EINVAL;
+		goto done;
+	}
 	iir_pregain = st_iir_cal_info->pregain;
 	iir_enable = st_iir_cal_info->iir_enable;
 	iir_num_biquad_stages = st_iir_cal_info->num_biquad_stages;
 	mid = st_iir_cal_info->mid;
+	if (iir_num_biquad_stages < 0 ||
+	    iir_num_biquad_stages > MAX_NO_IIR_FILTER_STAGE) {
+		pr_err("%s: invalid biquad stages %d\n",
+		       __func__, iir_num_biquad_stages);
+		mutex_unlock(&this_afe.cal_data[cal_index]->lock);
+		ret = -EINVAL;
+		goto done;
+	}
 
 	/*
 	 * calculate the actual size of payload based on no of stages
@@ -9510,6 +9603,12 @@ static int afe_sidetone(u16 tx_port_id, u16 rx_port_id, bool enable)
 
 	/* Cache data from cal block while inside lock to reduce locked time */
 	st_cal_info = (struct audio_cal_info_sidetone *) cal_block->cal_info;
+	if (!st_cal_info) {
+		pr_err("%s: st_cal_info is NULL\n", __func__);
+		mutex_unlock(&this_afe.cal_data[cal_index]->lock);
+		ret = -EINVAL;
+		goto done;
+	}
 	sidetone_gain = st_cal_info->gain;
 	sidetone_enable = st_cal_info->enable;
 	mid = st_cal_info->mid;
@@ -11304,6 +11403,13 @@ static int afe_get_sp_v4_rx_tmax_xmax_logging_data(
 		goto get_params_fail;
 	}
 
+	if (this_afe.spv4_max_log_resp.num_ch < 0 ||
+	    this_afe.spv4_max_log_resp.num_ch > SP_V4_NUM_MAX_SPKRS) {
+		pr_err("%s: invalid num_ch %d\n", __func__,
+		       this_afe.spv4_max_log_resp.num_ch);
+		ret = -EINVAL;
+		goto get_params_fail;
+	}
 	tx_channel_params = &this_afe.spv4_max_log_resp.ch_max_params[0];
 	for (i = 0; i < this_afe.spv4_max_log_resp.num_ch; i++) {
 
@@ -11509,13 +11615,13 @@ static int afe_spv4_get_calib_data(
 		goto get_params_fail;
 	}
 	th_vi_ca_state = this_afe.spv4_calib_data.res_cfg.th_vi_ca_state;
-	if (th_vi_ca_state < FBSP_INCORRECT_OP_MODE ||
-		th_vi_ca_state > MAX_FBSP_STATE) {
-		pr_err("%s: invalid fbsp state %d\n", __func__, th_vi_ca_state);
+	if (th_vi_ca_state >= MAX_FBSP_STATE) {
+		pr_err("%s: invalid fbsp state %u\n", __func__, th_vi_ca_state);
+		ret = -EINVAL;
 		goto get_params_fail;
 	}
 	memcpy(&calib_resp->res_cfg, &this_afe.spv4_calib_data.res_cfg,
-		sizeof(this_afe.calib_data.res_cfg));
+		sizeof(this_afe.spv4_calib_data.res_cfg));
 	pr_info("%s: state %s resistance %d %d\n", __func__,
 		fbsp_state[calib_resp->res_cfg.th_vi_ca_state],
 		calib_resp->res_cfg.r0_cali_q24[SP_V2_SPKR_1],
@@ -11555,9 +11661,9 @@ int afe_spk_prot_get_calib_data(struct afe_spkr_prot_get_vi_calib *calib_resp)
 		goto get_params_fail;
 	}
 	th_vi_ca_state = this_afe.calib_data.res_cfg.th_vi_ca_state;
-	if (th_vi_ca_state < FBSP_INCORRECT_OP_MODE ||
-		th_vi_ca_state > MAX_FBSP_STATE) {
-		pr_err("%s: invalid fbsp state %d\n", __func__, th_vi_ca_state);
+	if (th_vi_ca_state >= MAX_FBSP_STATE) {
+		pr_err("%s: invalid fbsp state %u\n", __func__, th_vi_ca_state);
+		ret = -EINVAL;
 		goto get_params_fail;
 	}
 	memcpy(&calib_resp->res_cfg, &this_afe.calib_data.res_cfg,
@@ -11779,7 +11885,8 @@ static int afe_set_cal(int32_t cal_type, size_t data_size,
 		goto done;
 	}
 
-	if (cal_index == AFE_CUST_TOPOLOGY_CAL) {
+	if (cal_index == AFE_CUST_TOPOLOGY_CAL &&
+	    this_afe.cal_data[AFE_CUST_TOPOLOGY_CAL]) {
 		mutex_lock(&this_afe.cal_data[AFE_CUST_TOPOLOGY_CAL]->lock);
 		this_afe.set_custom_topology = 1;
 		pr_debug("%s:[AFE_CUSTOM_TOPOLOGY] ret = %d, cal type = %d!\n",
@@ -11799,13 +11906,16 @@ static struct cal_block_data *afe_find_hw_delay_by_path(
 
 	pr_debug("%s:\n", __func__);
 
+	if (!cal_type)
+		return NULL;
+
 	list_for_each_safe(ptr, next,
 		&cal_type->cal_blocks) {
 
 		cal_block = list_entry(ptr,
 			struct cal_block_data, list);
 
-		if (cal_utils_is_cal_stale(cal_block))
+		if (cal_utils_is_cal_stale(cal_block) || !cal_block->cal_info)
 			continue;
 
 		if (((struct audio_cal_info_hw_delay *)cal_block->cal_info)
@@ -12181,7 +12291,7 @@ static int afe_get_cal_spv4_ex_vi_ftm_param(int32_t cal_type, size_t data_size,
 	for (i = 0; i < SP_V2_NUM_MAX_SPKRS; i++) {
 		cal_data->cal_info.status[i] = -EINVAL;
 		cal_data->cal_info.ftm_re_q24[i] = -1;
-		cal_data->cal_info.ftm_re_q24[i] = -1;
+		cal_data->cal_info.ftm_Bl_q24[i] = -1;
 		cal_data->cal_info.ftm_Rms_q24[i] = -1;
 		cal_data->cal_info.ftm_Kms_q24[i] = -1;
 		cal_data->cal_info.ftm_freq_q20[i] = -1;
@@ -12310,6 +12420,7 @@ static int afe_get_cal_fb_spkr_prot(int32_t cal_type, size_t data_size,
 				pr_debug(
 				"%s: AFE API version is not supported!\n",
 				__func__);
+				mutex_unlock(&this_afe.cal_data[AFE_FB_SPKR_PROT_CAL]->lock);
 				goto done;
 			}
 			if (!afe_spv4_get_calib_data(&spv4_calib_resp)) {
@@ -12375,6 +12486,11 @@ static int afe_map_cal_data(int32_t cal_type,
 
 	pr_debug("%s:\n", __func__);
 
+	if (!cal_block) {
+		pr_err("%s: cal_block is NULL\n", __func__);
+		ret = -EINVAL;
+		goto done;
+	}
 	cal_index = get_cal_type_index(cal_type);
 	if (cal_index < 0) {
 		pr_err("%s: could not get cal index %d!\n",
@@ -12683,6 +12799,8 @@ int __init afe_init(void)
 
 	this_afe.uevent_data = kzalloc(sizeof(*(this_afe.uevent_data)), GFP_KERNEL);
 	if (!this_afe.uevent_data) {
+		config_debug_fs_exit();
+		afe_delete_cal_data();
 		wakeup_source_unregister(wl.ws);
 		return -ENOMEM;
 	}
@@ -12692,7 +12810,9 @@ int __init afe_init(void)
 	 * before initializing the kobject.
 	 */
 	this_afe.uevent_data->ktype.release = afe_release_uevent_data;
-	q6core_init_uevent_data(this_afe.uevent_data, "q6afe_uevent");
+	ret = q6core_init_uevent_data(this_afe.uevent_data, "q6afe_uevent");
+	if (ret < 0)
+		this_afe.uevent_data = NULL;
 
 	INIT_WORK(&this_afe.afe_dc_work, afe_notify_dc_presence_work_fn);
 	INIT_WORK(&this_afe.afe_spdif_work,
@@ -12779,8 +12899,9 @@ int afe_vote_lpass_core_hw(uint32_t hw_block_id, char *client_name,
 		return -EINVAL;
 	}
 
-	if (!client_name) {
-		pr_err("%s: Invalid client_name\n", __func__);
+	if (!client_name || hw_block_id >= AFE_LPASS_CORE_HW_VOTE_MAX) {
+		pr_err("%s: Invalid client_name or hw_block_id %u\n",
+		       __func__, hw_block_id);
 		*client_handle = 0;
 		return -EINVAL;
 	}
@@ -12838,6 +12959,11 @@ int afe_unvote_lpass_core_hw(uint32_t hw_block_id, uint32_t client_handle)
 	struct afe_cmd_remote_lpass_core_hw_devote_request *cmd_ptr =
 						&hw_vote_cfg;
 	int ret = 0;
+
+	if (hw_block_id >= AFE_LPASS_CORE_HW_VOTE_MAX) {
+		pr_err("%s: Invalid hw_block_id %u\n", __func__, hw_block_id);
+		return -EINVAL;
+	}
 
 	ret = afe_q6_interface_prepare();
 	if(ret) {
