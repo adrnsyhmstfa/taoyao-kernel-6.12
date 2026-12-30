@@ -280,8 +280,10 @@ static int32_t cam_sensor_i2c_pkt_parse(struct cam_sensor_ctrl_t *s_ctrl,
 
 		CAM_DBG(CAM_SENSOR, "number of IO configs: %d:",
 			csl_packet->num_io_configs);
-		if (csl_packet->num_io_configs == 0) {
+		if (csl_packet->num_io_configs == 0) { /* COS17_R10_W2_CAM_SENSOR_CORE_FIX */
 			CAM_ERR(CAM_SENSOR, "No I/O configs to process");
+			i2c_reg_settings->is_settings_valid = 0;
+			rc = -EINVAL;
 			goto end;
 		}
 
@@ -801,7 +803,7 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 	int rc = 0, pkt_opcode = 0;
 	struct cam_control *cmd = (struct cam_control *)arg;
 	struct cam_sensor_power_ctrl_t *power_info = NULL;
-	if (!s_ctrl || !arg) {
+	if (!s_ctrl || !s_ctrl->sensordata || !arg) {
 		CAM_ERR(CAM_SENSOR, "s_ctrl is NULL");
 		return -EINVAL;
 	}
@@ -1278,6 +1280,8 @@ int cam_sensor_power(struct v4l2_subdev *sd, int on)
 {
 	struct cam_sensor_ctrl_t *s_ctrl = v4l2_get_subdevdata(sd);
 
+	if (!s_ctrl)
+		return -EINVAL;
 	mutex_lock(&(s_ctrl->cam_sensor_mutex));
 	if (!on && s_ctrl->sensor_state == CAM_SENSOR_START) {
 		cam_sensor_power_down(s_ctrl);
@@ -1346,7 +1350,7 @@ int cam_sensor_power_down(struct cam_sensor_ctrl_t *s_ctrl)
 	struct cam_hw_soc_info *soc_info;
 	int rc = 0;
 
-	if (!s_ctrl) {
+	if (!s_ctrl || !s_ctrl->sensordata) {
 		CAM_ERR(CAM_SENSOR, "failed: s_ctrl %pK", s_ctrl);
 		return -EINVAL;
 	}
@@ -1476,10 +1480,9 @@ int cam_sensor_apply_settings(struct cam_sensor_ctrl_t *s_ctrl,
 		}
 
 		if (top < req_id) {
-			if ((((top % MAX_PER_FRAME_ARRAY) - (req_id %
-				MAX_PER_FRAME_ARRAY)) >= BATCH_SIZE_MAX) ||
-				(((top % MAX_PER_FRAME_ARRAY) - (req_id %
-				MAX_PER_FRAME_ARRAY)) <= -BATCH_SIZE_MAX))
+			int64_t diff = (int64_t)(top % MAX_PER_FRAME_ARRAY) -
+				(int64_t)(req_id % MAX_PER_FRAME_ARRAY);
+			if ((diff >= BATCH_SIZE_MAX) || (diff <= -BATCH_SIZE_MAX))
 				del_req_id = req_id;
 		}
 
