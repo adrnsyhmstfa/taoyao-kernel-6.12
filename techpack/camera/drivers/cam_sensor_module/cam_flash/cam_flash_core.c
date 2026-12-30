@@ -354,6 +354,8 @@ int cam_flash_flush_request(struct cam_req_mgr_flush_request *flush)
 	int rc = 0;
 	struct cam_flash_ctrl *fctrl = NULL;
 
+	if (!flush) /* COS17_R10_W2_CAM_FLASH_CORE_FIX */
+		return -EINVAL;
 	fctrl = (struct cam_flash_ctrl *) cam_get_device_priv(flush->dev_hdl);
 	if (!fctrl) {
 		CAM_ERR(CAM_FLASH, "Device data is NULL");
@@ -624,10 +626,9 @@ static int cam_flash_i2c_delete_req(struct cam_flash_ctrl *fctrl,
 		}
 
 		if (top < req_id) {
-			if ((((top % MAX_PER_FRAME_ARRAY) - (req_id %
-				MAX_PER_FRAME_ARRAY)) >= BATCH_SIZE_MAX) ||
-				(((top % MAX_PER_FRAME_ARRAY) - (req_id %
-				MAX_PER_FRAME_ARRAY)) <= -BATCH_SIZE_MAX))
+			int64_t diff = (int64_t)(top % MAX_PER_FRAME_ARRAY) -
+				(int64_t)(req_id % MAX_PER_FRAME_ARRAY);
+			if ((diff >= BATCH_SIZE_MAX) || (diff <= -BATCH_SIZE_MAX))
 				del_req_id = req_id;
 		}
 
@@ -686,10 +687,9 @@ static int cam_flash_pmic_delete_req(struct cam_flash_ctrl *fctrl,
 		}
 
 		if (top < req_id) {
-			if ((((top % MAX_PER_FRAME_ARRAY) - (req_id %
-				MAX_PER_FRAME_ARRAY)) >= BATCH_SIZE_MAX) ||
-				(((top % MAX_PER_FRAME_ARRAY) - (req_id %
-				MAX_PER_FRAME_ARRAY)) <= -BATCH_SIZE_MAX))
+			int64_t diff = (int64_t)(top % MAX_PER_FRAME_ARRAY) -
+				(int64_t)(req_id % MAX_PER_FRAME_ARRAY);
+			if ((diff >= BATCH_SIZE_MAX) || (diff <= -BATCH_SIZE_MAX))
 				del_req_id = req_id;
 		}
 
@@ -1155,7 +1155,8 @@ int cam_flash_i2c_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 				total_cmd_buf_in_bytes);
 			switch (cmn_hdr->cmd_type) {
 			case CAMERA_SENSOR_FLASH_CMD_TYPE_INIT_INFO:
-				if (len_of_buffer <
+				if (remain_len < processed_cmd_buf_in_bytes ||
+					(remain_len - processed_cmd_buf_in_bytes) <
 					sizeof(struct cam_flash_init)) {
 					CAM_ERR(CAM_FLASH, "Not enough buffer");
 					cam_mem_put_cpu_buf(cmd_desc[i].mem_handle);
@@ -1305,7 +1306,13 @@ int cam_flash_i2c_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 			CAM_DBG(CAM_FLASH, "settings already valid");
 			i2c_reg_settings->request_id = 0;
 			i2c_reg_settings->is_settings_valid = false;
+			delete_request(i2c_reg_settings);
 			goto update_req_mgr;
+		}
+		if (!csl_packet->num_cmd_buf) {
+			CAM_ERR(CAM_FLASH, "No cmd buf for SET_OPS");
+			cam_mem_put_cpu_buf(config.packet_handle);
+			return -EINVAL;
 		}
 		i2c_reg_settings->is_settings_valid = true;
 		i2c_reg_settings->request_id =
@@ -1317,6 +1324,7 @@ int cam_flash_i2c_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 		if (rc) {
 			CAM_ERR(CAM_FLASH,
 			"Failed in parsing i2c packets");
+			delete_request(i2c_reg_settings);
 			cam_mem_put_cpu_buf(config.packet_handle);
 			return rc;
 		}
@@ -1350,6 +1358,11 @@ int cam_flash_i2c_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 				return rc;
 			}
 		}
+		if (!csl_packet->num_cmd_buf) {
+			CAM_ERR(CAM_FLASH, "No cmd buf for NRT SET_OPS");
+			cam_mem_put_cpu_buf(config.packet_handle);
+			return -EINVAL;
+		}
 		i2c_reg_settings->is_settings_valid = true;
 		i2c_reg_settings->request_id =
 			csl_packet->header.request_id;
@@ -1360,6 +1373,7 @@ int cam_flash_i2c_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 		if (rc) {
 			CAM_ERR(CAM_FLASH,
 			"Failed in parsing i2c NRT packets");
+			delete_request(i2c_reg_settings);
 			cam_mem_put_cpu_buf(config.packet_handle);
 			return rc;
 		}
@@ -1686,12 +1700,22 @@ int cam_flash_pmic_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 				flash_data->led_current_ma[i] = 0;
 		}
 
+		if (!csl_packet->num_cmd_buf) {
+			cam_mem_put_cpu_buf(config.packet_handle);
+			return -EINVAL;
+		}
+		cmd_desc = (struct cam_cmd_buf_desc *)(offset);
+		rc = cam_packet_util_validate_cmd_desc(cmd_desc);
+		if (rc) {
+			cam_mem_put_cpu_buf(config.packet_handle);
+			return rc;
+		}
 		flash_data->cmn_attr.request_id = csl_packet->header.request_id;
 		flash_data->cmn_attr.is_settings_valid = true;
-		cmd_desc = (struct cam_cmd_buf_desc *)(offset);
 		rc = cam_mem_get_cpu_buf(cmd_desc->mem_handle,
 			&cmd_buf_ptr, &len_of_buffer);
 		if (rc) {
+			flash_data->cmn_attr.is_settings_valid = false;
 			CAM_ERR(CAM_FLASH, "Fail in get buffer: 0x%x",
 				cmd_desc->mem_handle);
 			cam_mem_put_cpu_buf(config.packet_handle);
@@ -1701,6 +1725,7 @@ int cam_flash_pmic_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 		if ((len_of_buffer < sizeof(struct common_header)) ||
 			(cmd_desc->offset >
 			(len_of_buffer - sizeof(struct common_header)))) {
+			flash_data->cmn_attr.is_settings_valid = false;
 			CAM_ERR(CAM_FLASH, "not enough buffer");
 			cam_mem_put_cpu_buf(cmd_desc->mem_handle);
 			cam_mem_put_cpu_buf(config.packet_handle);
@@ -1819,11 +1844,21 @@ int cam_flash_pmic_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 	case CAM_FLASH_PACKET_OPCODE_NON_REALTIME_SET_OPS: {
 		offset = (uint32_t *)((uint8_t *)&csl_packet->payload_flex +
 			csl_packet->cmd_buf_offset);
-		fctrl->nrt_info.cmn_attr.is_settings_valid = true;
+		if (!csl_packet->num_cmd_buf) {
+			cam_mem_put_cpu_buf(config.packet_handle);
+			return -EINVAL;
+		}
 		cmd_desc = (struct cam_cmd_buf_desc *)(offset);
+		rc = cam_packet_util_validate_cmd_desc(cmd_desc);
+		if (rc) {
+			cam_mem_put_cpu_buf(config.packet_handle);
+			return rc;
+		}
+		fctrl->nrt_info.cmn_attr.is_settings_valid = true;
 		rc = cam_mem_get_cpu_buf(cmd_desc->mem_handle,
 			&cmd_buf_ptr, &len_of_buffer);
 		if (rc) {
+			fctrl->nrt_info.cmn_attr.is_settings_valid = false;
 			cam_mem_put_cpu_buf(config.packet_handle);
 			CAM_ERR(CAM_FLASH, "Fail in get buffer: %d", rc);
 			return rc;
@@ -1832,6 +1867,7 @@ int cam_flash_pmic_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 		if ((len_of_buffer < sizeof(struct common_header)) ||
 			(cmd_desc->offset >
 			(len_of_buffer - sizeof(struct common_header)))) {
+			fctrl->nrt_info.cmn_attr.is_settings_valid = false;
 			CAM_ERR(CAM_FLASH, "Not enough buffer");
 			rc = -EINVAL;
 			cam_mem_put_cpu_buf(cmd_desc->mem_handle);
@@ -2101,6 +2137,8 @@ end:
 
 int cam_flash_publish_dev_info(struct cam_req_mgr_device_info *info)
 {
+	if (!info)
+		return -EINVAL;
 	info->dev_id = CAM_REQ_MGR_DEVICE_FLASH;
 	strscpy(info->name, CAM_FLASH_NAME, sizeof(info->name));
 	info->p_delay = CAM_FLASH_PIPELINE_DELAY;
@@ -2147,7 +2185,7 @@ int cam_flash_release_dev(struct cam_flash_ctrl *fctrl)
 		}
 	}
 
-	if (fctrl->bridge_intf.device_hdl != 1) {
+	if (fctrl->bridge_intf.device_hdl != -1) {
 		rc = cam_destroy_device_hdl(fctrl->bridge_intf.device_hdl);
 		if (rc)
 			CAM_ERR(CAM_FLASH,
