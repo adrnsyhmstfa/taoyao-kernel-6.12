@@ -913,6 +913,8 @@ ty_filter_cmdline() {
           keep_aud=1;
         fi;
         continue;;
+      thp_anon=*)
+        tok=$(printf '%s' "$tok" | sed 's/64K:always/64K:madvise/g');;
       xiaomi.displayfeature|xiaomi.displayfeature=*)
         if [ "$mode" = "vboot" ] && [ "$TY_DISPFEAT" = "keep" ]; then
           out="${out:+$out }$tok";
