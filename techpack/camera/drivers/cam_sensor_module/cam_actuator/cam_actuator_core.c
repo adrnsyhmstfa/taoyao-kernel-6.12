@@ -261,7 +261,7 @@ int32_t cam_actuator_apply_settings(struct cam_actuator_ctrl_t *a_ctrl,
 		return -EINVAL;
 	}
 
-	list_for_each_entry(i2c_list,
+	list_for_each_entry(i2c_list, /* COS17_R10_W2_CAM_ACTUATOR_CORE_FIX */
 		&(i2c_set->list_head), list) {
 		rc = cam_actuator_i2c_modes_util(
 			&(a_ctrl->io_master_info),
@@ -270,6 +270,7 @@ int32_t cam_actuator_apply_settings(struct cam_actuator_ctrl_t *a_ctrl,
 			CAM_ERR(CAM_ACTUATOR,
 				"Failed to apply settings: %d",
 				rc);
+			return rc;
 		} else {
 			CAM_DBG(CAM_ACTUATOR,
 				"Success:request ID: %d",
@@ -604,6 +605,7 @@ int32_t cam_actuator_i2c_pkt_parse(struct cam_actuator_ctrl_t *a_ctrl,
 			if (rc < 0) {
 				CAM_ERR(CAM_ACTUATOR,
 					" Actuator Power up failed");
+				delete_request(&a_ctrl->i2c_data.init_settings);
 				goto end;
 			}
 			a_ctrl->cam_act_state = CAM_ACTUATOR_CONFIG;
@@ -613,6 +615,7 @@ int32_t cam_actuator_i2c_pkt_parse(struct cam_actuator_ctrl_t *a_ctrl,
 			&a_ctrl->i2c_data.init_settings);
 		if (rc < 0) {
 			CAM_ERR(CAM_ACTUATOR, "Cannot apply Init settings");
+			delete_request(&a_ctrl->i2c_data.init_settings);
 			goto end;
 		}
 
@@ -892,6 +895,9 @@ int32_t cam_actuator_driver_cmd(struct cam_actuator_ctrl_t *a_ctrl,
 			&actuator_acq_dev,
 			sizeof(struct cam_sensor_acquire_dev))) {
 			CAM_ERR(CAM_ACTUATOR, "Failed Copy to User");
+			cam_destroy_device_hdl(actuator_acq_dev.device_handle);
+			a_ctrl->bridge_intf.device_hdl = -1;
+			a_ctrl->bridge_intf.session_hdl = -1;
 			rc = -EFAULT;
 			goto release_mutex;
 		}
@@ -1028,18 +1034,24 @@ int32_t cam_actuator_driver_cmd(struct cam_actuator_ctrl_t *a_ctrl,
 					"Failed to apply Init settings: rc = %d",
 					rc);
 			/* Delete the request even if the apply is failed */
-			rc = delete_request(&a_ctrl->i2c_data.init_settings);
-			if (rc < 0) {
-				CAM_ERR(CAM_ACTUATOR,
-					"Failed in Deleting the Init Pkt: %d",
-					rc);
-				goto release_mutex;
+			{
+				int32_t del_rc =
+					delete_request(&a_ctrl->i2c_data.init_settings);
+				if (del_rc < 0) {
+					CAM_ERR(CAM_ACTUATOR,
+						"Failed in Deleting the Init Pkt: %d",
+						del_rc);
+					if (!rc)
+						rc = del_rc;
+					goto release_mutex;
+				}
 			}
 		}
 	}
 		break;
 	default:
 		CAM_ERR(CAM_ACTUATOR, "Invalid Opcode %d", cmd->op_code);
+		rc = -EINVAL;
 	}
 
 release_mutex:
