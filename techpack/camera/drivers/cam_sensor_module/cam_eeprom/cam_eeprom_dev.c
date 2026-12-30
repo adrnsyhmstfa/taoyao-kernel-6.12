@@ -463,6 +463,7 @@ static int cam_eeprom_spi_setup(struct spi_device *spi)
 	e_ctrl->bridge_intf.ops.apply_req = NULL;
 
 	v4l2_set_subdevdata(&e_ctrl->v4l2_dev_str.sd, e_ctrl);
+	spi_set_drvdata(spi, &e_ctrl->v4l2_dev_str.sd);
 	return rc;
 
 board_free:
@@ -630,13 +631,20 @@ static void cam_eeprom_component_unbind(struct device *dev,
 	soc_info = &e_ctrl->soc_info;
 
 	for (i = 0; i < soc_info->num_clk; i++)
-		devm_clk_put(soc_info->dev, soc_info->clk[i]);
+		if (soc_info->clk[i])
+			devm_clk_put(soc_info->dev, soc_info->clk[i]);
 
 	mutex_lock(&(e_ctrl->eeprom_mutex));
 	cam_eeprom_shutdown(e_ctrl);
 	mutex_unlock(&(e_ctrl->eeprom_mutex));
-	mutex_destroy(&(e_ctrl->eeprom_mutex));
 	cam_unregister_subdev(&(e_ctrl->v4l2_dev_str));
+	mutex_destroy(&(e_ctrl->eeprom_mutex));
+	if (soc_info->soc_private) {
+		struct cam_eeprom_soc_private *soc_priv =
+			soc_info->soc_private;
+		kfree(soc_priv->power_info.gpio_num_info);
+		soc_priv->power_info.gpio_num_info = NULL;
+	}
 	kfree(soc_info->soc_private);
 	kfree(e_ctrl->io_master_info.cci_client);
 	platform_set_drvdata(pdev, NULL);
@@ -731,12 +739,15 @@ int cam_eeprom_driver_init(void)
 	rc = spi_register_driver(&cam_eeprom_spi_driver);
 	if (rc < 0) {
 		CAM_ERR(CAM_EEPROM, "spi_register_driver failed rc = %d", rc);
+		platform_driver_unregister(&cam_eeprom_platform_driver);
 		return rc;
 	}
 
 	rc = i2c_add_driver(&cam_eeprom_i2c_driver);
 	if (rc < 0) {
 		CAM_ERR(CAM_EEPROM, "i2c_add_driver failed rc = %d", rc);
+		spi_unregister_driver(&cam_eeprom_spi_driver);
+		platform_driver_unregister(&cam_eeprom_platform_driver);
 		return rc;
 	}
 
