@@ -336,9 +336,11 @@ size_t get_user_cal_type_size(int32_t cal_type)
 
 int32_t cal_utils_get_cal_type_version(void *cal_type_data)
 {
-	struct audio_cal_type_basic *data = NULL;
+	struct audio_cal_type_basic *data = NULL; /* COS17_R9_W3A_AUDIO_CAL_UTILS_FIX */
 
 	data = (struct audio_cal_type_basic *)cal_type_data;
+	if (!data)
+		return -EINVAL;
 
 	return data->cal_hdr.version;
 }
@@ -413,7 +415,7 @@ int cal_utils_create_cal_types(int num_cal_types,
 			pr_err("%s: cal type %d at index %d is Invalid!\n",
 				__func__, info[i].reg.cal_type, i);
 			ret = -EINVAL;
-			goto done;
+			goto err;
 		}
 
 		cal_type[i] = create_cal_type_data(&info[i]);
@@ -421,18 +423,31 @@ int cal_utils_create_cal_types(int num_cal_types,
 			pr_err("%s: Could not allocate cal_type of index %d!\n",
 				__func__, i);
 			ret = -EINVAL;
-			goto done;
+			goto err;
 		}
 
 		ret = audio_cal_register(1, &info[i].reg);
 		if (ret < 0) {
 			pr_err("%s: audio_cal_register failed, ret = %d!\n",
 				__func__, ret);
+			mutex_destroy(&cal_type[i]->lock);
+			kfree(cal_type[i]);
+			cal_type[i] = NULL;
 			ret = -EINVAL;
-			goto done;
+			goto err;
 		}
 		pr_debug("%s: cal type %d at index %d!\n",
 			__func__, info[i].reg.cal_type, i);
+	}
+	goto done;
+err:
+	while (--i >= 0) {
+		if (cal_type[i]) {
+			audio_cal_deregister(1, &cal_type[i]->info.reg);
+			mutex_destroy(&cal_type[i]->lock);
+			kfree(cal_type[i]);
+			cal_type[i] = NULL;
+		}
 	}
 done:
 	return ret;
@@ -483,7 +498,9 @@ static void destroy_all_cal_blocks(struct cal_type_data *cal_type)
 			       cal_type->info.reg.cal_type,
 				ret);
 		}
+		mutex_lock(&cal_lock);
 		delete_cal_block(cal_block);
+		mutex_unlock(&cal_lock);
 		cal_block = NULL;
 	}
 }
@@ -527,6 +544,8 @@ void cal_utils_destroy_cal_types(int num_cal_types,
 	}
 
 	for (i = 0; i < num_cal_types; i++) {
+		if (!cal_type[i])
+			continue;
 		audio_cal_deregister(1, &cal_type[i]->info.reg);
 		destroy_cal_type_data(cal_type[i]);
 		cal_type[i] = NULL;
@@ -577,6 +596,9 @@ bool cal_utils_match_buf_num(struct cal_block_data *cal_block,
 {
 	bool ret = false;
 	struct audio_cal_type_basic	*data = user_data;
+
+	if (!cal_block || !data)
+		return false;
 
 	if (cal_block->buffer_number == data->cal_hdr.buffer_number)
 		ret = true;
@@ -852,8 +874,8 @@ int cal_utils_alloc_cal(size_t data_size, void *data,
 
 	pr_debug("%s\n", __func__);
 
-	if (cal_type == NULL) {
-		pr_err("%s: cal_type is NULL!\n",
+	if (cal_type == NULL || alloc_data == NULL) {
+		pr_err("%s: cal_type or data is NULL!\n",
 			__func__);
 		ret = -EINVAL;
 		goto done;
@@ -884,11 +906,11 @@ int cal_utils_alloc_cal(size_t data_size, void *data,
 	cal_block = get_matching_cal_block(cal_type,
 		data);
 	if (cal_block != NULL) {
-		cal_block->cma_mem = alloc_data->cal_data.cma_mem;
 		ret = unmap_memory(cal_type, cal_block);
 		if (ret < 0)
 			goto err;
-		ret = realloc_memory(cal_block);
+		ret = realloc_memory(cal_block, alloc_data->cal_data.cma_mem,
+				     alloc_data->cal_data.mem_handle);
 		if (ret < 0)
 			goto err;
 	} else {
@@ -932,8 +954,8 @@ int cal_utils_dealloc_cal(size_t data_size, void *data,
 	pr_debug("%s\n", __func__);
 
 
-	if (cal_type == NULL) {
-		pr_err("%s: cal_type is NULL!\n",
+	if (cal_type == NULL || dealloc_data == NULL) {
+		pr_err("%s: cal_type or data is NULL!\n",
 			__func__);
 		ret = -EINVAL;
 		goto done;
@@ -949,7 +971,9 @@ int cal_utils_dealloc_cal(size_t data_size, void *data,
 
 	if ((dealloc_data->cal_data.mem_handle == -1) &&
 		(dealloc_data->cal_hdr.buffer_number == ALL_CAL_BLOCKS)) {
+		mutex_lock(&cal_type->lock);
 		destroy_all_cal_blocks(cal_type);
+		mutex_unlock(&cal_type->lock);
 		goto done;
 	}
 
@@ -1006,8 +1030,8 @@ int cal_utils_set_cal(size_t data_size, void *data,
 
 	pr_debug("%s\n", __func__);
 
-	if (cal_type == NULL) {
-		pr_err("%s: cal_type is NULL!\n",
+	if (cal_type == NULL || basic_data == NULL) {
+		pr_err("%s: cal_type or data is NULL!\n",
 			__func__);
 		ret = -EINVAL;
 		goto done;
@@ -1020,8 +1044,11 @@ int cal_utils_set_cal(size_t data_size, void *data,
 		goto done;
 	}
 
-	if ((data_size > get_user_cal_type_size(
-		cal_type->info.reg.cal_type)) || (data_size < 0)) {
+	if ((data_size < sizeof(struct audio_cal_type_basic)) ||
+	    (data_size > get_user_cal_type_size(
+		cal_type->info.reg.cal_type)) ||
+	    ((data_size - sizeof(struct audio_cal_type_basic)) >
+		get_cal_info_size(cal_type->info.reg.cal_type))) {
 		pr_err("%s: cal_type %d, data_size of %zd is invalid, expecting %zd!\n",
 			__func__, cal_type->info.reg.cal_type, data_size,
 			get_user_cal_type_size(cal_type->info.reg.cal_type));
@@ -1061,14 +1088,20 @@ int cal_utils_set_cal(size_t data_size, void *data,
 	cal_block->cal_data.size = basic_data->cal_data.cal_size;
 
 	if (client_info_size > 0) {
+		if (!cal_block->client_info ||
+		    client_info_size > cal_block->client_info_size) {
+			ret = -EINVAL;
+			goto err;
+		}
 		memcpy(cal_block->client_info,
 			client_info,
 			client_info_size);
 	}
 
-	memcpy(cal_block->cal_info,
-		((uint8_t *)data + sizeof(struct audio_cal_type_basic)),
-		data_size - sizeof(struct audio_cal_type_basic));
+	if (data_size > sizeof(struct audio_cal_type_basic))
+		memcpy(cal_block->cal_info,
+			((uint8_t *)data + sizeof(struct audio_cal_type_basic)),
+			data_size - sizeof(struct audio_cal_type_basic));
 
 	/* reset buffer stale flag */
 	cal_block->cal_stale = false;
