@@ -443,10 +443,10 @@ static int audio_get_pinctrl(struct platform_device *pdev)
 	}
 
 	ret = of_property_read_u32(dev->of_node, "qcom,mclk-clk-reg", &reg);
-	if (ret < 0) {
+	if (ret < 0) { /* COS17_R9_W1A_AUDIO_EXT_CLK_UP_FIX */
 		dev_dbg(dev, "%s: miss mclk reg\n", __func__);
 	} else {
-		pnctrl_info->base = ioremap(reg, sizeof(u32));
+		pnctrl_info->base = devm_ioremap(dev, reg, sizeof(u32));
 		if (pnctrl_info->base ==  NULL) {
 			dev_err(dev, "%s ioremap failed\n", __func__);
 			goto err;
@@ -457,6 +457,7 @@ static int audio_get_pinctrl(struct platform_device *pdev)
 
 err:
 	devm_pinctrl_put(pnctrl_info->pinctrl);
+	pnctrl_info->pinctrl = NULL;
 	return -EINVAL;
 }
 
