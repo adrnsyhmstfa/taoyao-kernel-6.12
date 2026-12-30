@@ -297,7 +297,7 @@ static ssize_t audio_output_latency_dbgfs_read(struct file *file,
 						OUT_BUFFER_SIZE, count);
 		return 0;
 	}
-	snprintf(out_buffer, OUT_BUFFER_SIZE, "%ld,%ld,%ld,%ld,%ld,%ld,",
+	scnprintf(out_buffer, OUT_BUFFER_SIZE, "%ld,%ld,%ld,%ld,%ld,%ld,", /* COS17_R9_W3B_Q6ASM_FIX */
 		out_cold_tv.tv_sec, out_cold_tv.tv_usec, out_warm_tv.tv_sec,
 		out_warm_tv.tv_usec, out_cont_tv.tv_sec, out_cont_tv.tv_usec);
 	return  simple_read_from_buffer(buf, OUT_BUFFER_SIZE, ppos,
@@ -308,18 +308,18 @@ static ssize_t audio_output_latency_dbgfs_write(struct file *file,
 {
 	char *temp;
 
-	if (count > 2*sizeof(char)) {
+	if (count == 0 || count > 2*sizeof(char)) {
 		pr_err("%s: err count is more %zd\n", __func__, count);
 		return -EINVAL;
 	}
-	temp  = kmalloc(2*sizeof(char), GFP_KERNEL);
+	temp  = kzalloc(3*sizeof(char), GFP_KERNEL);
 
 	out_cold_index = 0;
 
 	if (temp) {
-		if (copy_from_user(temp, buf, 2*sizeof(char))) {
+		if (copy_from_user(temp, buf, count)) {
 			pr_err("%s: copy from user failed for size %zd\n",
-				__func__, 2*sizeof(char));
+				__func__, count);
 			kfree(temp);
 			return -EFAULT;
 		}
@@ -354,7 +354,7 @@ static ssize_t audio_input_latency_dbgfs_read(struct file *file,
 						IN_BUFFER_SIZE, count);
 		return 0;
 	}
-	snprintf(in_buffer, IN_BUFFER_SIZE, "%ld,%ld,",
+	scnprintf(in_buffer, IN_BUFFER_SIZE, "%ld,%ld,",
 				in_cont_tv.tv_sec, in_cont_tv.tv_usec);
 	return  simple_read_from_buffer(buf, IN_BUFFER_SIZE, ppos,
 						in_buffer, IN_BUFFER_SIZE);
@@ -364,16 +364,16 @@ static ssize_t audio_input_latency_dbgfs_write(struct file *file,
 {
 	char *temp;
 
-	if (count > 2*sizeof(char)) {
+	if (count == 0 || count > 2*sizeof(char)) {
 		pr_err("%s: err count is more %zd\n", __func__, count);
 		return -EINVAL;
 	}
-	temp  = kmalloc(2*sizeof(char), GFP_KERNEL);
+	temp  = kzalloc(3*sizeof(char), GFP_KERNEL);
 
 	if (temp) {
-		if (copy_from_user(temp, buf, 2*sizeof(char))) {
+		if (copy_from_user(temp, buf, count)) {
 			pr_err("%s: copy from user failed for size %zd\n",
-				__func__, 2*sizeof(char));
+				__func__, count);
 			kfree(temp);
 			return -EFAULT;
 		}
@@ -565,6 +565,7 @@ int q6asm_mmap_apr_dereg(void)
 	c = atomic_sub_return(1, &this_mmap.ref_cnt);
 	if (c == 0) {
 		apr_deregister(this_mmap.apr);
+		this_mmap.apr = NULL;
 		common_client.mmap_apr = NULL;
 		pr_debug("%s: APR De-Register common port\n", __func__);
 	} else if (c < 0) {
@@ -647,9 +648,12 @@ static int q6asm_session_register(struct audio_client *ac)
 	return 0;
 
 fail_mmap:
+	rtac_set_asm_handle(ac->session, NULL);
 	apr_deregister(ac->apr2);
+	ac->apr2 = NULL;
 fail_apr2:
 	apr_deregister(ac->apr);
+	ac->apr = NULL;
 fail_apr1:
 	return -EINVAL;
 }
@@ -699,8 +703,14 @@ static void q6asm_session_free(struct audio_client *ac)
 	int session_id;
 	unsigned long flags = 0;
 
+	if (!ac)
+		return;
 	pr_debug("%s: sessionid[%d]\n", __func__, ac->session);
 	session_id = ac->session;
+	if (session_id <= 0 || session_id > ASM_ACTIVE_STREAMS_ALLOWED) {
+		kfree(ac);
+		return;
+	}
 	mutex_lock(&session[session_id].mutex_lock_per_session);
 	rtac_remove_popp_from_adm_devices(ac->session);
 	spin_lock_irqsave(&(session[session_id].session_lock), flags);
@@ -849,6 +859,11 @@ static int q6asm_unmap_cal_memory(int32_t cal_type,
 		}
 	}
 
+	if (common_client.port[IN].buf == NULL) {
+		pr_err("%s: common buf is NULL\n", __func__);
+		result = -EINVAL;
+		goto done;
+	}
 	common_client.port[IN].buf->phys = cal_block->cal_data.paddr;
 
 	result2 = q6asm_memory_unmap_regions(&common_client, IN);
@@ -872,6 +887,10 @@ static struct cal_block_data *q6asm_find_cal_by_app_type(int cal_index,
 
 	pr_debug("%s\n", __func__);
 
+	if (cal_index < 0 || cal_index >= ASM_MAX_CAL_TYPES ||
+	    !cal_data[cal_index])
+		return NULL;
+
 	list_for_each_safe(ptr, next,
 			&cal_data[cal_index]->cal_blocks) {
 
@@ -880,7 +899,7 @@ static struct cal_block_data *q6asm_find_cal_by_app_type(int cal_index,
 
 		if (cal_index == ASM_AUDSTRM_CAL) {
 			audstrm_info = cal_block->cal_info;
-			if (audstrm_info->app_type == app_type)
+			if (audstrm_info && audstrm_info->app_type == app_type)
 				return cal_block;
 		}
 	}
@@ -898,6 +917,9 @@ static bool is_q6asm_topology_cal_send_by_v6(int path, int usecase)
 	buffer_idx_asm = path + MAX_PATH_TYPE * usecase + ASM_CAL_SEND_VERSION_OFFSET;
 	pr_debug("%s: path(%d), usecase(%d), buffer_idx_asm(%d)\n",
 			__func__, path, usecase, buffer_idx_asm);
+
+	if (!cal_data[ASM_TOPOLOGY_CAL])
+		return false;
 
 	list_for_each_safe(ptr, next,
 			&cal_data[ASM_TOPOLOGY_CAL]->cal_blocks) {
@@ -923,6 +945,10 @@ static struct cal_block_data *q6asm_find_cal_by_buf_number(int cal_index,
 
 	pr_debug("%s\n", __func__);
 
+	if (cal_index < 0 || cal_index >= ASM_MAX_CAL_TYPES ||
+	    !cal_data[cal_index])
+		return NULL;
+
 	if (cal_index == ASM_AUDSTRM_CAL)
 		buffer_idx_w_path = path + MAX_PATH_TYPE * usecase;
 
@@ -934,7 +960,7 @@ static struct cal_block_data *q6asm_find_cal_by_buf_number(int cal_index,
 
 		if (cal_index == ASM_AUDSTRM_CAL) {
 			audstrm_info = cal_block->cal_info;
-			if ((audstrm_info->app_type == app_type) &&
+			if (audstrm_info && (audstrm_info->app_type == app_type) &&
 				(cal_block->buffer_number == buffer_idx_w_path)) {
 					return cal_block;
 			}
@@ -953,6 +979,9 @@ static struct cal_block_data *q6asm_find_cal_by_buf_number(int cal_index,
 int q6asm_unmap_cal_data(int cal_type, struct cal_block_data *cal_block)
 {
 	int ret = 0;
+
+	if (!cal_block)
+		return -EINVAL;
 
 	if ((cal_block->map_data.map_size > 0) &&
 		(cal_block->map_data.q6map_handle != 0)) {
@@ -1187,6 +1216,8 @@ int q6asm_audio_client_buf_free(unsigned int dir,
 	int cnt = 0;
 	int rc = 0;
 
+	if (!ac || ((dir != IN) && (dir != OUT)))
+		return -EINVAL;
 	pr_debug("%s: Session id %d\n", __func__, ac->session);
 	mutex_lock(&ac->cmd_lock);
 	if (ac->io_mode & SYNC_IO_MODE) {
@@ -1241,6 +1272,8 @@ int q6asm_audio_client_buf_free_contiguous(unsigned int dir,
 	int cnt = 0;
 	int rc = 0;
 
+	if (!ac || ((dir != IN) && (dir != OUT)))
+		return -EINVAL;
 	pr_debug("%s: Session id %d\n", __func__, ac->session);
 	mutex_lock(&ac->cmd_lock);
 	port = &ac->port[dir];
@@ -1257,7 +1290,7 @@ int q6asm_audio_client_buf_free_contiguous(unsigned int dir,
 							__func__, rc);
 	}
 
-	if (port->buf[0].data) {
+	if (cnt >= 0 && port->buf[0].data) {
 		pr_debug("%s: data[%pK], phys[%pK], mem_handle[%pK]\n",
 			__func__,
 			port->buf[0].data,
@@ -1423,6 +1456,12 @@ int q6asm_send_stream_cmd(struct audio_client *ac,
 		goto done;
 	}
 
+	if (data->payload_len > U16_MAX - sizeof(struct apr_hdr)) {
+		pr_err("%s: payload size 0x%X exceeds limit\n",
+		       __func__, data->payload_len);
+		rc = -EINVAL;
+		goto done;
+	}
 	actual_sz = sizeof(struct apr_hdr) + data->payload_len;
 	if (actual_sz > U32_MAX) {
 		pr_err("%s: payload size 0x%X exceeds limit\n",
@@ -1522,12 +1561,6 @@ struct audio_client *q6asm_audio_client_alloc(app_cb cb, void *priv)
 	/* DSP expects stream id from 1 */
 	ac->stream_id = 1;
 
-	rc = q6asm_session_register(ac);
-	if (rc < 0) {
-		mutex_unlock(&session_lock);
-		goto fail_register;
-	}
-
 	init_waitqueue_head(&ac->cmd_wait);
 	init_waitqueue_head(&ac->time_wait);
 	init_waitqueue_head(&ac->mem_wait);
@@ -1545,11 +1578,13 @@ struct audio_client *q6asm_audio_client_alloc(app_cb cb, void *priv)
 	atomic_set(&ac->cmd_state_pp, 0);
 	atomic_set(&ac->mem_state, 0);
 
+	rc = q6asm_session_register(ac);
+	if (rc < 0)
+		goto fail_register;
+
 	rc = send_asm_custom_topology(ac);
-	if (rc < 0) {
-		mutex_unlock(&session_lock);
+	if (rc < 0)
 		goto fail_send;
-	}
 
 	pr_debug("%s: session[%d]\n", __func__, ac->session);
 
@@ -1560,6 +1595,7 @@ fail_send:
 	q6asm_session_deregister(ac);
 fail_register:
 	q6asm_session_free(ac);
+	mutex_unlock(&session_lock);
 fail_session:
 	return NULL;
 }
@@ -1635,7 +1671,7 @@ int q6asm_audio_client_buf_alloc(unsigned int dir,
 			return 0;
 		}
 		mutex_lock(&ac->cmd_lock);
-		if (bufcnt > (U32_MAX/sizeof(struct audio_buffer))) {
+		if (bufcnt == 0 || bufcnt > (U32_MAX/sizeof(struct audio_buffer))) {
 			pr_err("%s: Buffer size overflows", __func__);
 			mutex_unlock(&ac->cmd_lock);
 			goto fail;
@@ -1662,6 +1698,7 @@ int q6asm_audio_client_buf_alloc(unsigned int dir,
 					if (rc) {
 						pr_err("%s: ION Get Physical for AUDIO failed, rc = %d\n",
 							__func__, rc);
+						ac->port[dir].max_buf_cnt = cnt;
 						mutex_unlock(&ac->cmd_lock);
 					goto fail;
 					}
@@ -1717,8 +1754,10 @@ int q6asm_audio_client_buf_alloc_contiguous(unsigned int dir,
 	size_t len;
 	int bytes_to_alloc;
 
-	if (!(ac) || ((dir != IN) && (dir != OUT))) {
-		pr_err("%s: ac %pK dir %d\n", __func__, ac, dir);
+	if (!(ac) || !bufsz || !bufcnt || ((dir != IN) && (dir != OUT)) ||
+	    bufcnt > (U32_MAX / sizeof(struct audio_buffer))) {
+		pr_err("%s: ac %pK dir %u bufsz %u bufcnt %u\n",
+		       __func__, ac, dir, bufsz, bufcnt);
 		return -EINVAL;
 	}
 
@@ -1749,7 +1788,7 @@ int q6asm_audio_client_buf_alloc_contiguous(unsigned int dir,
 	ac->port[dir].buf = buf;
 
 	/* check for integer overflow */
-	if ((bufcnt > 0) && ((INT_MAX / bufcnt) < bufsz)) {
+	if (((INT_MAX - PAGE_SIZE) / bufcnt) < bufsz) {
 		pr_err("%s: integer overflow\n", __func__);
 		mutex_unlock(&ac->cmd_lock);
 		goto fail;
@@ -1781,6 +1820,7 @@ int q6asm_audio_client_buf_alloc_contiguous(unsigned int dir,
 			if (!buf[cnt].data) {
 				pr_err("%s: Buf alloc failed\n",
 							__func__);
+				ac->port[dir].max_buf_cnt = cnt;
 				mutex_unlock(&ac->cmd_lock);
 				goto fail;
 			}
@@ -1856,9 +1896,11 @@ static int32_t q6asm_srvc_callback(struct apr_client_data *data, void *priv)
 
 		cal_utils_clear_cal_block_q6maps(ASM_MAX_CAL_TYPES, cal_data);
 		common_client.mmap_apr = NULL;
-		mutex_lock(&cal_data[ASM_CUSTOM_TOP_CAL]->lock);
-		set_custom_topology = 1;
-		mutex_unlock(&cal_data[ASM_CUSTOM_TOP_CAL]->lock);
+		if (cal_data[ASM_CUSTOM_TOP_CAL]) {
+			mutex_lock(&cal_data[ASM_CUSTOM_TOP_CAL]->lock);
+			set_custom_topology = 1;
+			mutex_unlock(&cal_data[ASM_CUSTOM_TOP_CAL]->lock);
+		}
 		topology_map_handle = 0;
 		rtac_clear_mapping(ASM_RTAC_CAL);
 		return 0;
@@ -1882,14 +1924,14 @@ static int32_t q6asm_srvc_callback(struct apr_client_data *data, void *priv)
 		return 0;
 	}
 
-	if (data->payload_size >= 2 * sizeof(uint32_t)) {
+	if (payload && data->payload_size >= 2 * sizeof(uint32_t)) {
 		pr_debug("%s:ptr0[0x%x]ptr1[0x%x]opcode[0x%x] token[0x%x]payload_s[%d] src[%d] dest[%d]sid[%d]dir[%d]\n",
 			__func__, payload[0], payload[1], data->opcode,
 			data->token, data->payload_size, data->src_port,
 			data->dest_port, asm_token._token.session_id, dir);
 		pr_debug("%s:Payload = [0x%x] status[0x%x]\n",
 			__func__, payload[0], payload[1]);
-	} else if (data->payload_size == sizeof(uint32_t)) {
+	} else if (payload && data->payload_size == sizeof(uint32_t)) {
 		pr_debug("%s:ptr0[0x%x]opcode[0x%x] token[0x%x]payload_s[%d] src[%d] dest[%d]sid[%d]dir[%d]\n",
 			__func__, payload[0], data->opcode,
 			data->token, data->payload_size, data->src_port,
@@ -1899,6 +1941,13 @@ static int32_t q6asm_srvc_callback(struct apr_client_data *data, void *priv)
 	}
 
 	if (data->opcode == APR_BASIC_RSP_RESULT) {
+		if (!payload || data->payload_size < sizeof(uint32_t)) {
+			if ((session_id > 0 &&
+				session_id <= ASM_ACTIVE_STREAMS_ALLOWED))
+				spin_unlock_irqrestore(
+					&(session[session_id].session_lock), flags);
+			return -EINVAL;
+		}
 		switch (payload[0]) {
 		case ASM_CMD_SHARED_MEM_MAP_REGIONS:
 		case ASM_CMD_SHARED_MEM_UNMAP_REGIONS:
@@ -1944,6 +1993,8 @@ static int32_t q6asm_srvc_callback(struct apr_client_data *data, void *priv)
 
 	switch (data->opcode) {
 	case ASM_CMDRSP_SHARED_MEM_MAP_REGIONS:{
+		if (!payload || data->payload_size < sizeof(uint32_t))
+			break;
 		pr_debug("%s:PL#0[0x%x] dir=0x%x s_id=0x%x\n",
 		       __func__, payload[0], dir, asm_token._token.session_id);
 		spin_lock_irqsave(&port->dsp_lock, dsp_flags);
@@ -1955,7 +2006,7 @@ static int32_t q6asm_srvc_callback(struct apr_client_data *data, void *priv)
 		break;
 	}
 	case ASM_CMD_SHARED_MEM_UNMAP_REGIONS:{
-		if (data->payload_size >= 2 * sizeof(uint32_t))
+		if (payload && data->payload_size >= 2 * sizeof(uint32_t))
 			pr_debug("%s: PL#0[0x%x]PL#1 [0x%x]\n",
 						__func__, payload[0], payload[1]);
 		else
@@ -1970,7 +2021,7 @@ static int32_t q6asm_srvc_callback(struct apr_client_data *data, void *priv)
 		break;
 	}
 	default:
-		if (data->payload_size >= 2 * sizeof(uint32_t))
+		if (payload && data->payload_size >= 2 * sizeof(uint32_t))
 			pr_debug("%s: command[0x%x]success [0x%x]\n",
 				__func__, payload[0], payload[1]);
 		else
@@ -2090,7 +2141,9 @@ static int32_t q6asm_callback(struct apr_client_data *data, void *priv)
 	asm_token.token = data->token;
 	if (q6asm_get_flag_from_token(&asm_token, ASM_CMD_NO_WAIT_OFFSET)) {
 		pr_debug("%s: No wait command opcode[0x%x] cmd_opcode:%x\n",
-			 __func__, data->opcode, payload ? payload[0] : 0);
+			 __func__, data->opcode,
+			 (payload && data->payload_size >= sizeof(uint32_t)) ?
+			 payload[0] : 0);
 		wakeup_flag = 0;
 	}
 
@@ -2144,6 +2197,13 @@ static int32_t q6asm_callback(struct apr_client_data *data, void *priv)
 				__func__, data->payload_size);
 	}
 	if (data->opcode == APR_BASIC_RSP_RESULT) {
+		if (data->payload_size < sizeof(uint32_t)) {
+			pr_err("%s: Invalid APR_BASIC_RSP_RESULT size %u\n",
+			       __func__, data->payload_size);
+			spin_unlock_irqrestore(
+				&(session[session_id].session_lock), flags);
+			return -EINVAL;
+		}
 		switch (payload[0]) {
 		case ASM_STREAM_CMD_SET_PP_PARAMS_V2:
 		case ASM_STREAM_CMD_SET_PP_PARAMS_V3:
@@ -2397,31 +2457,40 @@ static int32_t q6asm_callback(struct apr_client_data *data, void *priv)
 		pr_debug("%s: ASM_STREAM_CMDRSP_GET_PP_PARAMS session %d opcode 0x%x token 0x%x src %d dest %d\n",
 			__func__, ac->session, data->opcode, data->token,
 			data->src_port, data->dest_port);
+		if (data->payload_size < sizeof(uint32_t)) {
+			pr_err("%s: payload size %u too small\n",
+			       __func__, data->payload_size);
+			spin_unlock_irqrestore(
+				&(session[session_id].session_lock), flags);
+			return -EINVAL;
+		}
 		if (payload[0] != 0) {
 			pr_err("%s: ASM_STREAM_CMDRSP_GET_PP_PARAMS returned error = 0x%x\n",
 			       __func__, payload[0]);
 		} else if (generic_get_data) {
 			generic_get_data->valid = 1;
 			if (generic_get_data->is_inband) {
-				if (data->payload_size >= 4 * sizeof(uint32_t))
+				if (data->payload_size >= 4 * sizeof(uint32_t)) {
 					pr_debug("%s: payload[1] = 0x%x, payload[2]=0x%x, payload[3]=0x%x\n",
 							__func__, payload[1], payload[2], payload[3]);
-				else
-					pr_err("%s: payload size of %x is less than expected.\n",
-						__func__,
-						data->payload_size);
-
-				if (data->payload_size >= (4 + (payload[3]>>2)) * sizeof(uint32_t)) {
-					generic_get_data->size_in_ints = payload[3]>>2;
-					for (i = 0; i < payload[3]>>2; i++) {
-						generic_get_data->ints[i] =
-									   payload[4+i];
-						pr_debug("%s: ASM callback val %i = %i\n",
-							 __func__, i, payload[4+i]);
+					if ((payload[3] >> 2) <=
+					    (data->payload_size - 4 * sizeof(uint32_t)) /
+					    sizeof(uint32_t)) {
+						generic_get_data->size_in_ints = payload[3] >> 2;
+						for (i = 0; i < (payload[3] >> 2); i++) {
+							generic_get_data->ints[i] =
+									   payload[4 + i];
+							pr_debug("%s: ASM callback val %i = %i\n",
+								 __func__, i, payload[4 + i]);
+						}
+					} else {
+						pr_err("%s: payload size of %x is less than expected.\n",
+							__func__, data->payload_size);
 					}
 				} else {
 					pr_err("%s: payload size of %x is less than expected.\n",
-						__func__, data->payload_size);
+						__func__,
+						data->payload_size);
 				}
 				pr_debug("%s: callback size in ints = %i\n",
 					 __func__,
@@ -2641,8 +2710,9 @@ static int32_t q6asm_callback(struct apr_client_data *data, void *priv)
 					__func__, payload[0]);
 			}
 		}
-		ac->cb(data->opcode, data->token,
-			(void *)pp_event_package, ac->priv);
+		if (ac->cb)
+			ac->cb(data->opcode, data->token,
+				(void *)pp_event_package, ac->priv);
 		kfree(pp_event_package);
 		spin_unlock_irqrestore(
 			&(session[session_id].session_lock), flags);
@@ -2665,7 +2735,10 @@ static int32_t q6asm_callback(struct apr_client_data *data, void *priv)
 		else
 			pr_err("%s: payload size of %x is less than expected.\n",
 				__func__, data->payload_size);
-		if (payload[0] == 0 && data->payload_size >= 2 * sizeof(uint32_t)) {
+		if (data->payload_size < sizeof(uint32_t)) {
+			atomic_set(&ac->cmd_state, -EINVAL);
+			ac->path_delay = UINT_MAX;
+		} else if (payload[0] == 0 && data->payload_size >= 2 * sizeof(uint32_t)) {
 			atomic_set(&ac->cmd_state, 0);
 			/* ignore msw, as a delay that large shouldn't happen */
 			ac->path_delay = payload[1];
@@ -2703,7 +2776,7 @@ void *q6asm_is_cpu_buf_avail(int dir, struct audio_client *ac, uint32_t *size,
 	unsigned char idx;
 	struct audio_port_data *port;
 
-	if (!ac || ((dir != IN) && (dir != OUT))) {
+	if (!ac || !size || !index || ((dir != IN) && (dir != OUT))) {
 		pr_err("%s: ac %pK dir %d\n", __func__, ac, dir);
 		return NULL;
 	}
@@ -2713,7 +2786,7 @@ void *q6asm_is_cpu_buf_avail(int dir, struct audio_client *ac, uint32_t *size,
 
 		mutex_lock(&port->lock);
 		idx = port->cpu_buf;
-		if (port->buf == NULL) {
+		if (port->buf == NULL || idx >= port->max_buf_cnt) {
 			pr_err("%s: Buffer pointer null\n", __func__);
 			mutex_unlock(&port->lock);
 			return NULL;
@@ -2776,6 +2849,11 @@ int q6asm_cpu_buf_release(int dir, struct audio_client *ac)
 	if (ac->io_mode & SYNC_IO_MODE) {
 		port = &ac->port[dir];
 		mutex_lock(&port->lock);
+		if (!port->buf || port->max_buf_cnt == 0) {
+			ret = -EINVAL;
+			mutex_unlock(&port->lock);
+			goto exit;
+		}
 		idx = port->cpu_buf;
 		if (port->cpu_buf == 0) {
 			port->cpu_buf = port->max_buf_cnt - 1;
@@ -2820,6 +2898,10 @@ int q6asm_cpu_buf_release_nolock(int dir, struct audio_client *ac)
 
 	if (ac->io_mode & SYNC_IO_MODE) {
 		port = &ac->port[dir];
+		if (!port->buf || port->max_buf_cnt == 0) {
+			ret = -EINVAL;
+			goto exit;
+		}
 		idx = port->cpu_buf;
 		if (port->cpu_buf == 0) {
 			port->cpu_buf = port->max_buf_cnt - 1;
@@ -2857,7 +2939,7 @@ void *q6asm_is_cpu_buf_avail_nolock(int dir, struct audio_client *ac,
 	unsigned char idx;
 	struct audio_port_data *port;
 
-	if (!ac || ((dir != IN) && (dir != OUT))) {
+	if (!ac || !size || !index || ((dir != IN) && (dir != OUT))) {
 		pr_err("%s: ac %pK dir %d\n", __func__, ac, dir);
 		return NULL;
 	}
@@ -2865,7 +2947,7 @@ void *q6asm_is_cpu_buf_avail_nolock(int dir, struct audio_client *ac,
 	port = &ac->port[dir];
 
 	idx = port->cpu_buf;
-	if (port->buf == NULL) {
+	if (port->buf == NULL || idx >= port->max_buf_cnt) {
 		pr_err("%s: Buffer pointer null\n", __func__);
 		return NULL;
 	}
@@ -2916,6 +2998,10 @@ int q6asm_is_dsp_buf_avail(int dir, struct audio_client *ac)
 
 		mutex_lock(&port->lock);
 		idx = port->dsp_buf;
+		if (!port->buf || idx >= port->max_buf_cnt) {
+			mutex_unlock(&port->lock);
+			return ret;
+		}
 
 		if (port->buf[idx].used == (dir ^ 1)) {
 			/* To make it more robust, we could loop and get the
@@ -3118,8 +3204,11 @@ int q6asm_set_pp_params(struct audio_client *ac,
 
 	pkt_size = sizeof(struct asm_stream_cmd_set_pp_params);
 	/* Add param size to packet size when sending in-band only */
-	if (param_data != NULL)
+	if (param_data != NULL) {
+		if (param_size > U16_MAX - pkt_size)
+			return -EINVAL;
 		pkt_size += param_size;
+	}
 	asm_set_param = kzalloc(pkt_size, GFP_KERNEL);
 	if (!asm_set_param)
 		return -ENOMEM;
@@ -3210,13 +3299,16 @@ int q6asm_pack_and_set_pp_param_in_band(struct audio_client *ac,
 					u8 *param_data)
 {
 	u8 *packed_data = NULL;
-	u32 packed_size = sizeof(union param_hdrs) + param_hdr.param_size;
+	u32 packed_size = 0;
 	int ret = 0;
 
         if (ac == NULL) {
                 pr_err("%s: Audio Client is NULL\n", __func__);
                 return -EINVAL;
         }
+	if (param_hdr.param_size > U16_MAX - sizeof(union param_hdrs))
+		return -EINVAL;
+	packed_size = sizeof(union param_hdrs) + param_hdr.param_size;
 
 	packed_data = kzalloc(packed_size, GFP_KERNEL);
 	if (packed_data == NULL)
@@ -4560,6 +4652,12 @@ int q6asm_set_shared_circ_buff(struct audio_client *ac,
 		goto done;
 	}
 
+	if (bufsz <= 0 || bufcnt <= 0 ||
+	    ((INT_MAX - PAGE_SIZE) / bufcnt) < bufsz) {
+		rc = -EINVAL;
+		goto done;
+	}
+
 	buf_circ = kzalloc(sizeof(struct audio_buffer), GFP_KERNEL);
 
 	if (!buf_circ) {
@@ -4675,7 +4773,7 @@ int q6asm_open_shared_io(struct audio_client *ac,
 	int i, size_of_open, num_watermarks, bufsz, bufcnt, rc, flags = 0;
 	struct q6asm_cal_info cal_info;
 
-	if (!ac || !config)
+	if (!ac || !config || ((dir != IN) && (dir != OUT)))
 		return -EINVAL;
 
 	if (!use_default_chmap && (channel_map == NULL)) {
@@ -4853,7 +4951,7 @@ struct audio_buffer *q6asm_shared_io_buf(struct audio_client *ac,
 {
 	struct audio_port_data *port;
 
-	if (!ac) {
+	if (!ac || ((dir != IN) && (dir != OUT))) {
 		pr_err("%s: ac is null\n", __func__);
 		return NULL;
 	}
@@ -4911,12 +5009,14 @@ int q6asm_get_shared_pos(struct audio_client *ac, uint32_t *read_index,
 	uint32_t frame_cnt1, frame_cnt2;
 	int i, j;
 
-	if (!ac) {
-		pr_err("%s: audio client is null\n", __func__);
+	if (!ac || !read_index || !wall_clk_msw1 || !wall_clk_lsw1) {
+		pr_err("%s: invalid params\n", __func__);
 		return -EINVAL;
 	}
 
 	pos_buf = ac->shared_pos_buf.data;
+	if (!pos_buf)
+		return -EINVAL;
 
 	/* always try to get the latest update in the shared pos buffer */
 	for (i = 0; i < 2; i++) {
@@ -5087,6 +5187,8 @@ int q6asm_enc_cfg_blk_custom(struct audio_client *ac,
 	uint32_t custom_size;
 	struct snd_enc_generic *enc_generic = (struct snd_enc_generic *) cfg;
 
+	if (!ac || !enc_generic)
+		return -EINVAL;
 	custom_size = enc_generic->reserved[1];
 
 	if (channels > PCM_FORMAT_MAX_NUM_CHANNEL) {
@@ -5312,8 +5414,8 @@ int q6asm_set_encdec_chan_map(struct audio_client *ac,
 	u8 *channel_mapping;
 	int rc = 0;
 
-	if (num_channels > MAX_CHAN_MAP_CHANNELS) {
-		pr_err("%s: Invalid channel count %d\n", __func__,
+	if (!ac || num_channels > MAX_CHAN_MAP_CHANNELS) {
+		pr_err("%s: Invalid ac or channel count %d\n", __func__,
 			num_channels);
 		return -EINVAL;
 	}
@@ -8541,6 +8643,8 @@ fail_cmd:
 int q6asm_ds1_set_endp_params(struct audio_client *ac,
 			      int param_id, int param_value)
 {
+	if (!ac)
+		return -EINVAL;
 	return __q6asm_ds1_set_endp_params(ac, param_id, param_value,
 					   ac->stream_id);
 }
@@ -8589,8 +8693,10 @@ int q6asm_memory_map(struct audio_client *ac, phys_addr_t buf_add, int dir,
 	int	rc = 0;
 	int	cmd_size = 0;
 
-	if (!ac) {
-		pr_err("%s: APR handle NULL\n", __func__);
+	if (!ac || ((dir != IN) && (dir != OUT)) ||
+	    bufcnt == 0 || bufcnt > 0xFF) {
+		pr_err("%s: invalid args ac %pK dir %d bufcnt %u\n",
+		       __func__, ac, dir, bufcnt);
 		return -EINVAL;
 	}
 	if (ac->mmap_apr == NULL) {
@@ -8691,8 +8797,9 @@ int q6asm_memory_unmap(struct audio_client *ac, phys_addr_t buf_add, int dir)
 
 	int rc = 0;
 
-	if (!ac) {
-		pr_err("%s: APR handle NULL\n", __func__);
+	if (!ac || ((dir != IN) && (dir != OUT))) {
+		pr_err("%s: APR handle NULL or invalid dir %d\n",
+		       __func__, dir);
 		return -EINVAL;
 	}
 	if (this_mmap.apr == NULL) {
@@ -8799,8 +8906,10 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 	uint32_t bufcnt_t;
 	uint32_t bufsz_t;
 
-	if (!ac) {
-		pr_err("%s: APR handle NULL\n", __func__);
+	if (!ac || ((dir != IN) && (dir != OUT)) ||
+	    bufcnt == 0 || !ac->port[dir].buf) {
+		pr_err("%s: invalid args ac %pK dir %d bufcnt %u\n",
+		       __func__, ac, dir, bufcnt);
 		return -EINVAL;
 	}
 	if (ac->mmap_apr == NULL) {
@@ -8948,12 +9057,13 @@ static int q6asm_memory_unmap_regions(struct audio_client *ac, int dir)
 	int	rc = 0;
 	int	cmd_size = 0;
 
-	if (!ac) {
-		pr_err("%s: APR handle NULL\n", __func__);
+	if (!ac || ((dir != IN) && (dir != OUT))) {
+		pr_err("%s: APR handle NULL or invalid dir %d\n",
+		       __func__, dir);
 		return -EINVAL;
 	}
-	if (ac->mmap_apr == NULL) {
-		pr_err("%s: mmap APR handle NULL\n", __func__);
+	if (ac->mmap_apr == NULL || !ac->port[dir].buf) {
+		pr_err("%s: mmap APR handle or buf NULL\n", __func__);
 		return -EINVAL;
 	}
 	pr_debug("%s: Session[%d]\n", __func__, ac->session);
@@ -9398,6 +9508,11 @@ int q6asm_send_rtic_event_ack(struct audio_client *ac,
 		goto done;
 	}
 
+	if (params_length >
+	    U16_MAX - sizeof(struct avs_param_rtic_event_ack)) {
+		rc = -EINVAL;
+		goto done;
+	}
 	sz = sizeof(struct avs_param_rtic_event_ack) + params_length;
 	asm_params = kzalloc(sz, GFP_KERNEL);
 	if (!asm_params) {
@@ -9466,6 +9581,8 @@ int q6asm_set_softpause(struct audio_client *ac,
 	struct param_hdr_v3 param_info;
 	int rc  = 0;
 
+	if (!pause_param)
+		return -EINVAL;
 	memset(&softpause, 0, sizeof(softpause));
 	memset(&param_info, 0, sizeof(param_info));
 	param_info.module_id = ASM_MODULE_ID_VOL_CTRL;
@@ -9496,6 +9613,8 @@ static int __q6asm_set_softvolume(struct audio_client *ac,
 	struct param_hdr_v3 param_info;
 	int rc = 0;
 
+	if (!softvol_param)
+		return -EINVAL;
 	memset(&softvol, 0, sizeof(softvol));
 	memset(&param_info, 0, sizeof(param_info));
 
@@ -9591,6 +9710,13 @@ int q6asm_equalizer(struct audio_client *ac, void *eq_p)
 	param_info.instance_id = INSTANCE_ID_0;
 	param_info.param_id = ASM_PARAM_ID_EQUALIZER_PARAMETERS;
 	param_info.param_size = sizeof(eq);
+	if (eq_params->num_bands > ARRAY_SIZE(eq.eq_bands) ||
+	    eq_params->num_bands > ARRAY_SIZE(eq_params->eq_bands)) {
+		pr_err("%s: Invalid num_bands %u\n",
+		       __func__, eq_params->num_bands);
+		rc = -EINVAL;
+		goto fail_cmd;
+	}
 	eq.enable_flag = eq_params->enable;
 	eq.num_bands = eq_params->num_bands;
 
@@ -9654,8 +9780,10 @@ static int __q6asm_read(struct audio_client *ac, bool is_custom_len_reqd,
 		mutex_lock(&port->lock);
 
 		dsp_buf = port->dsp_buf;
-		if (port->buf == NULL) {
-			pr_err("%s: buf is NULL\n", __func__);
+		if (port->buf == NULL || dsp_buf < 0 ||
+		    (uint32_t)dsp_buf >= port->max_buf_cnt) {
+			pr_err("%s: buf is NULL or invalid dsp_buf %d\n",
+			       __func__, dsp_buf);
 			mutex_unlock(&port->lock);
 			return -EINVAL;
 		}
@@ -9672,6 +9800,7 @@ static int __q6asm_read(struct audio_client *ac, bool is_custom_len_reqd,
 		read.hdr.opcode = ASM_DATA_CMD_READ_V2;
 		read.buf_addr_lsw = lower_32_bits(ab->phys);
 		read.buf_addr_msw = msm_audio_populate_upper_32_bits(ab->phys);
+		read.mem_map_handle = 0;
 
 		list_for_each_safe(ptr, next, &ac->port[OUT].mem_map_handle) {
 			buf_node = list_entry(ptr, struct asm_buffer_node,
@@ -9772,9 +9901,12 @@ int q6asm_read_nolock(struct audio_client *ac)
 
 		q6asm_add_hdr_async(ac, &read.hdr, sizeof(read), FALSE);
 
-
 		dsp_buf = port->dsp_buf;
+		if (port->buf == NULL || dsp_buf < 0 ||
+		    (uint32_t)dsp_buf >= port->max_buf_cnt)
+			return -EINVAL;
 		ab = &port->buf[dsp_buf];
+		read.mem_map_handle = 0;
 
 		dev_vdbg(ac->dev, "%s: session[%d]dsp-buf[%d][%pK]cpu_buf[%d][%pK]\n",
 				__func__,
@@ -9846,8 +9978,8 @@ int q6asm_async_write(struct audio_client *ac,
 	u32 io_compressed;
 	u32 io_compressed_stream;
 
-	if (ac == NULL) {
-		pr_err("%s: APR handle NULL\n", __func__);
+	if (ac == NULL || param == NULL) {
+		pr_err("%s: APR handle or param NULL\n", __func__);
 		return -EINVAL;
 	}
 	if (ac->apr == NULL) {
@@ -9897,6 +10029,7 @@ int q6asm_async_write(struct audio_client *ac,
 		write.flags = (0x80000000 | param->flags);
 	write.flags |= param->last_buffer << ASM_SHIFT_LAST_BUFFER_FLAG;
 	write.seq_id = param->uid;
+	write.mem_map_handle = 0;
 	list_for_each_safe(ptr, next, &ac->port[IN].mem_map_handle) {
 		buf_node = list_entry(ptr, struct asm_buffer_node,
 				list);
@@ -9939,8 +10072,8 @@ int q6asm_async_read(struct audio_client *ac,
 	u32 io_compressed;
 	int dir = 0;
 
-	if (ac == NULL) {
-		pr_err("%s: APR handle NULL\n", __func__);
+	if (ac == NULL || param == NULL) {
+		pr_err("%s: APR handle or param NULL\n", __func__);
 		return -EINVAL;
 	}
 	if (ac->apr == NULL) {
@@ -9949,6 +10082,7 @@ int q6asm_async_read(struct audio_client *ac,
 	}
 
 	q6asm_add_hdr_async(ac, &read.hdr, sizeof(read), FALSE);
+	read.mem_map_handle = 0;
 
 	/* Pass session id as token for AIO scheme */
 	read.hdr.token = param->uid;
@@ -10037,6 +10171,12 @@ int q6asm_write(struct audio_client *ac, uint32_t len, uint32_t msw_ts,
 		mutex_lock(&port->lock);
 
 		dsp_buf = port->dsp_buf;
+		if (!port->buf || dsp_buf < 0 ||
+		    (uint32_t)dsp_buf >= port->max_buf_cnt ||
+		    list_empty(&ac->port[IN].mem_map_handle)) {
+			mutex_unlock(&port->lock);
+			return -EINVAL;
+		}
 		ab = &port->buf[dsp_buf];
 
 		q6asm_update_token(&write.hdr.token,
@@ -10130,6 +10270,10 @@ int q6asm_write_nolock(struct audio_client *ac, uint32_t len, uint32_t msw_ts,
 				FALSE);
 
 		dsp_buf = port->dsp_buf;
+		if (!port->buf || dsp_buf < 0 ||
+		    (uint32_t)dsp_buf >= port->max_buf_cnt ||
+		    list_empty(&ac->port[IN].mem_map_handle))
+			return -EINVAL;
 		ab = &port->buf[dsp_buf];
 
 		q6asm_update_token(&write.hdr.token,
@@ -10343,14 +10487,14 @@ int q6asm_send_mtmx_strtr_window(struct audio_client *ac,
 	int sz = 0;
 	int rc  = 0;
 
-	pr_debug("%s: Window lsw is %d, window msw is %d\n", __func__,
-		  window_param->window_lsw, window_param->window_msw);
-
-	if (!ac) {
-		pr_err("%s: audio client handle is NULL\n", __func__);
+	if (!ac || !window_param) {
+		pr_err("%s: audio client or window_param is NULL\n",
+		       __func__);
 		rc = -EINVAL;
 		goto fail_cmd;
 	}
+	pr_debug("%s: Window lsw is %d, window msw is %d\n", __func__,
+		  window_param->window_lsw, window_param->window_msw);
 
 	if (ac->apr == NULL) {
 		pr_err("%s: ac->apr is NULL", __func__);
@@ -10822,6 +10966,8 @@ fail_cmd:
  */
 int q6asm_cmd(struct audio_client *ac, int cmd)
 {
+	if (!ac)
+		return -EINVAL;
 	return __q6asm_cmd(ac, cmd, ac->stream_id);
 }
 EXPORT_SYMBOL(q6asm_cmd);
@@ -10923,6 +11069,8 @@ fail_cmd:
 
 int q6asm_cmd_nowait(struct audio_client *ac, int cmd)
 {
+	if (!ac)
+		return -EINVAL;
 	pr_debug("%s: stream_id: %d\n", __func__, ac->stream_id);
 	return __q6asm_cmd_nowait(ac, cmd, ac->stream_id);
 }
@@ -11027,6 +11175,8 @@ EXPORT_SYMBOL(q6asm_stream_send_meta_data);
 int q6asm_send_meta_data(struct audio_client *ac, uint32_t initial_samples,
 		uint32_t trailing_samples)
 {
+	if (!ac)
+		return -EINVAL;
 	return __q6asm_send_meta_data(ac, ac->stream_id, initial_samples,
 				     trailing_samples);
 }
@@ -11048,7 +11198,7 @@ static void q6asm_reset_buf_state(struct audio_client *ac)
 			port->cpu_buf = 0;
 			while (cnt >= 0) {
 				if (!port->buf)
-					continue;
+					break;
 				port->buf[cnt].used = used;
 				cnt--;
 			}
@@ -11301,18 +11451,22 @@ int q6asm_get_apr_service_id(int session_id)
 uint8_t q6asm_get_asm_stream_id(int session_id)
 {
 	uint8_t stream_id = 1;
+	unsigned long flags = 0;
 	pr_debug("%s:\n", __func__);
 
 	if (session_id <= 0 || session_id > ASM_ACTIVE_STREAMS_ALLOWED) {
 		pr_err("%s: invalid session_id = %d\n", __func__, session_id);
 		goto done;
 	}
+	spin_lock_irqsave(&session[session_id].session_lock, flags);
 	if (session[session_id].ac == NULL) {
+		spin_unlock_irqrestore(&session[session_id].session_lock, flags);
 		pr_err("%s: session not created for session id = %d\n",
 		       __func__, session_id);
 		goto done;
 	}
 	stream_id = (session[session_id].ac)->stream_id;
+	spin_unlock_irqrestore(&session[session_id].session_lock, flags);
 
 done:
 	return stream_id;
@@ -11321,17 +11475,21 @@ done:
 int q6asm_get_asm_topology(int session_id)
 {
 	int topology = -EINVAL;
+	unsigned long flags = 0;
 
 	if (session_id <= 0 || session_id > ASM_ACTIVE_STREAMS_ALLOWED) {
 		pr_err("%s: invalid session_id = %d\n", __func__, session_id);
 		goto done;
 	}
+	spin_lock_irqsave(&session[session_id].session_lock, flags);
 	if (session[session_id].ac == NULL) {
+		spin_unlock_irqrestore(&session[session_id].session_lock, flags);
 		pr_err("%s: session not created for session id = %d\n",
 		       __func__, session_id);
 		goto done;
 	}
 	topology = (session[session_id].ac)->topology;
+	spin_unlock_irqrestore(&session[session_id].session_lock, flags);
 done:
 	return topology;
 }
@@ -11339,17 +11497,21 @@ done:
 int q6asm_get_asm_app_type(int session_id)
 {
 	int app_type = -EINVAL;
+	unsigned long flags = 0;
 
 	if (session_id <= 0 || session_id > ASM_ACTIVE_STREAMS_ALLOWED) {
 		pr_err("%s: invalid session_id = %d\n", __func__, session_id);
 		goto done;
 	}
+	spin_lock_irqsave(&session[session_id].session_lock, flags);
 	if (session[session_id].ac == NULL) {
+		spin_unlock_irqrestore(&session[session_id].session_lock, flags);
 		pr_err("%s: session not created for session id = %d\n",
 		       __func__, session_id);
 		goto done;
 	}
 	app_type = (session[session_id].ac)->app_type;
+	spin_unlock_irqrestore(&session[session_id].session_lock, flags);
 done:
 	return app_type;
 }
@@ -11365,6 +11527,8 @@ static int q6asm_get_asm_topology_apptype(struct q6asm_cal_info *cal_info, struc
 	int cal_buf_index = 0;
 	struct cal_block_data *cal_block = NULL;
 
+	if (!cal_info)
+		return -EINVAL;
 	cal_info->topology_id = DEFAULT_POPP_TOPOLOGY;
 	cal_info->app_type = DEFAULT_APP_TYPE;
 
@@ -11402,6 +11566,8 @@ static int q6asm_get_asm_topology_apptype(struct q6asm_cal_info *cal_info, struc
 		if (cal_block == NULL || cal_utils_is_cal_stale(cal_block))
 			goto unlock;
 	}
+	if (!cal_block->cal_info)
+		goto unlock;
 	cal_info->topology_id = ((struct audio_cal_info_asm_top *)
 		cal_block->cal_info)->topology;
 	cal_info->app_type = ((struct audio_cal_info_asm_top *)
@@ -11624,7 +11790,7 @@ static int q6asm_set_cal(int32_t cal_type,
 		goto done;
 	}
 
-	if (cal_index == ASM_CUSTOM_TOP_CAL) {
+	if (cal_index == ASM_CUSTOM_TOP_CAL && cal_data[ASM_CUSTOM_TOP_CAL]) {
 		mutex_lock(&cal_data[ASM_CUSTOM_TOP_CAL]->lock);
 		set_custom_topology = 1;
 		mutex_unlock(&cal_data[ASM_CUSTOM_TOP_CAL]->lock);
