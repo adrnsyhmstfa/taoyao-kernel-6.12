@@ -7,7 +7,8 @@
 #include <linux/device.h>
 #include "wcd937x-registers.h"
 
-extern const u8 wcd937x_reg_access[WCD937X_REGISTERS_MAX_SIZE];
+/* COS17_R9_W1B_WCD937X_REGMAP_FIX */
+extern const u8 wcd937x_reg_access[WCD937X_REG(WCD937X_REGISTERS_MAX_SIZE)];
 
 static const struct reg_default wcd937x_defaults[] = {
 	{ WCD937X_ANA_BIAS,                      0x00 },
@@ -427,21 +428,21 @@ static const struct reg_default wcd937x_defaults[] = {
 
 static bool wcd937x_readable_register(struct device *dev, unsigned int reg)
 {
-	if(reg <= WCD937X_BASE_ADDRESS)
+	if (reg <= WCD937X_BASE_ADDRESS || reg >= WCD937X_REGISTERS_MAX_SIZE)
 		return 0;
 	return wcd937x_reg_access[WCD937X_REG(reg)] & RD_REG;
 }
 
 static bool wcd937x_writeable_register(struct device *dev, unsigned int reg)
 {
-	if(reg <= WCD937X_BASE_ADDRESS)
+	if (reg <= WCD937X_BASE_ADDRESS || reg >= WCD937X_REGISTERS_MAX_SIZE)
 		return 0;
 	return wcd937x_reg_access[WCD937X_REG(reg)] & WR_REG;
 }
 
 static bool wcd937x_volatile_register(struct device *dev, unsigned int reg)
 {
-	if(reg <= WCD937X_BASE_ADDRESS)
+	if (reg <= WCD937X_BASE_ADDRESS || reg >= WCD937X_REGISTERS_MAX_SIZE)
 		return 0;
 	if ((wcd937x_reg_access[WCD937X_REG(reg)] & RD_REG)
 		&& !(wcd937x_reg_access[WCD937X_REG(reg)] & WR_REG))
