@@ -15,7 +15,7 @@ int cam_camsstop_get_hw_info(struct cam_hw_info *cpas_hw,
 	int32_t reg_indx = cpas_core->regbase_index[CAM_CPAS_REG_CAMSS];
 	uint32_t reg_value;
 
-	if (reg_indx == -1)
+	if (reg_indx < 0 || reg_indx >= soc_info->num_reg_map) /* COS17_R10_W1B_CAM_CAMSSTOP_HW_FIX */
 		return -EINVAL;
 
 	hw_caps->camera_family = CAM_FAMILY_CAMERA_SS;
@@ -41,7 +41,7 @@ int cam_camsstop_setup_regbase_indices(struct cam_hw_soc_info *soc_info,
 	uint32_t index;
 	int rc;
 
-	if (num_reg_map > CAM_CPAS_REG_MAX) {
+	if (num_reg_map <= CAM_CPAS_REG_CAMSS || num_reg_map > CAM_CPAS_REG_MAX) {
 		CAM_ERR(CAM_CPAS, "invalid num_reg_map=%d", num_reg_map);
 		return -EINVAL;
 	}
