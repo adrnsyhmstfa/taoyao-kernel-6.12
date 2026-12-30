@@ -16,6 +16,9 @@ int32_t cam_cci_i2c_read(struct cam_sensor_cci_client *cci_client,
 	unsigned char buf[CAMERA_SENSOR_I2C_TYPE_DWORD];
 	struct cam_cci_ctrl cci_ctrl;
 
+	if (!cci_client || !cci_client->cci_subdev || !data) /* COS17_R10_W2_CAM_SENSOR_CCI_I2C_FIX */
+		return rc;
+
 	if (addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID
 		|| addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX
 		|| data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID
@@ -37,6 +40,8 @@ int32_t cam_cci_i2c_read(struct cam_sensor_cci_client *cci_client,
 	}
 
 	rc = cci_ctrl.status;
+	if (rc < 0)
+		return rc;
 	if (data_type == CAMERA_SENSOR_I2C_TYPE_BYTE)
 		*data = buf[0];
 	else if (data_type == CAMERA_SENSOR_I2C_TYPE_WORD)
@@ -61,9 +66,13 @@ int32_t cam_camera_cci_i2c_read_seq(struct cam_sensor_cci_client *cci_client,
 	int                        i = 0;
 	struct cam_cci_ctrl        cci_ctrl;
 
-	if ((addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX)
+	if (!cci_client || !cci_client->cci_subdev || !data)
+		return -EINVAL;
+
+	if ((addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID)
+		|| (addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX)
 		|| (data_type >= CAMERA_SENSOR_I2C_TYPE_MAX)
-		|| (num_byte > I2C_REG_DATA_MAX)) {
+		|| (!num_byte) || (num_byte > I2C_REG_DATA_MAX)) {
 		CAM_ERR(CAM_SENSOR, "addr_type %d num_byte %d", addr_type,
 			num_byte);
 		return rc;
@@ -83,11 +92,18 @@ int32_t cam_camera_cci_i2c_read_seq(struct cam_sensor_cci_client *cci_client,
 	cci_ctrl.status = -EFAULT;
 	rc = v4l2_subdev_call(cci_client->cci_subdev,
 		core, ioctl, VIDIOC_MSM_CCI_CFG, &cci_ctrl);
+	if (rc < 0) {
+		kfree(buf);
+		return rc;
+	}
 	rc = cci_ctrl.status;
 	CAM_DBG(CAM_SENSOR, "addr = 0x%x, rc = %d", addr, rc);
-	for (i = 0; i < num_byte; i++) {
-		data[i] = buf[i];
-		CAM_DBG(CAM_SENSOR, "Byte %d: Data: 0x%x\n", i, data[i]);
+	if (rc >= 0) {
+		for (i = 0; i < num_byte; i++) {
+			data[i] = buf[i];
+			CAM_DBG(CAM_SENSOR, "Byte %d: Data: 0x%x\n",
+				i, data[i]);
+		}
 	}
 	kfree(buf);
 	return rc;
@@ -101,7 +117,9 @@ static int32_t cam_cci_i2c_write_table_cmd(
 	int32_t rc = -EINVAL;
 	struct cam_cci_ctrl cci_ctrl;
 
-	if (!client || !write_setting)
+	if (!client || !client->cci_client ||
+		!client->cci_client->cci_subdev ||
+		!write_setting || !write_setting->reg_setting)
 		return rc;
 
 	if (write_setting->addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID
@@ -219,6 +237,9 @@ int32_t cam_sensor_cci_i2c_util(struct cam_sensor_cci_client *cci_client,
 {
 	int32_t rc = 0;
 	struct cam_cci_ctrl cci_ctrl;
+
+	if (!cci_client || !cci_client->cci_subdev)
+		return -EINVAL;
 
 	cci_ctrl.cmd = cci_cmd;
 	cci_ctrl.cci_info = cci_client;
