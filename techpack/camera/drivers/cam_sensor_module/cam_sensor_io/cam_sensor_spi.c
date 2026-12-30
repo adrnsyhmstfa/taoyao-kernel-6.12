@@ -57,7 +57,9 @@ static void cam_set_addr(uint32_t addr, uint8_t addr_len,
 	enum camera_sensor_i2c_type addr_type,
 	char *str)
 {
-	if (!addr_len)
+	if (!addr_len || !str ||
+		addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+		(uint32_t)addr_type > addr_len) /* COS17_R10_W2_CAM_SENSOR_SPI_FIX */
 		return;
 
 	if (addr_type == CAMERA_SENSOR_I2C_TYPE_BYTE) {
@@ -106,16 +108,27 @@ static int32_t cam_spi_tx_helper(struct camera_io_master *client,
 	uint32_t num_byte, char *tx, char *rx)
 {
 	int32_t rc = -EINVAL;
-	struct spi_device *spi = client->spi_client->spi_master;
+	struct spi_device *spi;
 	struct device *dev = NULL;
 	char *ctx = NULL, *crx = NULL;
 	uint32_t len, hlen;
-	uint8_t retries = client->spi_client->retries;
+	uint8_t retries;
 	uint32_t txr = 0, rxr = 0;
 	void  *vaddr_tx = NULL;
 	void  *vaddr_rx = NULL;
 
+	if (!client || !client->spi_client ||
+		!client->spi_client->spi_master || !inst)
+		return -EINVAL;
+	if (inst->addr_len &&
+		(addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+		(uint32_t)addr_type > inst->addr_len))
+		return -EINVAL;
+	spi = client->spi_client->spi_master;
+	retries = client->spi_client->retries;
 	hlen = cam_camera_spi_get_hlen(inst);
+	if (!hlen || num_byte > U32_MAX - hlen)
+		return -EINVAL;
 	len = hlen + num_byte;
 	dev = &(spi->dev);
 
@@ -189,12 +202,23 @@ static int32_t cam_spi_tx_read(struct camera_io_master *client,
 	uint32_t num_byte, char *tx, char *rx)
 {
 	int32_t rc = -EINVAL;
-	struct spi_device *spi = client->spi_client->spi_master;
+	struct spi_device *spi;
 	char *ctx = NULL, *crx = NULL;
 	uint32_t hlen;
-	uint8_t retries = client->spi_client->retries;
+	uint8_t retries;
 
+	if (!client || !client->spi_client ||
+		!client->spi_client->spi_master || !inst)
+		return -EINVAL;
+	if (inst->addr_len &&
+		(addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+		(uint32_t)addr_type > inst->addr_len))
+		return -EINVAL;
+	spi = client->spi_client->spi_master;
+	retries = client->spi_client->retries;
 	hlen = cam_camera_spi_get_hlen(inst);
+	if (!hlen)
+		return -EINVAL;
 	if (tx) {
 		ctx = tx;
 	} else {
@@ -289,7 +313,7 @@ int32_t cam_spi_read_seq(struct camera_io_master *client,
 		return -EINVAL;
 	}
 
-	if (num_bytes == 0) {
+	if (num_bytes <= 0) {
 		CAM_ERR(CAM_SENSOR, "num_byte: 0x%x", num_bytes);
 		return -EINVAL;
 	}
@@ -359,7 +383,7 @@ static int32_t cam_spi_wait(struct camera_io_master *client,
 		msleep(inst->delay_intv);
 		CAM_DBG(CAM_SENSOR, "op 0x%x wait", inst->opcode);
 	}
-	if (i > inst->delay_count) {
+	if (inst->delay_count && i >= inst->delay_count) {
 		CAM_ERR(CAM_SENSOR, "op %x timed out", inst->opcode);
 		return -ETIMEDOUT;
 	}
@@ -406,11 +430,22 @@ static int32_t cam_spi_page_program(struct camera_io_master *client,
 	uint16_t len, uint8_t *tx)
 {
 	int rc;
-	struct cam_camera_spi_inst *pg =
-		&client->spi_client->cmd_tbl.page_program;
-	struct spi_device *spi = client->spi_client->spi_master;
-	uint8_t retries = client->spi_client->retries;
-	uint8_t header_len = sizeof(pg->opcode) + pg->addr_len + pg->dummy_len;
+	struct cam_camera_spi_inst *pg;
+	struct spi_device *spi;
+	uint8_t retries;
+	uint8_t header_len;
+
+	if (!client || !client->spi_client ||
+		!client->spi_client->spi_master || !data || !tx)
+		return -EINVAL;
+	pg = &client->spi_client->cmd_tbl.page_program;
+	if (pg->addr_len &&
+		(addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+		(uint32_t)addr_type > pg->addr_len))
+		return -EINVAL;
+	spi = client->spi_client->spi_master;
+	retries = client->spi_client->retries;
+	header_len = sizeof(pg->opcode) + pg->addr_len + pg->dummy_len;
 
 	CAM_DBG(CAM_SENSOR, "addr 0x%x, size 0x%x", addr, len);
 	rc = cam_spi_write_enable(client, addr_type);
@@ -440,18 +475,22 @@ int cam_spi_write(struct camera_io_master *client,
 	enum camera_sensor_i2c_type addr_type,
 	enum camera_sensor_i2c_type data_type)
 {
-	struct cam_camera_spi_inst *pg =
-		&client->spi_client->cmd_tbl.page_program;
-	uint8_t header_len = sizeof(pg->opcode) + pg->addr_len + pg->dummy_len;
+	struct cam_camera_spi_inst *pg;
+	uint8_t header_len;
 	uint16_t len = 0;
 	char buf[CAMERA_SENSOR_I2C_TYPE_MAX];
 	char *tx;
 	int rc = -EINVAL;
 
+	if (!client || !client->spi_client)
+		return rc;
+	pg = &client->spi_client->cmd_tbl.page_program;
+	header_len = sizeof(pg->opcode) + pg->addr_len + pg->dummy_len;
 	if ((addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID)
 		|| (addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX)
+		|| (pg->addr_len && (uint32_t)addr_type > pg->addr_len)
 		|| (data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID)
-		|| (data_type != CAMERA_SENSOR_I2C_TYPE_MAX))
+		|| (data_type >= CAMERA_SENSOR_I2C_TYPE_MAX))
 		return rc;
 
 	CAM_DBG(CAM_EEPROM, "Data: 0x%x", data);
@@ -496,17 +535,24 @@ int32_t cam_spi_write_seq(struct camera_io_master *client,
 	uint32_t addr, uint8_t *data,
 	enum camera_sensor_i2c_type addr_type, uint32_t num_byte)
 {
-	struct cam_camera_spi_inst *pg =
-		&client->spi_client->cmd_tbl.page_program;
-	const uint32_t page_size = client->spi_client->page_size;
-	uint8_t header_len = sizeof(pg->opcode) + pg->addr_len + pg->dummy_len;
-	uint16_t len;
+	struct cam_camera_spi_inst *pg;
+	uint32_t page_size;
+	uint8_t header_len;
+	uint32_t len;
 	uint32_t cur_len, end;
 	char *tx, *pdata = data;
 	int rc = -EINVAL;
 
-	if ((addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX) ||
-		(addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID))
+	if (!client || !client->spi_client || !data || !num_byte)
+		return rc;
+	pg = &client->spi_client->cmd_tbl.page_program;
+	page_size = client->spi_client->page_size;
+	header_len = sizeof(pg->opcode) + pg->addr_len + pg->dummy_len;
+	if (!page_size || (addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX) ||
+		(addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID) ||
+		(pg->addr_len && (uint32_t)addr_type > pg->addr_len) ||
+		num_byte > U32_MAX - header_len ||
+		page_size > U32_MAX - header_len)
 		return rc;
     /* single page write */
 	if ((addr % page_size) + num_byte <= page_size) {
@@ -593,12 +639,18 @@ int cam_spi_write_table(struct camera_io_master *client,
 int cam_spi_erase(struct camera_io_master *client, uint32_t addr,
 	enum camera_sensor_i2c_type addr_type, uint32_t size)
 {
-	struct cam_camera_spi_inst *se = &client->spi_client->cmd_tbl.erase;
+	struct cam_camera_spi_inst *se;
 	int rc = 0;
 	uint32_t cur;
-	uint32_t end = addr + size;
-	uint32_t erase_size = client->spi_client->erase_size;
+	uint32_t end;
+	uint32_t erase_size;
 
+	if (!client || !client->spi_client)
+		return -EINVAL;
+	erase_size = client->spi_client->erase_size;
+	if (!erase_size || size > U32_MAX - addr)
+		return -EINVAL;
+	se = &client->spi_client->cmd_tbl.erase;
 	end = addr + size;
 	for (cur = rounddown(addr, erase_size); cur < end; cur += erase_size) {
 		CAM_ERR(CAM_SENSOR, "%s: erasing 0x%x size: %d\n",
