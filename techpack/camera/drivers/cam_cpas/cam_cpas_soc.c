@@ -166,6 +166,9 @@ static int cam_cpas_update_camnoc_node(struct cam_cpas *cpas_core,
 			CAM_ERR(CAM_CPAS,
 				"fail to read camnoc-port-name rc=%d",
 				rc);
+			of_node_put(camnoc_node);
+			cpas_core->camnoc_axi_port[*camnoc_idx]
+				.axi_port_node = NULL;
 			return rc;
 		}
 		cpas_node_ptr->camnoc_axi_port_idx = *camnoc_idx;
@@ -471,9 +474,9 @@ int cam_cpas_get_hw_features(struct platform_device *pdev,
 	struct cam_cpas_private_soc *soc_private)
 {
 	struct device_node *of_node;
-	void *fuse;
-	uint32_t fuse_addr, fuse_mask, fuse_shift;
-	uint32_t val = 0, fuse_val = 0, feature;
+	void *fuse = NULL;
+	uint32_t fuse_addr = 0, fuse_mask = 0, fuse_shift;
+	uint32_t val = 0, fuse_val = 0, feature = 0;
 	uint32_t enable_type = 0, hw_map = 0;
 	int count = 0, i = 0, j = 0,  num_feature = 0, num_fuse = 0;
 	struct cam_cpas_feature_info *feature_info;
@@ -493,16 +496,19 @@ int cam_cpas_get_hw_features(struct platform_device *pdev,
 	}
 
 	for (i = 0; (i + 5) <= count; i = i + 5) {
-		of_property_read_u32_index(of_node, "cam_hw_fuse", i,
-				&feature);
-		of_property_read_u32_index(of_node, "cam_hw_fuse", i + 1,
-				&fuse_addr);
-		of_property_read_u32_index(of_node, "cam_hw_fuse", i + 2,
-				&fuse_mask);
-		of_property_read_u32_index(of_node, "cam_hw_fuse", i + 3,
-				&enable_type);
-		of_property_read_u32_index(of_node, "cam_hw_fuse", i + 4,
-				&hw_map);
+		if (of_property_read_u32_index(of_node, "cam_hw_fuse", i,
+				&feature) ||
+			of_property_read_u32_index(of_node, "cam_hw_fuse", i + 1,
+				&fuse_addr) ||
+			of_property_read_u32_index(of_node, "cam_hw_fuse", i + 2,
+				&fuse_mask) ||
+			of_property_read_u32_index(of_node, "cam_hw_fuse", i + 3,
+				&enable_type) ||
+			of_property_read_u32_index(of_node, "cam_hw_fuse", i + 4,
+				&hw_map)) {
+			CAM_ERR(CAM_CPAS, "Invalid fuse entry at %d", i);
+			goto end;
+		}
 		val = ffs(fuse_mask);
 		if (val == 0) {
 			CAM_ERR(CAM_CPAS, "fuse_mask not valid 0x%x",
@@ -528,6 +534,7 @@ int cam_cpas_get_hw_features(struct platform_device *pdev,
 			if (j >= CAM_CPAS_FUSES_MAX) {
 				CAM_ERR(CAM_CPAS,
 					"fuse_info array overflow! %d", j);
+				iounmap(fuse);
 				goto end;
 			}
 			if (j == num_fuse) {
@@ -557,6 +564,8 @@ int cam_cpas_get_hw_features(struct platform_device *pdev,
 		if (num_feature >= CAM_CPAS_MAX_FUSE_FEATURE) {
 			CAM_ERR(CAM_CPAS, "feature_info array overflow %d",
 				num_feature);
+			if (fuse)
+				iounmap(fuse);
 			goto end;
 		}
 
@@ -592,6 +601,8 @@ int cam_cpas_get_hw_features(struct platform_device *pdev,
 				CAM_ERR(CAM_CPAS,
 					"Feature type not valid, type: %d",
 					enable_type);
+				if (fuse)
+					iounmap(fuse);
 				goto end;
 			}
 			CAM_INFO(CAM_CPAS,
@@ -607,7 +618,10 @@ int cam_cpas_get_hw_features(struct platform_device *pdev,
 				feature_info->hw_map);
 		}
 		num_feature++;
-		iounmap(fuse);
+		if (fuse) {
+			iounmap(fuse);
+			fuse = NULL;
+		}
 	}
 
 end:
@@ -806,7 +820,8 @@ int cam_cpas_get_custom_dt_info(struct cam_hw_info *cpas_hw,
 			"client-names", i, &soc_private->client_name[i]);
 		if (rc) {
 			CAM_ERR(CAM_CPAS, "no client-name at cnt=%d", i);
-			return -EINVAL;
+			rc = -EINVAL;
+			goto cleanup_clients;
 		}
 
 		cpas_core->cpas_client[i] =
@@ -829,6 +844,8 @@ int cam_cpas_get_custom_dt_info(struct cam_hw_info *cpas_hw,
 		if (rc || (soc_private->camnoc_bus_width == 0)) {
 			CAM_ERR(CAM_CPAS, "Bus width not found rc=%d, %d",
 				rc, soc_private->camnoc_bus_width);
+			if (!rc)
+				rc = -EINVAL;
 			goto cleanup_clients;
 		}
 
@@ -936,7 +953,10 @@ int cam_cpas_get_custom_dt_info(struct cam_hw_info *cpas_hw,
 cleanup_tree:
 	cam_cpas_node_tree_cleanup(cpas_core, soc_private);
 cleanup_clients:
-	cam_cpas_util_client_cleanup(cpas_hw);
+	for (i = 0; i < CAM_CPAS_MAX_CLIENTS; i++) {
+		kfree(cpas_core->cpas_client[i]);
+		cpas_core->cpas_client[i] = NULL;
+	}
 	return rc;
 }
 
@@ -982,6 +1002,7 @@ int cam_cpas_soc_init_resources(struct cam_hw_soc_info *soc_info,
 
 free_soc_private:
 	kfree(soc_info->soc_private);
+	soc_info->soc_private = NULL;
 release_res:
 	cam_soc_util_release_platform_resource(soc_info);
 	return rc;
