@@ -358,15 +358,19 @@ done:
 
 
 /* ADM Info */
-void add_popp(u32 dev_idx, u32 port_id, u32 popp_id)
+void add_popp(u32 dev_idx, u32 port_id, u32 popp_id) /* COS17_R9_W3B_RTAC_FIX */
 {
 	u32 i = 0;
 
-	for (; i < rtac_adm_data.device[dev_idx].num_of_popp; i++)
+	if (dev_idx >= RTAC_MAX_ACTIVE_DEVICES)
+		goto done;
+
+	for (; i < rtac_adm_data.device[dev_idx].num_of_popp &&
+	       i < RTAC_MAX_ACTIVE_POPP; i++)
 		if (rtac_adm_data.device[dev_idx].popp[i].popp == popp_id)
 			goto done;
 
-	if (rtac_adm_data.device[dev_idx].num_of_popp ==
+	if (rtac_adm_data.device[dev_idx].num_of_popp >=
 			RTAC_MAX_ACTIVE_POPP) {
 		pr_err("%s, Max POPP!\n", __func__);
 		goto done;
@@ -480,7 +484,8 @@ done:
 
 static void shift_adm_devices(u32 dev_idx)
 {
-	for (; dev_idx < rtac_adm_data.num_of_dev; dev_idx++) {
+	for (; dev_idx < rtac_adm_data.num_of_dev &&
+	       dev_idx + 1 < RTAC_MAX_ACTIVE_DEVICES; dev_idx++) {
 		memcpy(&rtac_adm_data.device[dev_idx],
 			&rtac_adm_data.device[dev_idx + 1],
 			sizeof(rtac_adm_data.device[dev_idx]));
@@ -491,20 +496,15 @@ static void shift_adm_devices(u32 dev_idx)
 
 static void shift_popp(u32 copp_idx, u32 popp_idx)
 {
-	for (; popp_idx < rtac_adm_data.device[copp_idx].num_of_popp;
-							popp_idx++) {
-		memcpy(&rtac_adm_data.device[copp_idx].popp[popp_idx].popp,
-			&rtac_adm_data.device[copp_idx].popp[popp_idx + 1].
-			popp, sizeof(uint32_t));
-		memcpy(&rtac_adm_data.device[copp_idx].popp[popp_idx].
-			popp_topology,
-			&rtac_adm_data.device[copp_idx].popp[popp_idx + 1].
-			popp_topology,
-			sizeof(uint32_t));
-		memset(&rtac_adm_data.device[copp_idx].popp[popp_idx + 1].
-			popp, 0, sizeof(uint32_t));
-		memset(&rtac_adm_data.device[copp_idx].popp[popp_idx + 1].
-			popp_topology, 0, sizeof(uint32_t));
+	if (copp_idx >= RTAC_MAX_ACTIVE_DEVICES)
+		return;
+	for (; popp_idx < rtac_adm_data.device[copp_idx].num_of_popp &&
+	       popp_idx + 1 < RTAC_MAX_ACTIVE_POPP; popp_idx++) {
+		memcpy(&rtac_adm_data.device[copp_idx].popp[popp_idx],
+			&rtac_adm_data.device[copp_idx].popp[popp_idx + 1],
+			sizeof(rtac_adm_data.device[copp_idx].popp[popp_idx]));
+		memset(&rtac_adm_data.device[copp_idx].popp[popp_idx + 1], 0,
+			sizeof(rtac_adm_data.device[copp_idx].popp[popp_idx]));
 	}
 }
 
@@ -548,6 +548,7 @@ void rtac_remove_popp_from_adm_devices(u32 popp_id)
 				rtac_adm_data.device[i].popp[j].popp = 0;
 				rtac_adm_data.device[i].popp[j].
 					popp_topology = 0;
+				rtac_adm_data.device[i].popp[j].app_type = 0;
 				rtac_adm_data.device[i].num_of_popp--;
 				shift_popp(i, j);
 			}
@@ -665,11 +666,18 @@ void rtac_remove_voice(u32 cvs_handle)
 static u32 get_voice_session_id_cvs(u32 cvs_handle)
 {
 	u32 i;
+	u32 session_id = 0;
 
-	for (i = 0; i < rtac_voice_data.num_of_voice_combos; i++) {
-		if (rtac_voice_data.voice[i].cvs_handle == cvs_handle)
-			return voice_session_id[i];
+	mutex_lock(&rtac_voice_mutex);
+	for (i = 0; i < rtac_voice_data.num_of_voice_combos &&
+	     i < RTAC_MAX_ACTIVE_VOICE_COMBOS; i++) {
+		if (rtac_voice_data.voice[i].cvs_handle == cvs_handle) {
+			session_id = voice_session_id[i];
+			mutex_unlock(&rtac_voice_mutex);
+			return session_id;
+		}
 	}
+	mutex_unlock(&rtac_voice_mutex);
 
 	pr_err("%s: No voice index for CVS handle %d found returning 0\n",
 	       __func__, cvs_handle);
@@ -679,11 +687,18 @@ static u32 get_voice_session_id_cvs(u32 cvs_handle)
 static u32 get_voice_session_id_cvp(u32 cvp_handle)
 {
 	u32 i;
+	u32 session_id = 0;
 
-	for (i = 0; i < rtac_voice_data.num_of_voice_combos; i++) {
-		if (rtac_voice_data.voice[i].cvp_handle == cvp_handle)
-			return voice_session_id[i];
+	mutex_lock(&rtac_voice_mutex);
+	for (i = 0; i < rtac_voice_data.num_of_voice_combos &&
+	     i < RTAC_MAX_ACTIVE_VOICE_COMBOS; i++) {
+		if (rtac_voice_data.voice[i].cvp_handle == cvp_handle) {
+			session_id = voice_session_id[i];
+			mutex_unlock(&rtac_voice_mutex);
+			return session_id;
+		}
 	}
+	mutex_unlock(&rtac_voice_mutex);
 
 	pr_err("%s: No voice index for CVP handle %d found returning 0\n",
 	       __func__, cvp_handle);
@@ -723,10 +738,12 @@ bool rtac_make_adm_callback(uint32_t *payload, u32 payload_size)
 		return false;
 
 	pr_debug("%s\n", __func__);
-	if (payload_size == sizeof(uint32_t))
-		atomic_set(&rtac_common.apr_err_code, payload[0]);
-	else if (payload_size == (2*sizeof(uint32_t)))
-		atomic_set(&rtac_common.apr_err_code, payload[1]);
+	if (payload) {
+		if (payload_size == sizeof(uint32_t))
+			atomic_set(&rtac_common.apr_err_code, payload[0]);
+		else if (payload_size == (2*sizeof(uint32_t)))
+			atomic_set(&rtac_common.apr_err_code, payload[1]);
+	}
 
 	atomic_set(&rtac_adm_apr_data.cmd_state, 0);
 	return true;
@@ -794,8 +811,9 @@ int send_adm_apr(void *buf, u32 opcode)
 	}
 
 	mutex_lock(&rtac_adm_apr_mutex);
-	if (rtac_adm_apr_data.apr_handle == NULL) {
-		pr_err("%s: APR not initialized\n", __func__);
+	if (rtac_adm_apr_data.apr_handle == NULL ||
+	    rtac_cal[ADM_RTAC_CAL].cal_data.kvaddr == NULL) {
+		pr_err("%s: APR or cal buffer not initialized\n", __func__);
 		result = -EINVAL;
 		goto err;
 	}
@@ -803,6 +821,12 @@ int send_adm_apr(void *buf, u32 opcode)
 	switch (opcode) {
 	case ADM_CMD_SET_PP_PARAMS_V5:
 	case ADM_CMD_SET_PP_PARAMS_V6:
+		if (payload_size < 4 * sizeof(u32)) {
+			pr_err("%s: Invalid payload size = %u\n",
+			       __func__, payload_size);
+			result = -EINVAL;
+			goto err;
+		}
 		/* set payload size to in-band payload */
 		/* set data size to actual out of band payload size */
 		data_size = payload_size - 4 * sizeof(u32);
@@ -886,10 +910,26 @@ int send_adm_apr(void *buf, u32 opcode)
 			NULL, port_idx, copp_idx, adm_params.opcode);
 
 	mutex_lock(&rtac_adm_apr_mutex);
+	if (result < 0) {
+		atomic_set(&rtac_adm_apr_data.cmd_state, 0);
+		goto err;
+	}
 	if (opcode == ADM_CMD_GET_PP_PARAMS_V5) {
+		if (rtac_cal[ADM_RTAC_CAL].map_data.map_size < 3 * sizeof(u32) ||
+		    ((u32 *)rtac_cal[ADM_RTAC_CAL].cal_data.kvaddr)[2] >
+		    rtac_cal[ADM_RTAC_CAL].map_data.map_size - 3 * sizeof(u32)) {
+			result = -EINVAL;
+			goto err;
+		}
 		bytes_returned = ((u32 *)rtac_cal[ADM_RTAC_CAL].cal_data.
 			kvaddr)[2] + 3 * sizeof(u32);
 	} else if (opcode == ADM_CMD_GET_PP_PARAMS_V6) {
+		if (rtac_cal[ADM_RTAC_CAL].map_data.map_size < 4 * sizeof(u32) ||
+		    ((u32 *)rtac_cal[ADM_RTAC_CAL].cal_data.kvaddr)[3] >
+		    rtac_cal[ADM_RTAC_CAL].map_data.map_size - 4 * sizeof(u32)) {
+			result = -EINVAL;
+			goto err;
+		}
 		bytes_returned =
 			((u32 *) rtac_cal[ADM_RTAC_CAL].cal_data.kvaddr)[3] +
 			4 * sizeof(u32);
@@ -960,10 +1000,12 @@ bool rtac_make_asm_callback(u32 session_id, uint32_t *payload,
 		return false;
 
 	pr_debug("%s\n", __func__);
-	if (payload_size == sizeof(uint32_t))
-		atomic_set(&rtac_common.apr_err_code, payload[0]);
-	else if (payload_size == (2*sizeof(uint32_t)))
-		atomic_set(&rtac_common.apr_err_code, payload[1]);
+	if (payload) {
+		if (payload_size == sizeof(uint32_t))
+			atomic_set(&rtac_common.apr_err_code, payload[0]);
+		else if (payload_size == (2*sizeof(uint32_t)))
+			atomic_set(&rtac_common.apr_err_code, payload[1]);
+	}
 
 	atomic_set(&rtac_asm_apr_data[session_id].cmd_state, 0);
 	wake_up(&rtac_asm_apr_data[session_id].cmd_wait);
@@ -1030,8 +1072,9 @@ int send_rtac_asm_apr(void *buf, u32 opcode)
 	}
 
 	mutex_lock(&rtac_asm_apr_mutex);
-	if (rtac_asm_apr_data[session_id].apr_handle == NULL) {
-		pr_err("%s: APR not initialized\n", __func__);
+	if (rtac_asm_apr_data[session_id].apr_handle == NULL ||
+	    rtac_cal[ASM_RTAC_CAL].cal_data.kvaddr == NULL) {
+		pr_err("%s: APR or cal buffer not initialized\n", __func__);
 		result = -EINVAL;
 		goto err;
 	}
@@ -1046,6 +1089,12 @@ int send_rtac_asm_apr(void *buf, u32 opcode)
 	switch (opcode) {
 	case ASM_STREAM_CMD_SET_PP_PARAMS_V2:
 	case ASM_STREAM_CMD_SET_PP_PARAMS_V3:
+		if (payload_size < 4 * sizeof(u32)) {
+			pr_err("%s: Invalid payload size = %u\n",
+			       __func__, payload_size);
+			result = -EINVAL;
+			goto err;
+		}
 		/* set payload size to in-band payload */
 		/* set data size to actual out of band payload size */
 		data_size = payload_size - 4 * sizeof(u32);
@@ -1127,6 +1176,7 @@ int send_rtac_asm_apr(void *buf, u32 opcode)
 	result = apr_send_pkt(rtac_asm_apr_data[session_id].apr_handle,
 				(uint32_t *)rtac_asm_buffer);
 	if (result < 0) {
+		atomic_set(&rtac_asm_apr_data[session_id].cmd_state, 0);
 		pr_err("%s: Set params failed session = %d\n",
 			__func__, session_id);
 		goto err;
@@ -1137,8 +1187,10 @@ int send_rtac_asm_apr(void *buf, u32 opcode)
 		(atomic_read(&rtac_asm_apr_data[session_id].cmd_state) == 0),
 		msecs_to_jiffies(TIMEOUT_MS));
 	if (!result) {
+		atomic_set(&rtac_asm_apr_data[session_id].cmd_state, 0);
 		pr_err("%s: Set params timed out session = %d\n",
 			__func__, session_id);
+		result = -ETIMEDOUT;
 		goto err;
 	}
 	if (atomic_read(&rtac_common.apr_err_code)) {
@@ -1153,9 +1205,21 @@ int send_rtac_asm_apr(void *buf, u32 opcode)
 	}
 
 	if (opcode == ASM_STREAM_CMD_GET_PP_PARAMS_V2) {
+		if (rtac_cal[ASM_RTAC_CAL].map_data.map_size < 3 * sizeof(u32) ||
+		    ((u32 *)rtac_cal[ASM_RTAC_CAL].cal_data.kvaddr)[2] >
+		    rtac_cal[ASM_RTAC_CAL].map_data.map_size - 3 * sizeof(u32)) {
+			result = -EINVAL;
+			goto err;
+		}
 		bytes_returned = ((u32 *)rtac_cal[ASM_RTAC_CAL].cal_data.
 			kvaddr)[2] + 3 * sizeof(u32);
 	} else if (opcode == ASM_STREAM_CMD_GET_PP_PARAMS_V3) {
+		if (rtac_cal[ASM_RTAC_CAL].map_data.map_size < 4 * sizeof(u32) ||
+		    ((u32 *)rtac_cal[ASM_RTAC_CAL].cal_data.kvaddr)[3] >
+		    rtac_cal[ASM_RTAC_CAL].map_data.map_size - 4 * sizeof(u32)) {
+			result = -EINVAL;
+			goto err;
+		}
 		bytes_returned =
 			((u32 *) rtac_cal[ASM_RTAC_CAL].cal_data.kvaddr)[3] +
 			4 * sizeof(u32);
@@ -1211,10 +1275,12 @@ bool rtac_make_afe_callback(uint32_t *payload, uint32_t payload_size)
 	if (atomic_read(&rtac_afe_apr_data.cmd_state) != 1)
 		return false;
 
-	if (payload_size == sizeof(uint32_t))
-		atomic_set(&rtac_common.apr_err_code, payload[0]);
-	else if (payload_size == (2*sizeof(uint32_t)))
-		atomic_set(&rtac_common.apr_err_code, payload[1]);
+	if (payload) {
+		if (payload_size == sizeof(uint32_t))
+			atomic_set(&rtac_common.apr_err_code, payload[0]);
+		else if (payload_size == (2*sizeof(uint32_t)))
+			atomic_set(&rtac_common.apr_err_code, payload[1]);
+	}
 
 	atomic_set(&rtac_afe_apr_data.cmd_state, 0);
 	wake_up(&rtac_afe_apr_data.cmd_wait);
@@ -1298,8 +1364,9 @@ static int send_rtac_afe_apr(void __user *buf, uint32_t opcode)
 	}
 
 	mutex_lock(&rtac_afe_apr_mutex);
-	if (rtac_afe_apr_data.apr_handle == NULL) {
-		pr_err("%s: APR not initialized\n", __func__);
+	if (rtac_afe_apr_data.apr_handle == NULL ||
+	    rtac_cal[AFE_RTAC_CAL].cal_data.kvaddr == NULL) {
+		pr_err("%s: APR or cal buffer not initialized\n", __func__);
 		result = -EINVAL;
 		goto err;
 	}
@@ -1435,6 +1502,7 @@ static int send_rtac_afe_apr(void __user *buf, uint32_t opcode)
 	result = apr_send_pkt(rtac_afe_apr_data.apr_handle,
 					(uint32_t *)rtac_afe_buffer);
 	if (result < 0) {
+		atomic_set(&rtac_afe_apr_data.cmd_state, 0);
 		pr_err("%s: Set params failed port = 0x%x, ret = %d\n",
 			__func__, user_afe_buf.port_id, result);
 		goto err;
@@ -1444,8 +1512,10 @@ static int send_rtac_afe_apr(void __user *buf, uint32_t opcode)
 		(atomic_read(&rtac_afe_apr_data.cmd_state) == 0),
 		msecs_to_jiffies(TIMEOUT_MS));
 	if (!result) {
+		atomic_set(&rtac_afe_apr_data.cmd_state, 0);
 		pr_err("%s: Set params timed out port = 0x%x, ret = %d\n",
 			__func__, user_afe_buf.port_id, result);
+		result = -ETIMEDOUT;
 		goto err;
 	}
 	if (atomic_read(&rtac_common.apr_err_code)) {
@@ -1462,11 +1532,27 @@ static int send_rtac_afe_apr(void __user *buf, uint32_t opcode)
 	if (opcode == AFE_PORT_CMD_GET_PARAM_V2) {
 		get_resp_v2 = (struct param_hdr_v1 *) rtac_cal[AFE_RTAC_CAL]
 				      .cal_data.kvaddr;
+		if (rtac_cal[AFE_RTAC_CAL].map_data.map_size <
+		    sizeof(struct param_hdr_v1) ||
+		    get_resp_v2->param_size >
+		    rtac_cal[AFE_RTAC_CAL].map_data.map_size -
+		    sizeof(struct param_hdr_v1)) {
+			result = -EINVAL;
+			goto err;
+		}
 		bytes_returned =
 			get_resp_v2->param_size + sizeof(struct param_hdr_v1);
 	} else if (opcode == AFE_PORT_CMD_GET_PARAM_V3) {
 		get_resp_v3 = (struct param_hdr_v3 *) rtac_cal[AFE_RTAC_CAL]
 				      .cal_data.kvaddr;
+		if (rtac_cal[AFE_RTAC_CAL].map_data.map_size <
+		    sizeof(struct param_hdr_v3) ||
+		    get_resp_v3->param_size >
+		    rtac_cal[AFE_RTAC_CAL].map_data.map_size -
+		    sizeof(struct param_hdr_v3)) {
+			result = -EINVAL;
+			goto err;
+		}
 		bytes_returned =
 			get_resp_v3->param_size + sizeof(struct param_hdr_v3);
 	} else {
@@ -1511,6 +1597,9 @@ void rtac_set_voice_handle(u32 mode, void *handle)
 {
 	pr_debug("%s\n", __func__);
 
+	if (mode >= RTAC_VOICE_MODES)
+		return;
+
 	mutex_lock(&rtac_voice_apr_mutex);
 	rtac_voice_apr_data[mode].apr_handle = handle;
 	mutex_unlock(&rtac_voice_apr_mutex);
@@ -1518,15 +1607,17 @@ void rtac_set_voice_handle(u32 mode, void *handle)
 
 bool rtac_make_voice_callback(u32 mode, uint32_t *payload, u32 payload_size)
 {
-	if ((atomic_read(&rtac_voice_apr_data[mode].cmd_state) != 1) ||
-		(mode >= RTAC_VOICE_MODES))
+	if ((mode >= RTAC_VOICE_MODES) ||
+	    (atomic_read(&rtac_voice_apr_data[mode].cmd_state) != 1))
 		return false;
 
 	pr_debug("%s\n", __func__);
-	if (payload_size == sizeof(uint32_t))
-		atomic_set(&rtac_common.apr_err_code, payload[0]);
-	else if (payload_size == (2*sizeof(uint32_t)))
-		atomic_set(&rtac_common.apr_err_code, payload[1]);
+	if (payload) {
+		if (payload_size == sizeof(uint32_t))
+			atomic_set(&rtac_common.apr_err_code, payload[0]);
+		else if (payload_size == (2*sizeof(uint32_t)))
+			atomic_set(&rtac_common.apr_err_code, payload[1]);
+	}
 
 	atomic_set(&rtac_voice_apr_data[mode].cmd_state, 0);
 	wake_up(&rtac_voice_apr_data[mode].cmd_wait);
@@ -1594,8 +1685,9 @@ int send_voice_apr(u32 mode, void *buf, u32 opcode)
 	}
 
 	mutex_lock(&rtac_voice_apr_mutex);
-	if (rtac_voice_apr_data[mode].apr_handle == NULL) {
-		pr_err("%s: APR not initialized\n", __func__);
+	if (rtac_voice_apr_data[mode].apr_handle == NULL ||
+	    rtac_cal[VOICE_RTAC_CAL].cal_data.kvaddr == NULL) {
+		pr_err("%s: APR or cal buffer not initialized\n", __func__);
 		result = -EINVAL;
 		goto err;
 	}
@@ -1603,6 +1695,12 @@ int send_voice_apr(u32 mode, void *buf, u32 opcode)
 	switch (opcode) {
 	case VSS_ICOMMON_CMD_SET_PARAM_V2:
 	case VSS_ICOMMON_CMD_SET_PARAM_V3:
+		if (payload_size < 4 * sizeof(u32)) {
+			pr_err("%s: Invalid payload size = %u\n",
+			       __func__, payload_size);
+			result = -EINVAL;
+			goto err;
+		}
 		/* set payload size to in-band payload */
 		/* set data size to actual out of band payload size */
 		data_size = payload_size - 4 * sizeof(u32);
@@ -1685,6 +1783,7 @@ int send_voice_apr(u32 mode, void *buf, u32 opcode)
 	result = apr_send_pkt(rtac_voice_apr_data[mode].apr_handle,
 					(uint32_t *)rtac_voice_buffer);
 	if (result < 0) {
+		atomic_set(&rtac_voice_apr_data[mode].cmd_state, 0);
 		pr_err("%s: apr_send_pkt failed opcode = %x\n",
 			__func__, opcode);
 		goto err;
@@ -1694,8 +1793,10 @@ int send_voice_apr(u32 mode, void *buf, u32 opcode)
 		(atomic_read(&rtac_voice_apr_data[mode].cmd_state) == 0),
 		msecs_to_jiffies(TIMEOUT_MS));
 	if (!result) {
+		atomic_set(&rtac_voice_apr_data[mode].cmd_state, 0);
 		pr_err("%s: apr_send_pkt timed out opcode = %x\n",
 			__func__, opcode);
+		result = -ETIMEDOUT;
 		goto err;
 	}
 	if (atomic_read(&rtac_common.apr_err_code)) {
@@ -1710,9 +1811,21 @@ int send_voice_apr(u32 mode, void *buf, u32 opcode)
 	}
 
 	if (opcode == VSS_ICOMMON_CMD_GET_PARAM_V2) {
+		if (rtac_cal[VOICE_RTAC_CAL].map_data.map_size < 3 * sizeof(u32) ||
+		    ((u32 *)rtac_cal[VOICE_RTAC_CAL].cal_data.kvaddr)[2] >
+		    rtac_cal[VOICE_RTAC_CAL].map_data.map_size - 3 * sizeof(u32)) {
+			result = -EINVAL;
+			goto err;
+		}
 		bytes_returned = ((u32 *)rtac_cal[VOICE_RTAC_CAL].cal_data.
 			kvaddr)[2] + 3 * sizeof(u32);
 	} else if (opcode == VSS_ICOMMON_CMD_GET_PARAM_V3) {
+		if (rtac_cal[VOICE_RTAC_CAL].map_data.map_size < 4 * sizeof(u32) ||
+		    ((u32 *)rtac_cal[VOICE_RTAC_CAL].cal_data.kvaddr)[3] >
+		    rtac_cal[VOICE_RTAC_CAL].map_data.map_size - 4 * sizeof(u32)) {
+			result = -EINVAL;
+			goto err;
+		}
 		bytes_returned =
 			((u32 *) rtac_cal[VOICE_RTAC_CAL].cal_data.kvaddr)[3] +
 			4 * sizeof(u32);
