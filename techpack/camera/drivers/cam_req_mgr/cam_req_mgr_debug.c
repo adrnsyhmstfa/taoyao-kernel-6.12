@@ -17,6 +17,9 @@ static int cam_req_mgr_debug_set_bubble_recovery(void *data, u64 val)
 	struct cam_req_mgr_core_session *session;
 	int rc = 0;
 
+	if (!core_dev) /* COS17_R10_W1A_CAM_REQ_MGR_DEBUG_FIX */
+		return -EINVAL;
+
 	mutex_lock(&core_dev->crm_lock);
 
 	if (!list_empty(&core_dev->session_head)) {
@@ -36,6 +39,10 @@ static int cam_req_mgr_debug_get_bubble_recovery(void *data, u64 *val)
 	struct cam_req_mgr_core_device *core_dev = data;
 	struct cam_req_mgr_core_session *session;
 
+	if (!core_dev || !val)
+		return -EINVAL;
+
+	*val = 0;
 	mutex_lock(&core_dev->crm_lock);
 
 	if (!list_empty(&core_dev->session_head)) {
@@ -62,46 +69,57 @@ static ssize_t session_info_read(struct file *t_file, char *t_char,
 	size_t t_size_t, loff_t *t_loff_t)
 {
 	int i;
+	size_t pos = 0;
+	ssize_t ret;
 	char *out_buffer = sess_info_buffer;
-	char line_buffer[MAX_SESS_INFO_LINE_BUFF_LEN] = {0};
 	struct cam_req_mgr_core_device *core_dev =
 		(struct cam_req_mgr_core_device *) t_file->private_data;
 	struct cam_req_mgr_core_session *session;
 
-	memset(out_buffer, 0, MAX_SESS_INFO_LINE_BUFF_LEN);
+	if (!core_dev)
+		return -EINVAL;
 
 	mutex_lock(&core_dev->crm_lock);
+	memset(out_buffer, 0, MAX_SESS_INFO_LINE_BUFF_LEN);
 
 	if (!list_empty(&core_dev->session_head)) {
 		list_for_each_entry(session,
 			&core_dev->session_head, entry) {
-			snprintf(line_buffer, sizeof(line_buffer),
-				"session_hdl = %x \t"
-				"num_links = %d\n",
+			pos += scnprintf(out_buffer + pos,
+				sizeof(sess_info_buffer) - pos,
+				"session_hdl = %x \tnum_links = %u\n",
 				session->session_hdl, session->num_links);
-			strlcat(out_buffer, line_buffer,
-				sizeof(sess_info_buffer));
-			for (i = 0; i < session->num_links; i++) {
-				snprintf(line_buffer, sizeof(line_buffer),
+			for (i = 0; i < MAXIMUM_LINKS_PER_SESSION; i++) {
+				if (!session->links[i])
+					continue;
+				pos += scnprintf(out_buffer + pos,
+					sizeof(sess_info_buffer) - pos,
 					"link_hdl[%d] = 0x%x, num_devs connected = %d\n",
 					i, session->links[i]->link_hdl,
 					session->links[i]->num_devs);
-				strlcat(out_buffer, line_buffer,
-					sizeof(sess_info_buffer));
 			}
 		}
 	}
 
+	ret = simple_read_from_buffer(t_char, t_size_t,
+		t_loff_t, out_buffer, pos);
 	mutex_unlock(&core_dev->crm_lock);
 
-	return simple_read_from_buffer(t_char, t_size_t,
-		t_loff_t, out_buffer, strlen(out_buffer));
+	return ret;
 }
 
 static ssize_t session_info_write(struct file *t_file,
 	const char *t_char, size_t t_size_t, loff_t *t_loff_t)
 {
+	struct cam_req_mgr_core_device *core_dev =
+		(struct cam_req_mgr_core_device *)t_file->private_data;
+
+	if (!core_dev)
+		return -EINVAL;
+
+	mutex_lock(&core_dev->crm_lock);
 	memset(sess_info_buffer, 0, MAX_SESS_INFO_LINE_BUFF_LEN);
+	mutex_unlock(&core_dev->crm_lock);
 
 	return 0;
 }
@@ -119,9 +137,13 @@ int cam_req_mgr_debug_register(struct cam_req_mgr_core_device *core_dev)
 	struct dentry *dbgfileptr = NULL;
 
 	dbgfileptr = debugfs_create_dir("cam_req_mgr", NULL);
-	if (!dbgfileptr) {
-		CAM_ERR(CAM_MEM,"DebugFS could not create directory!");
-		rc = -ENOENT;
+	if (IS_ERR_OR_NULL(dbgfileptr)) {
+		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {
+			CAM_WARN(CAM_MEM, "DebugFS not enabled in kernel!");
+		} else {
+			CAM_ERR(CAM_MEM, "DebugFS could not create directory!");
+			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
+		}
 		goto end;
 	}
 	/* Store parent inode for cleanup in caller */
