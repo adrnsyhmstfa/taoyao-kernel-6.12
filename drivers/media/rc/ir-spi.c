@@ -124,7 +124,7 @@ static int ir_spi_set_tx_carrier(struct rc_dev *dev, u32 carrier)
 {
 	struct ir_spi_data *idata = dev->priv;
 
-	if (!carrier)
+	if (!carrier || carrier > (U32_MAX / 16))
 		return -EINVAL;
 
 	if (carrier > idata->spi->max_speed_hz / IR_SPI_BITS_PER_PULSE)
@@ -138,7 +138,11 @@ static int ir_spi_set_tx_carrier(struct rc_dev *dev, u32 carrier)
 static int ir_spi_set_duty_cycle(struct rc_dev *dev, u32 duty_cycle)
 {
 	struct ir_spi_data *idata = dev->priv;
-	int bits = (duty_cycle * 15) / 100;
+	int bits;
+
+	if (duty_cycle > 100)
+		return -EINVAL;
+	bits = (duty_cycle * 15) / 100;
 
 	idata->pulse = GENMASK(bits, 0);
 

@@ -126,6 +126,8 @@ static int awinic_set_interrupt(struct awinic *awinic)
 
 static int awinic_hw_reset(struct awinic *awinic)
 {
+	if (!awinic) /* COS17_R11_W4B_AW_HAPTIC_FIX */
+		return -EINVAL;
 	aw_dev_info(awinic->dev, "%s enter\n", __func__);
 #ifdef ENABLE_PIN_CONTROL
 	select_pin_ctl(awinic, "awinic_reset_active");

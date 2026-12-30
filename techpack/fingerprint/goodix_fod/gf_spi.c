@@ -126,6 +126,8 @@ static void gf_regulator_disable(struct gf_dev *gf_dev)
 
 static void gf_enable_irq(struct gf_dev *gf_dev)
 {
+	if (!gf_dev || gf_dev->irq <= 0)
+		return;
 	if (gf_dev->irq_enabled) {
 		pr_warn("IRQ has been enabled.\n");
 	} else {
@@ -136,6 +138,8 @@ static void gf_enable_irq(struct gf_dev *gf_dev)
 
 static void gf_disable_irq(struct gf_dev *gf_dev)
 {
+	if (!gf_dev || gf_dev->irq <= 0)
+		return;
 	if (gf_dev->irq_enabled) {
 		gf_dev->irq_enabled = 0;
 		disable_irq(gf_dev->irq);
@@ -148,6 +152,9 @@ static void gf_disable_irq(struct gf_dev *gf_dev)
 static void nav_event_input(struct gf_dev *gf_dev, gf_nav_event_t nav_event)
 {
 	uint32_t nav_input = 0;
+
+	if (!gf_dev || !gf_dev->input)
+		return;
 
 	switch (nav_event) {
 	case GF_NAV_FINGER_DOWN:
@@ -216,6 +223,9 @@ static void nav_event_input(struct gf_dev *gf_dev, gf_nav_event_t nav_event)
 static void gf_kernel_key_input(struct gf_dev *gf_dev, struct gf_key *gf_key)
 {
 	uint32_t key_input = 0;
+
+	if (!gf_dev || !gf_dev->input || !gf_key)
+		return;
 
 	if (gf_key->key == GF_KEY_HOME)
 		key_input = GF_KEY_INPUT_HOME;

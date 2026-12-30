@@ -262,6 +262,7 @@ static const char aw8624_rtp_name[][AW8624_RTP_NAME_MAX] = {
 
 static struct aw8624_container *aw8624_rtp;
 static struct aw8624 *g_aw8624;
+static bool aw8624_misc_registered;
 static const int wf_repeat[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
 static const int wf_s_repeat[4] = { 1, 2, 4, 8 };
 
@@ -343,6 +344,9 @@ static int aw8624_i2c_writes(struct aw8624 *aw8624,
 {
 	int ret = -1;
 	unsigned char *data;
+
+	if (!buf || !len || len >= 65535) /* COS17_R11_W4B_AW8624_FIX */
+		return -EINVAL;
 
 	data = kmalloc(len + 1, GFP_KERNEL);
 	if (data == NULL) {
@@ -733,12 +737,15 @@ aw8624_haptic_play_mode(struct aw8624 *aw8624, unsigned char play_mode)
 			__func__, play_mode);
 		break;
 	}
-	if (aw8624->irq_sts_flag && (play_mode == AW8624_HAPTIC_STANDBY_MODE) ) {
-		disable_irq(gpio_to_irq(aw8624->irq_gpio));
-		aw8624->irq_sts_flag = 0;
-	} else if (!aw8624->irq_sts_flag && (play_mode != AW8624_HAPTIC_STANDBY_MODE) ) {
-		enable_irq(gpio_to_irq(aw8624->irq_gpio));
-		aw8624->irq_sts_flag = 1;
+	if (gpio_is_valid(aw8624->irq_gpio) &&
+	    !(aw8624->flags & AW8624_FLAG_SKIP_INTERRUPTS)) {
+		if (aw8624->irq_sts_flag && (play_mode == AW8624_HAPTIC_STANDBY_MODE)) {
+			disable_irq(gpio_to_irq(aw8624->irq_gpio));
+			aw8624->irq_sts_flag = 0;
+		} else if (!aw8624->irq_sts_flag && (play_mode != AW8624_HAPTIC_STANDBY_MODE)) {
+			enable_irq(gpio_to_irq(aw8624->irq_gpio));
+			aw8624->irq_sts_flag = 1;
+		}
 	}
 	return 0;
 }
@@ -970,6 +977,8 @@ static int aw8624_haptic_set_f0_preset(struct aw8624 *aw8624)
 
 	pr_debug("%s: enter\n", __func__);
 
+	if (!aw8624->info.f0_pre || !aw8624->info.f0_coeff)
+		return -EINVAL;
 	f0_reg = 1000000000 / (aw8624->info.f0_pre * aw8624->info.f0_coeff);
 	aw8624_i2c_write(aw8624, AW8624_REG_F_PRE_H,
 			 (unsigned char)((f0_reg >> 8) & 0xff));
@@ -996,6 +1005,8 @@ static int aw8624_haptic_read_f0(struct aw8624 *aw8624)
 		pr_debug("%s: not get f0_reg value is 0!\n", __func__);
 		return 0;
 	}
+	if (!aw8624->info.f0_coeff)
+		return -EINVAL;
 	f0_tmp = 1000000000 / (f0_reg * aw8624->info.f0_coeff);
 	aw8624->f0 = (unsigned int)f0_tmp;
 	pr_debug("%s: f0=%d\n", __func__, aw8624->f0);
@@ -1020,6 +1031,8 @@ static int aw8624_haptic_read_cont_f0(struct aw8624 *aw8624)
 		pr_debug("%s: not get f0_reg value is 0!\n", __func__);
 		return 0;
 	}
+	if (!aw8624->info.f0_coeff)
+		return -EINVAL;
 	f0_tmp = 1000000000 / (f0_reg * aw8624->info.f0_coeff);
 	aw8624->cont_f0 = (unsigned int)f0_tmp;
 	pr_debug("%s: f0=%d\n", __func__, aw8624->cont_f0);
@@ -1942,6 +1955,8 @@ static int aw8624_haptic_get_f0(struct aw8624 *aw8624)
 	aw8624_i2c_write(aw8624, AW8624_REG_DRV_LVL, aw8624->info.cont_drv_lvl);
 
 	/* f0 trace parameter */
+	if (!aw8624->info.f0_pre)
+		return -EINVAL;
 	t_f0_ms = 1000 * 10 / aw8624->info.f0_pre;
 	f0_pre_num = aw8624->info.f0_trace_parameter[0];
 	f0_wait_num = aw8624->info.f0_trace_parameter[1];
@@ -2015,6 +2030,8 @@ static int aw8624_haptic_f0_calibration(struct aw8624 *aw8624)
 	aw8624->f0_cali_flag = AW8624_HAPTIC_CALI_F0;
 
 	aw8624_i2c_write(aw8624, AW8624_REG_TRIM_LRA, 0x00);
+	if (!aw8624->info.f0_pre || aw8624->info.f0_cali_percen >= 100)
+		return -EINVAL;
 	if (aw8624_haptic_get_f0(aw8624)) {
 		pr_err("%s: get f0 error, user defafult f0\n", __func__);
 	} else {
@@ -2029,6 +2046,8 @@ static int aw8624_haptic_f0_calibration(struct aw8624 *aw8624)
 		    aw8624->info.f0_pre * (100 + aw8624->info.f0_cali_percen)) {
 			f0_limit = aw8624->info.f0_pre;
 		}
+		if (!f0_limit)
+			return -ERANGE;
 
 		/* calculate cali step */
 		f0_cali_step =
@@ -2375,21 +2394,30 @@ static void aw8624_vibrator_work_routine(struct work_struct *work)
 			aw8624_haptic_play_effect_seq(aw8624, true);
 		} else if (aw8624->activate_mode ==
 			   AW8624_HAPTIC_ACTIVATE_RAM_LOOP_MODE) {
-			aw8624_haptic_ram_vbat_comp(aw8624, true);
-			aw8624_haptic_play_effect_seq(aw8624, true);
-			hrtimer_start(&aw8624->timer,
-				      ktime_set(aw8624->duration / 1000,
-						(aw8624->duration % 1000) *
-						1000000), HRTIMER_MODE_REL);
-			pm_stay_awake(aw8624->dev);
-			aw8624->wk_lock_flag = 1;
+			if (aw8624->duration <= 0) {
+				if (aw8624->wk_lock_flag == 1) {
+					pm_relax(aw8624->dev);
+					aw8624->wk_lock_flag = 0;
+				}
+			} else {
+				aw8624_haptic_ram_vbat_comp(aw8624, true);
+				aw8624_haptic_play_effect_seq(aw8624, true);
+				hrtimer_start(&aw8624->timer,
+					      ktime_set(aw8624->duration / 1000,
+							(aw8624->duration % 1000) *
+							1000000), HRTIMER_MODE_REL);
+				pm_stay_awake(aw8624->dev);
+				aw8624->wk_lock_flag = 1;
+			}
 		} else if (aw8624->activate_mode ==
 			   AW8624_HAPTIC_ACTIVATE_CONT_MODE) {
-			aw8624_haptic_cont(aw8624);
-			hrtimer_start(&aw8624->timer,
-				      ktime_set(aw8624->duration / 1000,
-						(aw8624->duration % 1000) *
-						1000000), HRTIMER_MODE_REL);
+			if (aw8624->duration > 0) {
+				aw8624_haptic_cont(aw8624);
+				hrtimer_start(&aw8624->timer,
+					      ktime_set(aw8624->duration / 1000,
+							(aw8624->duration % 1000) *
+							1000000), HRTIMER_MODE_REL);
+			}
 		} else {
 			/*other mode */
 		}
@@ -2551,9 +2579,9 @@ int aw8624_parse_dt(struct device *dev, struct aw8624 *aw8624,
 			   struct device_node *np)
 {
 	unsigned int val = 0;
-	unsigned int f0_trace_parameter[4];
-	unsigned int bemf_config[4];
-	unsigned int rtp_time[194];
+	unsigned int f0_trace_parameter[4] = { 0 };
+	unsigned int bemf_config[4] = { 0 };
+	unsigned int rtp_time[194] = { 0 };
 	//unsigned int trig_config[15];
 	struct qti_hap_config *config = &aw8624->config;
 	struct device_node *child_node;
@@ -2615,14 +2643,16 @@ int aw8624_parse_dt(struct device *dev, struct aw8624 *aw8624,
 					 ARRAY_SIZE(f0_trace_parameter));
 	if (val != 0)
 		pr_err("%s: vib_f0_trace_parameter not found\n", __func__);
-	memcpy(aw8624->info.f0_trace_parameter, f0_trace_parameter,
-	       sizeof(f0_trace_parameter));
+	else
+		memcpy(aw8624->info.f0_trace_parameter, f0_trace_parameter,
+		       sizeof(f0_trace_parameter));
 	val =
 	    of_property_read_u32_array(np, "aw8624_vib_bemf_config", bemf_config,
 				       ARRAY_SIZE(bemf_config));
 	if (val != 0)
 		pr_err("%s: vib_bemf_config not found\n", __func__);
-	memcpy(aw8624->info.bemf_config, bemf_config, sizeof(bemf_config));
+	else
+		memcpy(aw8624->info.bemf_config, bemf_config, sizeof(bemf_config));
 
 	//val =
 	//    of_property_read_u32_array(np, "vib_trig_config", trig_config,
@@ -2640,7 +2670,8 @@ int aw8624_parse_dt(struct device *dev, struct aw8624 *aw8624,
 				       ARRAY_SIZE(rtp_time));
 	if (val != 0)
 		pr_err("%s: vib_rtp_time not found\n", __func__);
-	memcpy(aw8624->info.rtp_time, rtp_time, sizeof(rtp_time));
+	else
+		memcpy(aw8624->info.rtp_time, rtp_time, sizeof(rtp_time));
 
 	val =
 	    of_property_read_u32(np, "vib_effect_id_boundary",
@@ -2673,13 +2704,17 @@ int aw8624_parse_dt(struct device *dev, struct aw8624 *aw8624,
 		return -ENOMEM;
 
 	tmp = of_get_available_child_count(np);
-	aw8624->predefined = devm_kcalloc(aw8624->dev, tmp,
-					  sizeof(*aw8624->predefined),
-					  GFP_KERNEL);
-	if (!aw8624->predefined)
-		return -ENOMEM;
-
-	aw8624->effects_count = tmp;
+	if (tmp > 0) {
+		aw8624->predefined = devm_kcalloc(aw8624->dev, tmp,
+						  sizeof(*aw8624->predefined),
+						  GFP_KERNEL);
+		if (!aw8624->predefined)
+			return -ENOMEM;
+		aw8624->effects_count = tmp;
+	} else {
+		aw8624->predefined = NULL;
+		aw8624->effects_count = 0;
+	}
 	pr_debug("%s: ---%d aw8624->effects_count=%d\n", __func__, __LINE__,
 	       aw8624->effects_count);
 	for_each_available_child_of_node(np, child_node) {
@@ -2753,7 +2788,8 @@ int aw8624_parse_dt(struct device *dev, struct aw8624 *aw8624,
 				if (tmp <= wf_repeat[j])
 					break;
 
-			effect->wf_repeat_n = j;
+			effect->wf_repeat_n = (j < ARRAY_SIZE(wf_repeat)) ?
+				j : (ARRAY_SIZE(wf_repeat) - 1);
 		}
 
 		rc = of_property_read_u32(child_node, "qcom,wf-s-repeat-count",
@@ -2766,7 +2802,8 @@ int aw8624_parse_dt(struct device *dev, struct aw8624 *aw8624,
 				if (tmp <= wf_s_repeat[j])
 					break;
 
-			effect->wf_s_repeat_n = j;
+			effect->wf_s_repeat_n = (j < ARRAY_SIZE(wf_s_repeat)) ?
+				j : (ARRAY_SIZE(wf_s_repeat) - 1);
 		}
 
 		effect->lra_auto_res_disable = of_property_read_bool(child_node,
@@ -3703,10 +3740,12 @@ static ssize_t aw8624_cont_store(struct device *dev,
 	if (rc < 0)
 		return rc;
 
+	mutex_lock(&aw8624->lock);
 	aw8624_haptic_stop(aw8624);
 	if (val) {
 		aw8624_haptic_cont(aw8624);
 	}
+	mutex_unlock(&aw8624->lock);
 	return count;
 }
 
@@ -4342,7 +4381,8 @@ int aw8624_haptic_init(struct aw8624 *aw8624)
 			      AW8624_REG_WAVECTRL,
 			      AW8624_BIT_WAVECTRL_NUM_OV_DRIVER_MASK,
 			      AW8624_BIT_WAVECTRL_NUM_OV_DRIVER);
-	aw8624->f0_value = 20000 / aw8624->info.f0_pre + 1;
+	if (aw8624->info.f0_pre)
+		aw8624->f0_value = 20000 / aw8624->info.f0_pre + 1;
 	/* zero cross */
 	aw8624_i2c_write(aw8624,
 			 AW8624_REG_ZC_THRSH_H,

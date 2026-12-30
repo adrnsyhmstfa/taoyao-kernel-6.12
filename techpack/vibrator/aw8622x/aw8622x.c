@@ -549,13 +549,17 @@ int aw8622x_parse_dt(struct device *dev, struct aw8622x *aw8622x,
 		return -ENOMEM;
 
 	tmp = of_get_available_child_count(np);
-	aw8622x->predefined = devm_kcalloc(aw8622x->dev, tmp,
-					  sizeof(*aw8622x->predefined),
-					  GFP_KERNEL);
-	if (!aw8622x->predefined)
-		return -ENOMEM;
-
-	aw8622x->effects_count = tmp;
+	if (tmp > 0) {
+		aw8622x->predefined = devm_kcalloc(aw8622x->dev, tmp,
+						  sizeof(*aw8622x->predefined),
+						  GFP_KERNEL);
+		if (!aw8622x->predefined)
+			return -ENOMEM;
+		aw8622x->effects_count = tmp;
+	} else {
+		aw8622x->predefined = NULL;
+		aw8622x->effects_count = 0;
+	}
 	pr_debug("%s: ---%d aw8622x->effects_count=%d\n", __func__, __LINE__,
 	       aw8622x->effects_count);
 	for_each_available_child_of_node(np, child_node) {
@@ -631,7 +635,8 @@ int aw8622x_parse_dt(struct device *dev, struct aw8622x *aw8622x,
 				if (tmp <= wf_repeat[j])
 					break;
 
-			effect->wf_repeat_n = j;
+			effect->wf_repeat_n = (j < ARRAY_SIZE(wf_repeat)) ?
+				j : (ARRAY_SIZE(wf_repeat) - 1);
 		}
 				effect->lra_auto_res_disable = of_property_read_bool(child_node,
 								     "qcom,lra-auto-resonance-disable");
@@ -1783,7 +1788,8 @@ static void aw8622x_ram_loaded(const struct firmware *cont, void *context)
 	static unsigned char load_cont;
 	int ram_timer_val = 1000;
 
-	load_cont++;
+	if (load_cont < 255)
+		load_cont++;
 #endif
 	aw_dev_dbg(aw8622x->dev, "%s enter\n", __func__);
 	if (!cont) {
@@ -1808,6 +1814,12 @@ static void aw8622x_ram_loaded(const struct firmware *cont, void *context)
 *			__func__, i, *(cont->data+i));
 *	}
 */
+	if (cont->size < 4 || cont->size > (128 * 1024)) {
+		aw_dev_err(aw8622x->dev, "%s: invalid fw size %zu\n",
+			   __func__, cont->size);
+		release_firmware(cont);
+		return;
+	}
 	/* check sum */
 	for (i = 2; i < cont->size; i++)
 		check_sum += cont->data[i];
@@ -2361,9 +2373,11 @@ static ssize_t aw8622x_cont_store(struct device *dev,
 	if (rc < 0)
 		return rc;
 
+	mutex_lock(&aw8622x->lock);
 	aw8622x_haptic_stop(aw8622x);
 	if (val)
 		aw8622x_haptic_cont_config(aw8622x);
+	mutex_unlock(&aw8622x->lock);
 	return count;
 }
 
@@ -3579,12 +3593,13 @@ static void aw8622x_long_vibrate_work_routine(struct work_struct *work)
 			   AW8622X_HAPTIC_ACTIVATE_CONT_MODE) {
 			aw_dev_dbg(aw8622x->dev, "%s mode:%s\n", __func__,
 				    "AW8622X_HAPTIC_ACTIVATE_CONT_MODE");
-			aw8622x_haptic_cont_config(aw8622x);
-					/* run ms timer */
-		             hrtimer_start(&aw8622x->timer,
-			          ktime_set(aw8622x->duration / 1000,
-					   (aw8622x->duration % 1000) * 1000000),
-			      HRTIMER_MODE_REL);
+			if (aw8622x->duration > 0) {
+				aw8622x_haptic_cont_config(aw8622x);
+				hrtimer_start(&aw8622x->timer,
+					      ktime_set(aw8622x->duration / 1000,
+							(aw8622x->duration % 1000) * 1000000),
+					      HRTIMER_MODE_REL);
+			}
 		} else {
 			aw_dev_err(aw8622x->dev, "%s: activate_mode error\n",
 				   __func__);
@@ -3991,10 +4006,15 @@ irqreturn_t aw8622x_irq(int irq, void *data)
 				mutex_lock(&aw8622x->rtp_lock);
 				aw_dev_dbg(aw8622x->dev, "%s: aw8622x rtp mode fifo update, cnt=%d\n",
 					    __func__, aw8622x->rtp_cnt);
-				if (!aw8622x->rtp_container) {
+				if (!aw8622x->rtp_container || !aw8622x->ram.base_addr ||
+				    aw8622x->rtp_container->len <= 0 ||
+				    aw8622x->rtp_cnt >= (unsigned int)aw8622x->rtp_container->len) {
 					aw_dev_err(aw8622x->dev,
-						"%s:aw8622x->rtp_container is null, break!\n",
+						"%s:invalid rtp_container/base_addr, break!\n",
 						__func__);
+					aw8622x_haptic_set_rtp_aei(aw8622x, false);
+					aw8622x->rtp_cnt = 0;
+					aw8622x->rtp_init = 0;
 					mutex_unlock(&aw8622x->rtp_lock);
 					break;
 				}
@@ -4005,12 +4025,23 @@ irqreturn_t aw8622x_irq(int irq, void *data)
 				} else {
 					buf_len = (aw8622x->ram.base_addr >> 2);
 				}
+				if (!buf_len) {
+					mutex_unlock(&aw8622x->rtp_lock);
+					break;
+				}
 				aw8622x->rtp_update_flag =
 				    aw8622x_i2c_writes(aw8622x,
 						AW8622X_REG_RTPDATA,
 						&aw8622x->rtp_container->data
 						[aw8622x->rtp_cnt],
 						buf_len);
+				if ((int)aw8622x->rtp_update_flag < 0) {
+					aw8622x_haptic_set_rtp_aei(aw8622x, false);
+					aw8622x->rtp_cnt = 0;
+					aw8622x->rtp_init = 0;
+					mutex_unlock(&aw8622x->rtp_lock);
+					break;
+				}
 				aw8622x->rtp_cnt += buf_len;
 				aw8622x_i2c_read(aw8622x, AW8622X_REG_GLBRD5,
 						 &glb_state_val);

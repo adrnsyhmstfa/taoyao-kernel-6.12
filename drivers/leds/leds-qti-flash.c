@@ -474,7 +474,7 @@ static int qti_flash_led_enable(struct flash_node_data *fnode)
 
 	fnode->configured = true;
 
-	if ((fnode->strobe_sel == HW_STROBE) &&
+	if ((fnode->strobe_sel == HW_STROBE) && led->hw_strobe_gpio &&
 		gpio_is_valid(led->hw_strobe_gpio[fnode->id]))
 		gpio_set_value(led->hw_strobe_gpio[fnode->id], 1);
 
@@ -495,7 +495,7 @@ static int qti_flash_led_disable(struct flash_node_data *fnode)
 	}
 
 	spin_lock_irqsave(&led->lock, flags);
-	if ((fnode->strobe_sel == HW_STROBE) &&
+	if ((fnode->strobe_sel == HW_STROBE) && led->hw_strobe_gpio &&
 		gpio_is_valid(led->hw_strobe_gpio[fnode->id]))
 		gpio_set_value(led->hw_strobe_gpio[fnode->id], 0);
 
@@ -1022,7 +1022,7 @@ EXPORT_SYMBOL(qti_flash_led_set_param);
 static int qti_flash_led_get_voltage_headroom(
 					struct qti_flash_led *led)
 {
-	static const struct flash_current_headroom *hdrm_map;
+	const struct flash_current_headroom *hdrm_map = NULL;
 	int i, j, voltage_hdrm_mv = 0, voltage_hdrm_max = 0;
 	u32 map_size = 0;
 
@@ -1037,7 +1037,7 @@ static int qti_flash_led_get_voltage_headroom(
 
 		voltage_hdrm_mv = VOLTAGE_HDRM_DEFAULT_MV;
 
-		for (j = 0; j < map_size; j++) {
+		for (j = 0; hdrm_map && j < map_size; j++) {
 			if (led->fnode[i].current_ma <= hdrm_map[j].current_ma)
 				voltage_hdrm_mv = hdrm_map[j].headroom_mv;
 		}
@@ -1765,8 +1765,13 @@ static int register_flash_device(struct qti_flash_led *led,
 
 	fnode->strobe_sel = SW_STROBE;
 	rc = of_property_read_u32(node, "qcom,strobe-sel", &val);
-	if (!rc)
+	if (!rc) {
+		if (val > HW_STROBE) {
+			pr_err("Invalid strobe-sel %u\n", val);
+			return -EINVAL;
+		}
 		fnode->strobe_sel = (u8)val;
+	}
 
 	if (fnode->strobe_sel == HW_STROBE) {
 		rc = of_property_read_u32(node, "qcom,strobe-config", &val);
@@ -1831,7 +1836,7 @@ static int qti_flash_led_register_device(struct qti_flash_led *led,
 	led->base = val;
 
 	led->hw_strobe_gpio = devm_kcalloc(&led->pdev->dev,
-			led->max_channels, sizeof(u32), GFP_KERNEL);
+			led->max_channels, sizeof(*led->hw_strobe_gpio), GFP_KERNEL);
 	if (!led->hw_strobe_gpio)
 		return -ENOMEM;
 
@@ -1881,6 +1886,8 @@ static int qti_flash_led_register_device(struct qti_flash_led *led,
 	if (led->led_fault_irq < 0)
 		pr_debug("led-fault-irq not used\n");
 
+	flashlight_num_fnodes_torch = 0;
+	flashlight_num_snodes = 0;
 	for_each_available_child_of_node(node, temp) {
 		rc = of_property_read_string(temp, "label", &label);
 		if (rc < 0) {
