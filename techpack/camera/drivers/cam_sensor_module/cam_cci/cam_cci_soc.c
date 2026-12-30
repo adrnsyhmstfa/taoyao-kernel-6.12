@@ -87,21 +87,22 @@ int cam_cci_init(struct v4l2_subdev *sd,
 {
 	uint8_t i = 0;
 	int32_t rc = 0;
-	struct cci_device *cci_dev;
-	enum cci_i2c_master_t master = c_ctrl->cci_info->cci_i2c_master;
+	struct cci_device *cci_dev; /* COS17_R10_W2_CAM_CCI_SOC_FIX */
+	enum cci_i2c_master_t master;
 	struct cam_ahb_vote ahb_vote;
 	struct cam_axi_vote axi_vote = {0};
 	struct cam_hw_soc_info *soc_info = NULL;
 	void __iomem *base = NULL;
 
 	cci_dev = v4l2_get_subdevdata(sd);
-	if (!cci_dev || !c_ctrl) {
+	if (!cci_dev || !c_ctrl || !c_ctrl->cci_info) {
 		CAM_ERR(CAM_CCI,
 			"failed: invalid params cci_dev:%pK, c_ctrl:%pK",
 			cci_dev, c_ctrl);
 		rc = -EINVAL;
 		return rc;
 	}
+	master = c_ctrl->cci_info->cci_i2c_master;
 
 	soc_info = &cci_dev->soc_info;
 	base = soc_info->reg_map[0].mem_base;
@@ -149,6 +150,7 @@ int cam_cci_init(struct v4l2_subdev *sd,
 	rc = cam_cpas_start(cci_dev->cpas_handle, &ahb_vote, &axi_vote);
 	if (rc) {
 		CAM_ERR(CAM_CCI, "CPAS start failed rc= %d", rc);
+		cci_dev->ref_count--;
 		return rc;
 	}
 
@@ -209,8 +211,15 @@ platform_enable_failed:
 void cam_cci_soc_remove(struct platform_device *pdev,
 	struct cci_device *cci_dev)
 {
+	int i;
 	struct cam_hw_soc_info *soc_info = &cci_dev->soc_info;
 
+	for (i = 0; i < MASTER_MAX; i++) {
+		if (cci_dev->write_wq[i]) {
+			destroy_workqueue(cci_dev->write_wq[i]);
+			cci_dev->write_wq[i] = NULL;
+		}
+	}
 	cam_soc_util_release_platform_resource(soc_info);
 }
 
@@ -271,16 +280,16 @@ static void cam_cci_init_clk_params(struct cci_device *cci_dev)
 	for (count = 0; count < I2C_MAX_MODES; count++) {
 
 		if (count == I2C_STANDARD_MODE)
-			src_node = of_find_node_by_name(of_node,
+			src_node = of_get_child_by_name(of_node,
 				"qcom,i2c_standard_mode");
 		else if (count == I2C_FAST_MODE)
-			src_node = of_find_node_by_name(of_node,
+			src_node = of_get_child_by_name(of_node,
 				"qcom,i2c_fast_mode");
 		else if (count == I2C_FAST_PLUS_MODE)
-			src_node = of_find_node_by_name(of_node,
+			src_node = of_get_child_by_name(of_node,
 				"qcom,i2c_fast_plus_mode");
 		else
-			src_node = of_find_node_by_name(of_node,
+			src_node = of_get_child_by_name(of_node,
 				"qcom,i2c_custom_mode");
 
 		rc = of_property_read_u32(src_node, "hw-thigh", &val);
@@ -389,8 +398,15 @@ int cam_cci_parse_dt_info(struct platform_device *pdev,
 	for (i = 0; i < MASTER_MAX; i++) {
 		new_cci_dev->write_wq[i] = create_singlethread_workqueue(
 			"cam_cci_wq");
-		if (!new_cci_dev->write_wq[i])
+		if (!new_cci_dev->write_wq[i]) {
 			CAM_ERR(CAM_CCI, "Failed to create write wq");
+			while (--i >= 0) {
+				destroy_workqueue(new_cci_dev->write_wq[i]);
+				new_cci_dev->write_wq[i] = NULL;
+			}
+			cam_soc_util_release_platform_resource(soc_info);
+			return -ENOMEM;
+		}
 	}
 	CAM_DBG(CAM_CCI, "Exit");
 	return 0;
@@ -399,8 +415,12 @@ int cam_cci_parse_dt_info(struct platform_device *pdev,
 int cam_cci_soc_release(struct cci_device *cci_dev,
 	enum cci_i2c_master_t master)
 {
-	uint8_t i = 0, rc = 0;
+	uint8_t i = 0;
+	int32_t rc = 0;
 	struct cam_hw_soc_info *soc_info = &cci_dev->soc_info;
+
+	if (master < 0 || master >= MASTER_MAX)
+		return -EINVAL;
 
 	if (!cci_dev->ref_count || cci_dev->cci_state != CCI_STATE_ENABLED ||
 			!cci_dev->master_active_slave[master]) {
