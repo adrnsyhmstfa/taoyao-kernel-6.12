@@ -14,8 +14,14 @@
 
 static int wcd_map_irq(struct wcd_irq_info *irq_info, int irq)
 {
-	if (!irq_info) {
+	/* COS17_R9_W1B_WCD_IRQ_FIX */
+	if (!irq_info || !irq_info->irq_chip ||
+	    !irq_info->wcd_regmap_irq_chip) {
 		pr_err("%s: Null IRQ handle\n", __func__);
+		return -EINVAL;
+	}
+	if (irq < 0 || irq >= irq_info->wcd_regmap_irq_chip->num_irqs) {
+		pr_err("%s: Invalid IRQ index %d\n", __func__, irq);
 		return -EINVAL;
 	}
 	return regmap_irq_get_virq(irq_info->irq_chip, irq);
@@ -39,8 +45,8 @@ int wcd_request_irq(struct wcd_irq_info *irq_info, int irq, const char *name,
 		return -EINVAL;
 	}
 	irq = wcd_map_irq(irq_info, irq);
-	if (irq < 0)
-		return irq;
+	if (irq <= 0)
+		return irq < 0 ? irq : -EINVAL;
 
 	return request_threaded_irq(irq, NULL, handler,
 				    IRQF_ONESHOT | IRQF_TRIGGER_RISING,
@@ -62,7 +68,7 @@ void wcd_free_irq(struct wcd_irq_info *irq_info, int irq, void *data)
 	}
 
 	irq = wcd_map_irq(irq_info, irq);
-	if (irq < 0)
+	if (irq <= 0)
 		return;
 
 	free_irq(irq, data);
@@ -76,10 +82,16 @@ EXPORT_SYMBOL(wcd_free_irq);
  */
 void wcd_enable_irq(struct wcd_irq_info *irq_info, int irq)
 {
-	if (!irq_info)
+	int virq;
+
+	if (!irq_info) {
 		pr_err("%s: Null IRQ handle\n", __func__);
-	else
-		enable_irq(wcd_map_irq(irq_info, irq));
+		return;
+	}
+	virq = wcd_map_irq(irq_info, irq);
+	if (virq <= 0)
+		return;
+	enable_irq(virq);
 }
 EXPORT_SYMBOL(wcd_enable_irq);
 
@@ -90,10 +102,16 @@ EXPORT_SYMBOL(wcd_enable_irq);
  */
 void wcd_disable_irq(struct wcd_irq_info *irq_info, int irq)
 {
-	if (!irq_info)
+	int virq;
+
+	if (!irq_info) {
 		pr_err("%s: Null IRQ handle\n", __func__);
-	else
-		disable_irq_nosync(wcd_map_irq(irq_info, irq));
+		return;
+	}
+	virq = wcd_map_irq(irq_info, irq);
+	if (virq <= 0)
+		return;
+	disable_irq_nosync(virq);
 }
 EXPORT_SYMBOL(wcd_disable_irq);
 
@@ -139,8 +157,9 @@ static const struct irq_domain_ops wcd_domain_ops = {
 int wcd_irq_init(struct wcd_irq_info *irq_info, struct irq_domain **virq)
 {
 	int ret = 0;
+	unsigned int mapped_irq;
 
-	if (!irq_info) {
+	if (!irq_info || !virq) {
 		pr_err("%s: Null IRQ handle\n", __func__);
 		return -EINVAL;
 	}
@@ -153,13 +172,25 @@ int wcd_irq_init(struct wcd_irq_info *irq_info, struct irq_domain **virq)
 		return -EINVAL;
 	}
 
+	mapped_irq = irq_create_mapping(*virq, 0);
+	if (!mapped_irq) {
+		pr_err("%s: Failed to create IRQ mapping\n", __func__);
+		irq_domain_remove(*virq);
+		*virq = NULL;
+		return -EINVAL;
+	}
+
 	ret = devm_regmap_add_irq_chip(irq_info->dev, irq_info->regmap,
-				 irq_create_mapping(*virq, 0),
+				 mapped_irq,
 				 IRQF_ONESHOT, 0, irq_info->wcd_regmap_irq_chip,
 				 &irq_info->irq_chip);
-	if (ret)
+	if (ret) {
 		pr_err("%s: Failed to add IRQs: %d\n",
 			__func__, ret);
+		irq_dispose_mapping(mapped_irq);
+		irq_domain_remove(*virq);
+		*virq = NULL;
+	}
 
 	return ret;
 }
@@ -173,13 +204,22 @@ EXPORT_SYMBOL(wcd_irq_init);
  */
 int wcd_irq_exit(struct wcd_irq_info *irq_info, struct irq_domain *virq)
 {
-	if (!irq_info) {
+	unsigned int mapped_irq;
+
+	if (!irq_info || !virq) {
 		pr_err("%s: Null pointer handle\n", __func__);
 		return -EINVAL;
 	}
 
-	devm_regmap_del_irq_chip(irq_info->dev, irq_find_mapping(virq, 0),
-				 irq_info->irq_chip);
+	mapped_irq = irq_find_mapping(virq, 0);
+	if (mapped_irq && irq_info->irq_chip) {
+		devm_regmap_del_irq_chip(irq_info->dev, mapped_irq,
+					 irq_info->irq_chip);
+		irq_info->irq_chip = NULL;
+	}
+	if (mapped_irq)
+		irq_dispose_mapping(mapped_irq);
+	irq_domain_remove(virq);
 
 	return 0;
 }
