@@ -127,6 +127,9 @@ static __poll_t mi_disp_poll(struct file *filp, struct poll_table_struct *wait)
 	struct disp_feature_client *client = filp->private_data;
 	__poll_t mask = 0;
 
+	if (!client)
+		return EPOLLERR;
+
 	poll_wait(filp, &client->event_wait, wait);
 
 	if (!list_empty(&client->event_list))
