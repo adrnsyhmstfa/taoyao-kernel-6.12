@@ -205,6 +205,9 @@ static int wsa883x_handle_post_irq(void *data)
 	struct wsa883x_priv *wsa883x = data;
 	u32 sts1 = 0, sts2 = 0;
 
+	if (!wsa883x || !wsa883x->swr_slave) /* COS17_R9_W1B_WSA883X_FIX */
+		return IRQ_NONE;
+
 	regmap_read(wsa883x->regmap, WSA883X_INTR_STATUS0, &sts1);
 	regmap_read(wsa883x->regmap, WSA883X_INTR_STATUS1, &sts2);
 
@@ -229,7 +232,8 @@ static int get_parameters(char *buf, u32 *param1, int num_of_par)
 	token = strsep(&buf, " ");
 	for (cnt = 0; cnt < num_of_par; cnt++) {
 		if (token) {
-			if ((token[1] == 'x') || (token[1] == 'X'))
+			if (token[0] == '0' &&
+			    ((token[1] == 'x') || (token[1] == 'X')))
 				base = 16;
 			else
 				base = 10;
@@ -278,11 +282,11 @@ static bool is_swr_slave_reg_readable(int reg)
 static ssize_t swr_slave_reg_show(struct swr_device *pdev, char __user *ubuf,
 					size_t count, loff_t *ppos)
 {
-	int i, reg_val, len;
+	int i, reg_val = 0, len;
 	ssize_t total = 0;
 	char tmp_buf[SWR_SLV_MAX_BUF_LEN];
 
-	if (!ubuf || !ppos)
+	if (!ubuf || !ppos || !count)
 		return 0;
 
 	for (i = (((int) *ppos/BYTES_PER_LINE) + SWR_SLV_START_REG_ADDR);
@@ -290,8 +294,8 @@ static ssize_t swr_slave_reg_show(struct swr_device *pdev, char __user *ubuf,
 		if (!is_swr_slave_reg_readable(i))
 			continue;
 		swr_read(pdev, pdev->dev_num, i, &reg_val, 1);
-		len = snprintf(tmp_buf, sizeof(tmp_buf), "0x%.3x: 0x%.2x\n", i,
-			       (reg_val & 0xFF));
+		len = scnprintf(tmp_buf, sizeof(tmp_buf), "0x%.3x: 0x%.2x\n", i,
+				(reg_val & 0xFF));
 		if (len < 0) {
 			pr_err("%s: fail to fill the buffer\n", __func__);
 			total = -EFAULT;
@@ -352,7 +356,7 @@ static ssize_t codec_debug_read(struct file *file, char __user *ubuf,
 	if (*ppos < 0)
 		return -EINVAL;
 
-	snprintf(lbuf, sizeof(lbuf), "0x%x\n",
+	scnprintf(lbuf, sizeof(lbuf), "0x%x\n",
 			(wsa883x->read_data & 0xFF));
 
 	return simple_read_from_buffer(ubuf, count, ppos, lbuf,
@@ -364,7 +368,7 @@ static ssize_t codec_debug_peek_write(struct file *file,
 {
 	char lbuf[SWR_SLV_WR_BUF_LEN];
 	int rc = 0;
-	u32 param[5];
+	u32 param[5] = {0};
 	struct swr_device *pdev = NULL;
 	struct wsa883x_priv *wsa883x = NULL;
 
@@ -391,9 +395,9 @@ static ssize_t codec_debug_peek_write(struct file *file,
 
 	lbuf[cnt] = '\0';
 	rc = get_parameters(lbuf, param, 1);
-	if (!((param[0] <= SWR_SLV_MAX_REG_ADDR) && (rc == 0)))
+	if ((rc != 0) || (param[0] > SWR_SLV_MAX_REG_ADDR))
 		return -EINVAL;
-	swr_read(pdev, pdev->dev_num, param[0], &wsa883x->read_data, 1);
+	rc = swr_read(pdev, pdev->dev_num, param[0], &wsa883x->read_data, 1);
 	if (rc == 0)
 		rc = cnt;
 	else
@@ -407,10 +411,10 @@ static ssize_t codec_debug_write(struct file *file,
 {
 	char lbuf[SWR_SLV_WR_BUF_LEN];
 	int rc = 0;
-	u32 param[5];
+	u32 param[5] = {0};
 	struct swr_device *pdev;
 
-	if (!file || !ppos || !ubuf)
+	if (!cnt || !file || !ppos || !ubuf)
 		return -EINVAL;
 
 	pdev = file->private_data;
@@ -426,10 +430,10 @@ static ssize_t codec_debug_write(struct file *file,
 
 	lbuf[cnt] = '\0';
 	rc = get_parameters(lbuf, param, 2);
-	if (!((param[0] <= SWR_SLV_MAX_REG_ADDR) &&
-		(param[1] <= 0xFF) && (rc == 0)))
+	if ((rc != 0) || (param[0] > SWR_SLV_MAX_REG_ADDR) ||
+	    (param[1] > 0xFF))
 		return -EINVAL;
-	swr_write(pdev, pdev->dev_num, param[0], &param[1]);
+	rc = swr_write(pdev, pdev->dev_num, param[0], &param[1]);
 	if (rc == 0)
 		rc = cnt;
 	else
@@ -593,6 +597,10 @@ static int wsa_dev_mode_put(struct snd_kcontrol *kcontrol,
 			snd_soc_kcontrol_component(kcontrol);
 	struct wsa883x_priv *wsa883x = snd_soc_component_get_drvdata(component);
 
+	if (ucontrol->value.integer.value[0] < 0 ||
+	    ucontrol->value.integer.value[0] >= ARRAY_SIZE(wsa_dev_mode_text))
+		return -EINVAL;
+
 	dev_dbg(component->dev, "%s: ucontrol->value.integer.value[0]  = %ld\n",
 		__func__, ucontrol->value.integer.value[0]);
 
@@ -631,6 +639,10 @@ static int wsa_pa_gain_put(struct snd_kcontrol *kcontrol,
 	struct snd_soc_component *component =
 			snd_soc_kcontrol_component(kcontrol);
 	struct wsa883x_priv *wsa883x = snd_soc_component_get_drvdata(component);
+
+	if (ucontrol->value.integer.value[0] < 0 ||
+	    ucontrol->value.integer.value[0] >= ARRAY_SIZE(wsa_pa_gain_text))
+		return -EINVAL;
 
 	dev_dbg(component->dev, "%s: ucontrol->value.integer.value[0]  = %ld\n",
 		__func__, ucontrol->value.integer.value[0]);
@@ -706,13 +718,13 @@ static ssize_t wsa883x_codec_version_read(struct snd_info_entry *entry,
 
 	switch (wsa883x->version) {
 	case WSA883X_VERSION_1_0:
-		len = snprintf(buffer, sizeof(buffer), "WSA883X_1_0\n");
+		len = scnprintf(buffer, sizeof(buffer), "WSA883X_1_0\n");
 		break;
 	case WSA883X_VERSION_1_1:
-		len = snprintf(buffer, sizeof(buffer), "WSA883X_1_1\n");
+		len = scnprintf(buffer, sizeof(buffer), "WSA883X_1_1\n");
 		break;
 	default:
-		len = snprintf(buffer, sizeof(buffer), "VER_UNDEFINED\n");
+		len = scnprintf(buffer, sizeof(buffer), "VER_UNDEFINED\n");
 		break;
 	}
 
@@ -741,17 +753,17 @@ static ssize_t wsa883x_variant_read(struct snd_info_entry *entry,
 
 	switch (wsa883x->variant) {
 	case WSA8830:
-		len = snprintf(buffer, sizeof(buffer), "WSA8830\n");
+		len = scnprintf(buffer, sizeof(buffer), "WSA8830\n");
 		break;
 	case WSA8832:
-		len = snprintf(buffer, sizeof(buffer), "WSA8832\n");
+		len = scnprintf(buffer, sizeof(buffer), "WSA8832\n");
 		break;
 	case WSA8835:
 	case WSA8835_V2:
-		len = snprintf(buffer, sizeof(buffer), "WSA8835\n");
+		len = scnprintf(buffer, sizeof(buffer), "WSA8835\n");
 		break;
 	default:
-		len = snprintf(buffer, sizeof(buffer), "UNDEFINED\n");
+		len = scnprintf(buffer, sizeof(buffer), "UNDEFINED\n");
 		break;
 	}
 
@@ -785,6 +797,9 @@ int wsa883x_codec_info_create_codec_entry(struct snd_info_entry *codec_root,
 		return -EINVAL;
 
 	wsa883x = snd_soc_component_get_drvdata(component);
+	if (!wsa883x || !component->card || !component->card->snd_card ||
+	    !wsa883x->swr_slave)
+		return -EINVAL;
 	if (wsa883x->entry) {
 		dev_dbg(wsa883x->dev,
 			"%s:wsa883x module already created\n", __func__);
@@ -792,8 +807,8 @@ int wsa883x_codec_info_create_codec_entry(struct snd_info_entry *codec_root,
 	}
 	card = component->card;
 
-	snprintf(name, sizeof(name), "%s.%llx", "wsa883x",
-		 wsa883x->swr_slave->addr);
+	scnprintf(name, sizeof(name), "%s.%llx", "wsa883x",
+		  wsa883x->swr_slave->addr);
 
 	wsa883x->entry = snd_info_create_module_entry(codec_root->module,
 						(const char *)name,
@@ -806,6 +821,7 @@ int wsa883x_codec_info_create_codec_entry(struct snd_info_entry *codec_root,
 	wsa883x->entry->mode = S_IFDIR | 0555;
 	if (snd_info_register(wsa883x->entry) < 0) {
 		snd_info_free_entry(wsa883x->entry);
+		wsa883x->entry = NULL;
 		return -ENOMEM;
 	}
 
@@ -816,6 +832,7 @@ int wsa883x_codec_info_create_codec_entry(struct snd_info_entry *codec_root,
 		dev_dbg(component->dev, "%s: failed to create wsa883x version entry\n",
 			__func__);
 		snd_info_free_entry(wsa883x->entry);
+		wsa883x->entry = NULL;
 		return -ENOMEM;
 	}
 
@@ -827,6 +844,7 @@ int wsa883x_codec_info_create_codec_entry(struct snd_info_entry *codec_root,
 	if (snd_info_register(version_entry) < 0) {
 		snd_info_free_entry(version_entry);
 		snd_info_free_entry(wsa883x->entry);
+		wsa883x->entry = NULL;
 		return -ENOMEM;
 	}
 	wsa883x->version_entry = version_entry;
@@ -839,7 +857,9 @@ int wsa883x_codec_info_create_codec_entry(struct snd_info_entry *codec_root,
 			"%s: failed to create wsa883x variant entry\n",
 			__func__);
 		snd_info_free_entry(version_entry);
+		wsa883x->version_entry = NULL;
 		snd_info_free_entry(wsa883x->entry);
+		wsa883x->entry = NULL;
 		return -ENOMEM;
 	}
 
@@ -851,7 +871,9 @@ int wsa883x_codec_info_create_codec_entry(struct snd_info_entry *codec_root,
 	if (snd_info_register(variant_entry) < 0) {
 		snd_info_free_entry(variant_entry);
 		snd_info_free_entry(version_entry);
+		wsa883x->version_entry = NULL;
 		snd_info_free_entry(wsa883x->entry);
+		wsa883x->entry = NULL;
 		return -ENOMEM;
 	}
 	wsa883x->variant_entry = variant_entry;
@@ -875,7 +897,7 @@ int wsa883x_codec_get_dev_num(struct snd_soc_component *component)
 		return -EINVAL;
 
 	wsa883x = snd_soc_component_get_drvdata(component);
-	if (!wsa883x) {
+	if (!wsa883x || !wsa883x->swr_slave) {
 		pr_err("%s: wsa883x component is NULL\n", __func__);
 		return -EINVAL;
 	}
@@ -1045,6 +1067,9 @@ static int wsa883x_set_port(struct snd_soc_component *component, int port_idx,
 {
 	struct wsa883x_priv *wsa883x = snd_soc_component_get_drvdata(component);
 
+	if (!wsa883x || port_idx < 0 || port_idx >= WSA883X_MAX_SWR_PORTS)
+		return -EINVAL;
+
 	*port_id = wsa883x->port[port_idx].port_id;
 	*num_ch = wsa883x->port[port_idx].num_ch;
 	*ch_mask = wsa883x->port[port_idx].ch_mask;
@@ -1153,6 +1178,9 @@ static int wsa883x_spkr_event(struct snd_soc_dapm_widget *w,
 	struct snd_soc_component *component =
 			snd_soc_dapm_to_component(w->dapm);
 	struct wsa883x_priv *wsa883x = snd_soc_component_get_drvdata(component);
+
+	if (!wsa883x)
+		return -EINVAL;
 
 	dev_dbg(component->dev, "%s: %s %d\n", __func__, w->name, event);
 	switch (event) {
@@ -1282,8 +1310,15 @@ int wsa883x_set_channel_map(struct snd_soc_component *component, u8 *port,
 			    u8 num_port, unsigned int *ch_mask,
 			    unsigned int *ch_rate, u8 *port_type)
 {
-	struct wsa883x_priv *wsa883x = snd_soc_component_get_drvdata(component);
+	struct wsa883x_priv *wsa883x;
 	int i;
+
+	if (!component)
+		return -EINVAL;
+
+	wsa883x = snd_soc_component_get_drvdata(component);
+	if (!wsa883x)
+		return -EINVAL;
 
 	if (!port || !ch_mask || !ch_rate ||
 		(num_port > WSA883X_MAX_SWR_PORTS)) {
@@ -1509,6 +1544,7 @@ static void wsa883x_codec_remove(struct snd_soc_component *component)
 		return;
 
 	snd_soc_component_exit_regmap(component);
+	wsa883x->component = NULL;
 
 	return;
 }
@@ -1593,12 +1629,20 @@ static int wsa883x_swr_reset(struct wsa883x_priv *wsa883x)
 {
 	u8 retry = WSA883X_NUM_RETRY;
 	u8 devnum = 0;
+	int ret;
 	struct swr_device *pdev;
 
 	pdev = wsa883x->swr_slave;
-	while (swr_get_logical_dev_num(pdev, pdev->addr, &devnum) && retry--) {
+	ret = swr_get_logical_dev_num(pdev, pdev->addr, &devnum);
+	while (ret && retry--) {
 		/* Retry after 1 msec delay */
 		usleep_range(1000, 1100);
+		ret = swr_get_logical_dev_num(pdev, pdev->addr, &devnum);
+	}
+	if (ret) {
+		dev_err(wsa883x->dev, "%s: failed to get devnum: %d\n",
+			__func__, ret);
+		return ret;
 	}
 	pdev->dev_num = devnum;
 	wsa883x_regcache_sync(wsa883x);
@@ -1628,7 +1672,8 @@ static int wsa883x_event_notify(struct notifier_block *nb,
 		break;
 
 	case BOLERO_SLV_EVT_PA_ON_POST_FSCLK:
-		if (test_bit(SPKR_STATUS, &wsa883x->status_mask)) {
+		if (wsa883x->component &&
+		    test_bit(SPKR_STATUS, &wsa883x->status_mask)) {
 			snd_soc_component_update_bits(wsa883x->component,
 						WSA883X_PDM_WD_CTL,
 						0x01, 0x01);
@@ -1683,7 +1728,7 @@ static int wsa883x_enable_supplies(struct device * dev,
 	if (!priv->supplies) {
 		dev_err(dev, "%s: Cannot init wsa supplies\n",
 			__func__);
-		return ret;
+		return ret ? ret : -EINVAL;
 	}
 
 	ret = msm_cdc_enable_static_supplies(dev, priv->supplies,
@@ -1968,6 +2013,7 @@ static int wsa883x_swr_probe(struct swr_device *pdev)
 
         memcpy(wsa883x->driver, &soc_codec_dev_wsa883x_wsa,
                         sizeof(struct snd_soc_component_driver));
+	wsa883x->driver->name = NULL;
 
 	wsa883x->dai_driver = devm_kzalloc(&pdev->dev,
 				sizeof(struct snd_soc_dai_driver), GFP_KERNEL);
@@ -1977,6 +2023,8 @@ static int wsa883x_swr_probe(struct swr_device *pdev)
 	}
 
 	memcpy(wsa883x->dai_driver, wsa_dai, sizeof(struct snd_soc_dai_driver));
+	wsa883x->dai_driver->name = NULL;
+	wsa883x->dai_driver->playback.stream_name = NULL;
 
 	/* Get last digit from HEX format */
 	dev_index = (int)((char)(pdev->addr & 0xF));
@@ -2045,13 +2093,11 @@ static int wsa883x_swr_probe(struct swr_device *pdev)
 		dev_info(&pdev->dev, "%s: parent node not found\n", __func__);
 	}
 
-	mutex_init(&wsa883x->res_lock);
-
 #ifdef CONFIG_DEBUG_FS
 	if (!wsa883x->debugfs_dent) {
 		wsa883x->debugfs_dent = debugfs_create_dir(
 					dev_name(&pdev->dev), 0);
-		if (!IS_ERR(wsa883x->debugfs_dent)) {
+		if (!IS_ERR_OR_NULL(wsa883x->debugfs_dent)) {
 			wsa883x->debugfs_peek =
 				debugfs_create_file("swrslave_peek",
 				S_IFREG | 0444,
