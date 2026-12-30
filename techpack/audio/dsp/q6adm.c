@@ -184,10 +184,14 @@ int q6adm_send_event_register_cmd(int port_id, int copp_idx, u8 *data,
 
 	port_id = afe_convert_virtual_to_portid(port_id);
 	port_idx = adm_validate_and_get_port_index(port_id);
-	if (port_idx < 0) {
+	if (port_idx < 0) { /* COS17_R9_W3A_Q6ADM_FIX */
 		pr_err("%s: Invalid port_id %#x\n", __func__, port_id);
 		return -EINVAL;
 	}
+	if (copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT ||
+	    !data || param_size <= 0 ||
+	    (u32)param_size > U16_MAX - sizeof(struct apr_hdr))
+		return -EINVAL;
 
 	sz = sizeof(struct apr_hdr) + param_size;
 	adm_reg_params = kzalloc(sz, GFP_KERNEL);
@@ -349,7 +353,7 @@ int adm_get_topology_for_port_copp_idx(int port_id, int copp_idx)
 {
 	int port_idx = adm_validate_and_get_port_index(port_id);
 
-	if (port_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT) {
+	if (port_idx < 0 || copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT) {
 		pr_err("%s: Invalid port: 0x%x copp id: 0x%x",
 				__func__, port_id, copp_idx);
 		return 0;
@@ -584,8 +588,13 @@ static int adm_populate_channel_weight(u16 *ptr,
 {
 	u16 i, j, start_index = 0;
 
-	if (channel_index > ch_mixer->output_channel) {
-		pr_err("%s: channel index %d is larger than output_channel %d\n",
+	if (channel_index < 0 || channel_index >= ADM_MAX_CHANNELS ||
+	    ch_mixer->output_channel <= 0 ||
+	    ch_mixer->output_channel > ADM_MAX_CHANNELS ||
+	    channel_index > ch_mixer->output_channel ||
+	    ch_mixer->input_channels[channel_index] < 0 ||
+	    ch_mixer->input_channels[channel_index] > ADM_MAX_CHANNELS) {
+		pr_err("%s: invalid channel_index %d or output_channel %d\n",
 			 __func__, channel_index, ch_mixer->output_channel);
 		return -EINVAL;
 	}
@@ -598,8 +607,15 @@ static int adm_populate_channel_weight(u16 *ptr,
 		pr_debug("\n");
 	}
 
-	for (i = 0; i < channel_index; ++i)
+	for (i = 0; i < channel_index; ++i) {
+		if (ch_mixer->input_channels[i] < 0 ||
+		    ch_mixer->input_channels[i] > ADM_MAX_CHANNELS - start_index)
+			return -EINVAL;
 		start_index += ch_mixer->input_channels[i];
+	}
+	if (ch_mixer->input_channels[channel_index] >
+	    ADM_MAX_CHANNELS - start_index)
+		return -EINVAL;
 
 	for (i = 0; i < ch_mixer->output_channel; ++i) {
 		for (j = start_index;
@@ -644,10 +660,21 @@ int adm_programable_channel_mixer(int port_id, int copp_idx, int session_id,
 	pr_debug("%s: port_id = %d\n", __func__, port_id);
 	port_id = afe_convert_virtual_to_portid(port_id);
 	port_idx = adm_validate_and_get_port_index(port_id);
-	if (port_idx < 0) {
-		pr_err("%s: Invalid port_id %#x\n", __func__, port_id);
+	if (port_idx < 0 || !ch_mixer ||
+	    copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT ||
+	    channel_index < 0 || channel_index >= ADM_MAX_CHANNELS ||
+	    ch_mixer->output_channel <= 0 ||
+	    ch_mixer->output_channel > ADM_MAX_CHANNELS ||
+	    ch_mixer->input_channels[channel_index] <= 0 ||
+	    ch_mixer->input_channels[channel_index] > ADM_MAX_CHANNELS) {
+		pr_err("%s: Invalid ch_mixer params port_id %#x\n", __func__, port_id);
 		return -EINVAL;
 	}
+	if (ch_mixer->override_in_ch_map &&
+	    (ch_mixer->input_channel < 0 ||
+	     ch_mixer->input_channel > ch_mixer->input_channels[channel_index] ||
+	     ch_mixer->input_channel > ADM_MAX_CHANNELS))
+		return -EINVAL;
 
 	/*
 	 * First 8 bytes are 4 bytes as rule number, 2 bytes as output
@@ -817,8 +844,11 @@ int adm_set_stereo_to_custom_stereo(int port_id, int copp_idx,
 	pr_debug("%s:\n", __func__);
 	port_id = afe_convert_virtual_to_portid(port_id);
 	port_idx = adm_validate_and_get_port_index(port_id);
-	if (port_idx < 0) {
-		pr_err("%s: Invalid port_id 0x%x\n", __func__, port_id);
+	if (port_idx < 0 || copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT ||
+	    !params || !params_length ||
+	    params_length > U16_MAX -
+		sizeof(struct adm_cmd_set_pspd_mtmx_strtr_params_v5)) {
+		pr_err("%s: Invalid params port_id 0x%x\n", __func__, port_id);
 		return -EINVAL;
 	}
 
@@ -916,8 +946,11 @@ int adm_set_custom_chmix_cfg(int port_id, int copp_idx,
 
 	port_id = afe_convert_virtual_to_portid(port_id);
 	port_idx = adm_validate_and_get_port_index(port_id);
-	if (port_idx < 0) {
-		pr_err("%s: Invalid port_id 0x%x\n", __func__, port_id);
+	if (port_idx < 0 || copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT ||
+	    !params || !params_length ||
+	    params_length > U16_MAX -
+		sizeof(struct adm_cmd_set_pspd_mtmx_strtr_params_v6)) {
+		pr_err("%s: Invalid params port_id 0x%x\n", __func__, port_id);
 		return -EINVAL;
 	}
 
@@ -968,7 +1001,7 @@ int adm_set_custom_chmix_cfg(int port_id, int copp_idx,
 	/* Wait for the callback */
 	rc = wait_event_timeout(this_adm.copp.wait[port_idx][copp_idx],
 				atomic_read(&this_adm.copp.stat
-				[port_idx][copp_idx]),
+				[port_idx][copp_idx]) >= 0,
 				msecs_to_jiffies(TIMEOUT_MS));
 	if (!rc) {
 		pr_err("%s: Set params timed out port = 0x%x\n", __func__,
@@ -1003,10 +1036,11 @@ int adm_apr_send_pkt(void *data, wait_queue_head_t *wait,
 	int ret = 0;
 	atomic_t *copp_stat = NULL;
 	int32_t time_out = msecs_to_jiffies(TIMEOUT_MS);
-	wait = &this_adm.copp.wait[port_idx][copp_idx];
 
-	if (!wait)
+	if (!data || port_idx < 0 || port_idx >= AFE_MAX_PORTS ||
+	    copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT)
 		return -EINVAL;
+	wait = &this_adm.copp.wait[port_idx][copp_idx];
 
 	mutex_lock(&this_adm.adm_apr_lock);
 	pr_debug("%s: port idx  %d copp idx  %d\n", __func__,
@@ -1084,8 +1118,11 @@ int adm_set_pp_params(int port_id, int copp_idx,
 
 	/* Only add params_size in inband case */
 	size = sizeof(struct adm_cmd_set_pp_params);
-	if (param_data != NULL)
+	if (param_data != NULL) {
+		if (param_size > U16_MAX - sizeof(struct adm_cmd_set_pp_params))
+			return -EINVAL;
 		size += param_size;
+	}
 	adm_set_params = kzalloc(size, GFP_KERNEL);
 	if (!adm_set_params)
 		return -ENOMEM;
@@ -1143,6 +1180,8 @@ int adm_pack_and_set_one_pp_param(int port_id, int copp_idx,
 	u32 total_size = 0;
 	int ret = 0;
 
+	if (param_hdr.param_size > U16_MAX - sizeof(union param_hdrs))
+		return -EINVAL;
 	total_size = sizeof(union param_hdrs) + param_hdr.param_size;
 	packed_data = kzalloc(total_size, GFP_KERNEL);
 	if (!packed_data)
@@ -1232,6 +1271,8 @@ int adm_get_pp_params(int port_id, int copp_idx, uint32_t client_id,
 	ret = adm_apr_send_pkt((uint32_t *) &adm_get_params,
 			&this_adm.copp.wait[port_idx][copp_idx],
 			port_idx, copp_idx, adm_get_params.apr_hdr.opcode);
+	if (ret)
+		return ret;
 
 	/* Copy data to caller if sent in band */
 	if (!returned_param_data) {
@@ -1243,7 +1284,8 @@ int adm_get_pp_params(int port_id, int copp_idx, uint32_t client_id,
 	idx = ADM_GET_PARAMETER_LENGTH * copp_idx;
 	returned_param_size = adm_get_parameters[idx];
 	if (returned_param_size < 0 ||
-	    returned_param_size + idx + 1 > get_param_array_sz) {
+	    returned_param_size > ADM_GET_PARAMETER_LENGTH - 1 ||
+	    returned_param_size > get_param_array_sz - idx - 1) {
 		pr_err("%s: Invalid parameter size %d\n", __func__,
 		       returned_param_size);
 		return -EINVAL;
@@ -1285,8 +1327,10 @@ int adm_get_pp_topo_module_list_v2(int port_id, int copp_idx,
 		return -EINVAL;
 	}
 
-	if (copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT) {
-		pr_err("%s: Invalid copp_num: %d\n", __func__, copp_idx);
+	if (copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT ||
+	    param_length < 0) {
+		pr_err("%s: Invalid copp_num %d or param_length %d\n",
+		       __func__, copp_idx, param_length);
 		return -EINVAL;
 	}
 
@@ -1371,7 +1415,7 @@ int adm_get_pp_topo_module_list_v2(int port_id, int copp_idx,
 
 		topo_list = (int32_t *) (&adm_module_topo_list[idx]);
 		memcpy(returned_params, topo_list, list_size);
-		for (i = 1; i <= num_modules; i += 2) {
+		for (i = 1; i + 1 < (int)(list_size / sizeof(int32_t)); i += 2) {
 			pr_debug("module = 0x%x instance = 0x%x\n",
 				 returned_params[i], returned_params[i + 1]);
 		}
@@ -1386,6 +1430,8 @@ static void adm_callback_debug_print(struct apr_client_data *data)
 	uint32_t *payload;
 
 	payload = data->payload;
+	if (!payload)
+		return;
 
 	if (data->payload_size >= 8)
 		pr_debug("%s: code = 0x%x PL#0[0x%x], PL#1[0x%x], size = %d\n",
@@ -1412,6 +1458,9 @@ static void adm_callback_debug_print(struct apr_client_data *data)
 int adm_set_multi_ch_map(char *channel_map, int path)
 {
 	int idx;
+
+	if (!channel_map)
+		return -EINVAL;
 
 	if (path == ADM_PATH_PLAYBACK) {
 		idx = ADM_MCH_MAP_IDX_PLAYBACK;
@@ -1443,6 +1492,9 @@ int adm_get_multi_ch_map(char *channel_map, int path)
 {
 	int idx;
 
+	if (!channel_map)
+		return -EINVAL;
+
 	if (path == ADM_PATH_PLAYBACK) {
 		idx = ADM_MCH_MAP_IDX_PLAYBACK;
 	} else if (path == ADM_PATH_LIVE_REC) {
@@ -1472,6 +1524,9 @@ void adm_set_port_multi_ch_map(char *channel_map, int port_id)
 {
 	int port_idx;
 
+	if (!channel_map)
+		return;
+
 	port_id = q6audio_convert_virtual_to_portid(port_id);
 	port_idx = adm_validate_and_get_port_index(port_id);
 
@@ -1492,11 +1547,11 @@ static int adm_process_get_param_response(u32 opcode, u32 idx, u32 *payload,
 	struct adm_cmd_rsp_get_pp_params_v5 *v5_rsp = NULL;
 	struct adm_cmd_rsp_get_pp_params_v6 *v6_rsp = NULL;
 	u32 *param_data = NULL;
-	int data_size = 0;
-	int struct_size = 0;
+	u32 data_size = 0;
+	u32 struct_size = 0;
 
-	if (payload == NULL) {
-		pr_err("%s: Payload is NULL\n", __func__);
+	if (payload == NULL || idx >= ARRAY_SIZE(adm_get_parameters)) {
+		pr_err("%s: Payload is NULL or invalid idx %u\n", __func__, idx);
 		return -EINVAL;
 	}
 
@@ -1533,9 +1588,13 @@ static int adm_process_get_param_response(u32 opcode, u32 idx, u32 *payload,
 	 * function is expected to know what it asked for. Therefore, there is
 	 * no difference between V5 and V6.
 	 */
-	if ((payload_size >= struct_size + data_size) &&
-	    (ARRAY_SIZE(adm_get_parameters) > idx) &&
-	    (ARRAY_SIZE(adm_get_parameters) > idx + 1 + data_size)) {
+	if (param_data &&
+	    payload_size >= struct_size &&
+	    data_size <= payload_size - struct_size &&
+	    (size_t)data_size <= (ADM_GET_PARAMETER_LENGTH - 1) *
+				 sizeof(*adm_get_parameters) &&
+	    (size_t)data_size <= (ARRAY_SIZE(adm_get_parameters) - idx - 1) *
+				 sizeof(*adm_get_parameters)) {
 		pr_debug("%s: Received parameter data in band\n",
 					__func__);
 		/*
@@ -1572,8 +1631,10 @@ static int adm_process_get_topo_list_response(u32 opcode, int copp_idx,
 	if (payload == NULL) {
 		pr_err("%s: Payload is NULL\n", __func__);
 		return -EINVAL;
-	} else if (copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT) {
-		pr_err("%s: Invalid COPP index %d\n", __func__, copp_idx);
+	} else if (copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT ||
+		   num_modules > MAX_MODULES_IN_TOPO) {
+		pr_err("%s: Invalid COPP index %d or num_modules %u\n",
+		       __func__, copp_idx, num_modules);
 		return -EINVAL;
 	}
 
@@ -1581,7 +1642,10 @@ static int adm_process_get_topo_list_response(u32 opcode, int copp_idx,
 	fill_list = adm_module_topo_list + idx;
 	*fill_list++ = num_modules;
 	for (i = 0; i < num_modules; i++) {
-		if (j > payload_size / sizeof(u32)) {
+		u32 words_needed =
+			(opcode == ADM_CMDRSP_GET_PP_TOPO_MODULE_LIST_V2) ? 2 : 1;
+
+		if ((u32)j + words_needed > payload_size / sizeof(u32)) {
 			pr_err("%s: Invalid number of modules specified %d\n",
 			       __func__, num_modules);
 			return -EINVAL;
@@ -1697,7 +1761,7 @@ static int32_t adm_callback(struct apr_client_data *data, void *priv)
 	}
 
 	adm_callback_debug_print(data);
-	if (data->payload_size >= sizeof(uint32_t)) {
+	if (payload && data->payload_size >= sizeof(uint32_t)) {
 		copp_idx = (data->token) & 0XFF;
 		port_idx = ((data->token) >> 16) & 0xFFFF;
 		client_id = ((data->token) >> 8) & 0xFF;
@@ -1953,15 +2017,18 @@ static int32_t adm_callback(struct apr_client_data *data, void *priv)
 				   payload[0]);
 			wake_up(&this_adm.copp.wait[port_idx][copp_idx]);
 			break;
-		case ADM_CMDRSP_SHARED_MEM_MAP_REGIONS:
+		case ADM_CMDRSP_SHARED_MEM_MAP_REGIONS: {
+			int map_idx = atomic_read(&this_adm.mem_map_index);
+
 			pr_debug("%s: ADM_CMDRSP_SHARED_MEM_MAP_REGIONS\n",
 				__func__);
-			atomic_set(&this_adm.mem_map_handles[
-				   atomic_read(&this_adm.mem_map_index)],
-				   *payload);
+			if (map_idx >= 0 && map_idx < ADM_MEM_MAP_INDEX_MAX)
+				atomic_set(&this_adm.mem_map_handles[map_idx],
+					   *payload);
 			atomic_set(&this_adm.adm_stat, 0);
 			wake_up(&this_adm.adm_wait);
 			break;
+		}
 		case ADM_PP_EVENT:
 			if (data->payload_size < (2 * sizeof(uint32_t))) {
 				pr_err("%s: payload has invalid size %d\n",
@@ -2045,6 +2112,8 @@ static int adm_memory_map_regions(phys_addr_t *buf_add, uint32_t mempool_id,
 	int     cmd_size = 0;
 
 	pr_debug("%s:\n", __func__);
+	if (!buf_add || !bufsz || !bufcnt || bufcnt > 255)
+		return -EINVAL;
 	if (this_adm.apr == NULL) {
 		this_adm.apr = apr_register("ADSP", "ADM", adm_callback,
 						0xFFFFFFFF, &this_adm);
@@ -2125,12 +2194,16 @@ static int adm_memory_unmap_regions(void)
 {
 	struct  avs_cmd_shared_mem_unmap_regions unmap_regions;
 	int     ret = 0;
+	int     map_idx;
 
 	pr_debug("%s:\n", __func__);
 	if (this_adm.apr == NULL) {
 		pr_err("%s: APR handle NULL\n", __func__);
 		return -EINVAL;
 	}
+	map_idx = atomic_read(&this_adm.mem_map_index);
+	if (map_idx < 0 || map_idx >= ADM_MEM_MAP_INDEX_MAX)
+		return -EINVAL;
 
 	unmap_regions.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
 						APR_HDR_LEN(APR_HDR_SIZE),
@@ -2141,7 +2214,7 @@ static int adm_memory_unmap_regions(void)
 	unmap_regions.hdr.token = 0;
 	unmap_regions.hdr.opcode = ADM_CMD_SHARED_MEM_UNMAP_REGIONS;
 	unmap_regions.mem_map_handle = atomic_read(&this_adm.
-		mem_map_handles[atomic_read(&this_adm.mem_map_index)]);
+		mem_map_handles[map_idx]);
 	atomic_set(&this_adm.adm_stat, -1);
 	ret = apr_send_pkt(this_adm.apr, (uint32_t *) &unmap_regions);
 	if (ret < 0) {
@@ -2371,12 +2444,14 @@ static struct cal_block_data *adm_find_cal_by_path(int cal_index, int path)
 		    cal_index == ADM_LSM_AUDPROC_PERSISTENT_CAL ||
 		    cal_index == ADM_AUDPROC_PERSISTENT_CAL) {
 			audproc_cal_info = cal_block->cal_info;
-			if ((audproc_cal_info->path == path) &&
+			if (audproc_cal_info &&
+			    (audproc_cal_info->path == path) &&
 			    (cal_block->cal_data.size > 0))
 				return cal_block;
 		} else if (cal_index == ADM_AUDVOL_CAL) {
 			audvol_cal_info = cal_block->cal_info;
-			if ((audvol_cal_info->path == path) &&
+			if (audvol_cal_info &&
+			    (audvol_cal_info->path == path) &&
 			    (cal_block->cal_data.size > 0))
 				return cal_block;
 		}
@@ -2410,13 +2485,15 @@ static struct cal_block_data *adm_find_cal_by_app_type(int cal_index, int path,
 		    cal_index == ADM_LSM_AUDPROC_PERSISTENT_CAL ||
 		    cal_index == ADM_AUDPROC_PERSISTENT_CAL) {
 			audproc_cal_info = cal_block->cal_info;
-			if ((audproc_cal_info->path == path) &&
+			if (audproc_cal_info &&
+			    (audproc_cal_info->path == path) &&
 			    (audproc_cal_info->app_type == app_type) &&
 			    (cal_block->cal_data.size > 0))
 				return cal_block;
 		} else if (cal_index == ADM_AUDVOL_CAL) {
 			audvol_cal_info = cal_block->cal_info;
-			if ((audvol_cal_info->path == path) &&
+			if (audvol_cal_info &&
+			    (audvol_cal_info->path == path) &&
 			    (audvol_cal_info->app_type == app_type) &&
 			    (cal_block->cal_data.size > 0))
 				return cal_block;
@@ -2452,7 +2529,8 @@ static struct cal_block_data *adm_find_cal(int cal_index, int path,
 		    cal_index == ADM_LSM_AUDPROC_PERSISTENT_CAL||
 		    cal_index == ADM_AUDPROC_PERSISTENT_CAL) {
 			audproc_cal_info = cal_block->cal_info;
-			if ((audproc_cal_info->path == path) &&
+			if (audproc_cal_info &&
+			    (audproc_cal_info->path == path) &&
 			    (audproc_cal_info->app_type == app_type) &&
 			    (audproc_cal_info->acdb_id == acdb_id) &&
 			    (audproc_cal_info->sample_rate == sample_rate) &&
@@ -2460,7 +2538,8 @@ static struct cal_block_data *adm_find_cal(int cal_index, int path,
 				return cal_block;
 		} else if (cal_index == ADM_AUDVOL_CAL) {
 			audvol_cal_info = cal_block->cal_info;
-			if ((audvol_cal_info->path == path) &&
+			if (audvol_cal_info &&
+			    (audvol_cal_info->path == path) &&
 			    (audvol_cal_info->app_type == app_type) &&
 			    (audvol_cal_info->acdb_id == acdb_id) &&
 			    (cal_block->cal_data.size > 0))
@@ -2498,7 +2577,8 @@ static struct cal_block_data *adm_find_cal_by_buf_number(int usecase, int cal_in
 		    cal_index == ADM_LSM_AUDPROC_CAL ||
 		    cal_index == ADM_LSM_AUDPROC_PERSISTENT_CAL) {
 			audproc_cal_info = cal_block->cal_info;
-			if ((cal_block->buffer_number == buffer_idx_w_path) &&
+			if (audproc_cal_info &&
+			    (cal_block->buffer_number == buffer_idx_w_path) &&
 			    (audproc_cal_info->path == path) &&
 			    (audproc_cal_info->app_type == app_type) &&
 			    (audproc_cal_info->acdb_id == acdb_id) &&
@@ -2507,7 +2587,8 @@ static struct cal_block_data *adm_find_cal_by_buf_number(int usecase, int cal_in
 				return cal_block;
 		} else if (cal_index == ADM_AUDVOL_CAL) {
 			audvol_cal_info = cal_block->cal_info;
-			if ((cal_block->buffer_number == buffer_idx_w_path) &&
+			if (audvol_cal_info &&
+			    (cal_block->buffer_number == buffer_idx_w_path) &&
 			    (audvol_cal_info->path == path) &&
 			    (audvol_cal_info->app_type == app_type) &&
 			    (audvol_cal_info->acdb_id == acdb_id) &&
@@ -3195,8 +3276,10 @@ int q6adm_update_rtd_info(void *rtd, int port_id,
 	port_id = q6audio_convert_virtual_to_portid(port_id);
 	port_idx = adm_validate_and_get_port_index(port_id);
 
-	if (port_idx < 0) {
-		pr_err("%s: Invalid port_id 0x%x\n", __func__, port_id);
+	if (port_idx < 0 || copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT ||
+	    fe_id < 0 || fe_id >= MAX_FE_ID) {
+		pr_err("%s: Invalid port_id 0x%x copp_idx %d fe_id %d\n",
+		       __func__, port_id, copp_idx, fe_id);
 		return -EINVAL;
 	}
 
@@ -3242,9 +3325,10 @@ static int adm_copp_set_ec_ref_mfc_cfg_v2(int port_id, int copp_idx,
 			__func__, port_id, copp_idx, sample_rate,
 			bps, in_channels, out_channels);
 
-	if (out_channels <= 0 || out_channels > AUDPROC_MFC_OUT_CHANNELS_MAX) {
-		pr_err("%s: unsupported out channels=%d\n",
-			 __func__, out_channels);
+	if (out_channels <= 0 || out_channels > AUDPROC_MFC_OUT_CHANNELS_MAX ||
+	    in_channels <= 0 || in_channels > ADM_MAX_CHANNELS) {
+		pr_err("%s: unsupported in/out channels=%d/%d\n",
+			 __func__, in_channels, out_channels);
 		return -EINVAL;
 	}
 
@@ -3351,6 +3435,10 @@ static int adm_copp_set_ec_ref_mfc_cfg(int port_id, int copp_idx,
 {
 	struct msm_pcm_channel_mixer *cfg = NULL;
 	int rc =0, i, j;
+
+	if (out_channels <= 0 || out_channels > ADM_MAX_CHANNELS ||
+	    in_channels <= 0 || in_channels > ADM_MAX_CHANNELS)
+		return -EINVAL;
 
 	cfg =kzalloc(sizeof(struct msm_pcm_channel_mixer),
 			GFP_KERNEL);
@@ -3696,6 +3784,9 @@ int adm_open_v2(int port_id, int path, int rate, int channel_mode, int topology,
 			if ((ec_ref_ch != 0)
 				&& (path != ADM_PATH_PLAYBACK)
 				&& (open_v8.endpoint_id_2 != 0xFFFF)) {
+				if (ec_ref_ch < 0 ||
+				    ec_ref_ch > PCM_FORMAT_MAX_NUM_CHANNEL_V8)
+					return -EINVAL;
 				ep2_payload.dev_num_channel =
 					ec_ref_ch;
 
@@ -4056,6 +4147,10 @@ int adm_matrix_map(int fedai_id, int path, struct route_payload payload_map, int
 	void *matrix_map = NULL;
 	int port_idx, copp_idx;
 
+	if (!payload_map.num_copps ||
+	    payload_map.num_copps > MAX_COPPS_PER_PORT)
+		return -EINVAL;
+
 	/* Assumes port_ids have already been validated during adm_open */
 	cmd_size = (sizeof(struct adm_cmd_matrix_map_routings_v5) +
 			sizeof(struct adm_session_map_node_v5) +
@@ -4099,6 +4194,10 @@ int adm_matrix_map(int fedai_id, int path, struct route_payload payload_map, int
 			goto fail_cmd;
 		}
 		copp_idx = payload_map.copp_idx[i];
+		if (copp_idx < 0 || copp_idx >= MAX_COPPS_PER_PORT) {
+			ret = -EINVAL;
+			goto fail_cmd;
+		}
 		copps_list[i] = atomic_read(&this_adm.copp.id[port_idx]
 							     [copp_idx]);
 	}
@@ -4340,8 +4439,7 @@ int adm_close(int port_id, int perf_mode, int copp_idx)
 		wake_up(&this_adm.copp.adm_delay_wait[port_idx][copp_idx]);
 	}
 
-	atomic_dec(&this_adm.copp.cnt[port_idx][copp_idx]);
-	if (!(atomic_read(&this_adm.copp.cnt[port_idx][copp_idx]))) {
+	if (atomic_dec_if_positive(&this_adm.copp.cnt[port_idx][copp_idx]) == 0) {
 		copp_id = adm_get_copp_id(port_idx, copp_idx);
 		pr_debug("%s: Closing ADM port_idx:%d copp_idx:%d copp_id:0x%x\n",
 			 __func__, port_idx, copp_idx, copp_id);
@@ -4414,7 +4512,8 @@ int adm_close(int port_id, int perf_mode, int copp_idx)
 			port_idx, copp_idx, close.opcode);
 		if (ret < 0) {
 			pr_err("%s: ADM close failed %d\n", __func__, ret);
-			if (this_adm.tx_port_id == port_id) {
+			if (this_adm.tx_port_id == port_id &&
+			    this_adm.cal_data[cal_index]) {
 				mutex_lock(&this_adm.cal_data[cal_index]->lock);
 				cal_block = cal_utils_get_only_cal_block(
 						this_adm.cal_data[cal_index]);
@@ -4425,7 +4524,8 @@ int adm_close(int port_id, int perf_mode, int copp_idx)
 				}
 				if (result && app_type == 0) {
 					audproc_cal_info = cal_block->cal_info;
-					app_type = audproc_cal_info->app_type;
+					if (audproc_cal_info)
+						app_type = audproc_cal_info->app_type;
 				}
 
 				if (result && ((this_adm.fnn_app_type == app_type) &&
@@ -4488,7 +4588,8 @@ int adm_close(int port_id, int perf_mode, int copp_idx)
 		rtac_remove_adm_device(port_id, copp_id);
 	}
 
-	if (this_adm.tx_port_id == port_id) {
+	if (this_adm.tx_port_id == port_id &&
+	    this_adm.cal_data[cal_index]) {
 		mutex_lock(&this_adm.cal_data[cal_index]->lock);
 		cal_block = cal_utils_get_only_cal_block(
 				this_adm.cal_data[cal_index]);
@@ -4499,7 +4600,8 @@ int adm_close(int port_id, int perf_mode, int copp_idx)
 		}
 		if (result && app_type == 0) {
 			audproc_cal_info = cal_block->cal_info;
-			app_type = audproc_cal_info->app_type;
+			if (audproc_cal_info)
+				app_type = audproc_cal_info->app_type;
 		}
 
 		if (result && ((this_adm.fnn_app_type == app_type) &&
@@ -4568,6 +4670,9 @@ int send_rtac_audvol_cal(void)
 	struct audio_cal_info_audvol *audvol_cal_info = NULL;
 	struct rtac_adm rtac_adm_data;
 
+	if (!this_adm.cal_data[ADM_RTAC_AUDVOL_CAL])
+		return -EINVAL;
+
 	mutex_lock(&this_adm.cal_data[ADM_RTAC_AUDVOL_CAL]->lock);
 
 	cal_block = cal_utils_get_only_cal_block(
@@ -4584,7 +4689,8 @@ int send_rtac_audvol_cal(void)
 	}
 
 	get_rtac_adm_data(&rtac_adm_data);
-	for (; i < rtac_adm_data.num_of_dev; i++) {
+	for (; i < rtac_adm_data.num_of_dev &&
+	       i < ARRAY_SIZE(rtac_adm_data.device); i++) {
 
 		acdb_id = rtac_adm_data.device[i].acdb_dev_id;
 		if (acdb_id == 0)
@@ -4857,8 +4963,8 @@ static int adm_map_cal_data(int32_t cal_type,
 	pr_debug("%s:\n", __func__);
 
 	cal_index = get_cal_type_index(cal_type);
-	if (cal_index < 0) {
-		pr_err("%s: could not get cal index %d!\n",
+	if (cal_index < 0 || cal_block == NULL) {
+		pr_err("%s: could not get cal index %d or cal_block NULL!\n",
 			__func__, cal_index);
 		ret = -EINVAL;
 		goto done;
@@ -5056,6 +5162,9 @@ int adm_set_softvolume(int port_id, int copp_idx,
 	struct audproc_soft_step_volume_params audproc_softvol;
 	struct param_hdr_v3 param_hdr;
 	int rc  = 0;
+
+	if (!softvol_param)
+		return -EINVAL;
 
 	pr_debug("%s: period %d step %d curve %d\n", __func__,
 		 softvol_param->period, softvol_param->step,
@@ -5398,6 +5507,9 @@ int adm_send_calibration(int port_id, int copp_idx, int path, int perf_mode,
 	pr_debug("%s:port_id %d, path %d, perf_mode %d, cal_type %d, size %d\n",
 		 __func__, port_id, path, perf_mode, cal_type, size);
 
+	if (!params || size <= 0)
+		return -EINVAL;
+
 	/* Maps audio_dev_ctrl path definition to ACDB definition */
 	if (get_cal_path(path) != RX_DEVICE) {
 		pr_err("%s: acdb_path %d\n", __func__, path);
@@ -5549,6 +5661,10 @@ int adm_store_cal_data(int port_id, int copp_idx, int path, int perf_mode,
 	struct cal_block_data		*cal_block = NULL;
 	int app_type, acdb_id, port_idx, sample_rate;
 
+	if (cal_index < 0 || cal_index >= ADM_MAX_CAL_TYPES ||
+	    !params || !size)
+		return -EINVAL;
+
 	if (this_adm.cal_data[cal_index] == NULL) {
 		pr_debug("%s: cal_index %d not allocated!\n",
 			__func__, cal_index);
@@ -5626,6 +5742,11 @@ int adm_store_cal_data(int port_id, int copp_idx, int path, int perf_mode,
 	} else {
 		pr_debug("%s: Not valid calibration for dolby topolgy\n",
 			 __func__);
+		rc = -EINVAL;
+		goto unlock;
+	}
+	if (!cal_block->cal_data.kvaddr ||
+	    cal_block->cal_data.size > cal_block->map_data.map_size) {
 		rc = -EINVAL;
 		goto unlock;
 	}
@@ -5886,6 +6007,8 @@ int adm_get_sound_focus(int port_id, int copp_idx,
 
 	pr_debug("%s: Enter, port_id %d, copp_idx %d\n",
 		  __func__, port_id, copp_idx);
+	if (!soundFocusData)
+		return -EINVAL;
 
 	max_param_size = sizeof(struct adm_param_fluence_soundfocus_t) +
 			 sizeof(union param_hdrs);
@@ -6014,6 +6137,8 @@ int adm_get_source_tracking(int port_id, int copp_idx,
 
 	pr_debug("%s: Enter, port_id %d, copp_idx %d\n",
 		  __func__, port_id, copp_idx);
+	if (!sourceTrackingData)
+		return -EINVAL;
 
 	if (!this_adm.sourceTrackingData.memmap.paddr) {
 		/* Allocate and map shared memory for out of band usage */
@@ -6067,6 +6192,13 @@ int adm_get_source_tracking(int port_id, int copp_idx,
 		goto done;
 	}
 
+	if (!this_adm.sourceTrackingData.memmap.kvaddr ||
+	    this_adm.sourceTrackingData.memmap.size <
+	    sizeof(struct param_hdr_v3) +
+	    sizeof(struct adm_param_fluence_sourcetracking_t)) {
+		ret = -EINVAL;
+		goto done;
+	}
 	/* How do we know what the param data was retrieved with for hdr size */
 	source_tracking_params =
 		(struct adm_param_fluence_sourcetracking_t
@@ -6313,8 +6445,8 @@ int __init adm_init(void)
 
 void adm_exit(void)
 {
-	mutex_destroy(&this_adm.adm_apr_lock);
 	if (this_adm.apr)
 		adm_reset_data();
 	adm_delete_cal_data();
+	mutex_destroy(&this_adm.adm_apr_lock);
 }
