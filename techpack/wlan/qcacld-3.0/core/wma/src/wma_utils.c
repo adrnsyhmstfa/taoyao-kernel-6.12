@@ -2057,7 +2057,7 @@ static int wma_unified_link_peer_stats_event_handler(void *handle,
 	peer_stats = param_tlvs->peer_stats;
 	rate_stats = param_tlvs->peer_rate_stats;
 
-	if (!fixed_param || !dp_soc ||
+	if (!fixed_param ||
 	    (fixed_param->num_peers && !peer_stats)) {
 		wma_err("Invalid param_tlvs for Peer Stats");
 		return -EINVAL;
