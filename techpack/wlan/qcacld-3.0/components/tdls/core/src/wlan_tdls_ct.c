@@ -394,7 +394,8 @@ void tdls_update_rx_pkt_cnt(struct wlan_objmgr_vdev *vdev,
 	 * becomes zero in another thread but we are ok as this will not
 	 * lead to any crash.
 	 */
-	valid_mac_entries = tdls_vdev_obj->valid_mac_entries;
+	valid_mac_entries = QDF_MIN(tdls_vdev_obj->valid_mac_entries,
+				    (uint8_t)WLAN_TDLS_CT_TABLE_SIZE);
 	mac_table = tdls_vdev_obj->ct_peer_table;
 
 	for (mac_cnt = 0; mac_cnt < valid_mac_entries; mac_cnt++) {
@@ -447,18 +448,25 @@ void tdls_update_rx_pkt_cnt(struct wlan_objmgr_vdev *vdev,
 	 * we need to reset "mac_cnt" to zero so that at zeroth index we
 	 * add new entry
 	 */
-	valid_mac_entries = tdls_vdev_obj->valid_mac_entries;
-	if (!valid_mac_entries)
-		mac_cnt = 0;
+	valid_mac_entries = QDF_MIN(tdls_vdev_obj->valid_mac_entries,
+				    (uint8_t)WLAN_TDLS_CT_TABLE_SIZE);
+	for (mac_cnt = 0; mac_cnt < valid_mac_entries; mac_cnt++) {
+		if (qdf_mem_cmp(mac_table[mac_cnt].mac_address.bytes,
+		    mac_addr, QDF_MAC_ADDR_SIZE) == 0) {
+			mac_table[mac_cnt].rx_packet_cnt++;
+			qdf_spin_unlock_bh(&tdls_soc_obj->tdls_ct_spinlock);
+			return;
+		}
+	}
 
 	/* If we have more than 8 peers within 30 mins. we will
 	 *  stop tracking till the old entries are removed
 	 */
-	if (mac_cnt < WLAN_TDLS_CT_TABLE_SIZE) {
-		qdf_mem_copy(mac_table[mac_cnt].mac_address.bytes,
+	if (valid_mac_entries < WLAN_TDLS_CT_TABLE_SIZE) {
+		qdf_mem_copy(mac_table[valid_mac_entries].mac_address.bytes,
 		       mac_addr, QDF_MAC_ADDR_SIZE);
-		tdls_vdev_obj->valid_mac_entries = mac_cnt+1;
-		mac_table[mac_cnt].rx_packet_cnt = 1;
+		mac_table[valid_mac_entries].rx_packet_cnt = 1;
+		tdls_vdev_obj->valid_mac_entries = valid_mac_entries + 1;
 	}
 
 	qdf_spin_unlock_bh(&tdls_soc_obj->tdls_ct_spinlock);
@@ -490,7 +498,8 @@ void tdls_update_tx_pkt_cnt(struct wlan_objmgr_vdev *vdev,
 	 * lead to any crash.
 	 */
 	mac_table = tdls_vdev_obj->ct_peer_table;
-	valid_mac_entries = tdls_vdev_obj->valid_mac_entries;
+	valid_mac_entries = QDF_MIN(tdls_vdev_obj->valid_mac_entries,
+				    (uint8_t)WLAN_TDLS_CT_TABLE_SIZE);
 
 	for (mac_cnt = 0; mac_cnt < valid_mac_entries; mac_cnt++) {
 		if (qdf_mem_cmp(mac_table[mac_cnt].mac_address.bytes,
@@ -538,18 +547,25 @@ void tdls_update_tx_pkt_cnt(struct wlan_objmgr_vdev *vdev,
 	 * we need to reset "mac_cnt" to zero so that at zeroth index we
 	 * add new entry
 	 */
-	valid_mac_entries = tdls_vdev_obj->valid_mac_entries;
-	if (!valid_mac_entries)
-		mac_cnt = 0;
+	valid_mac_entries = QDF_MIN(tdls_vdev_obj->valid_mac_entries,
+				    (uint8_t)WLAN_TDLS_CT_TABLE_SIZE);
+	for (mac_cnt = 0; mac_cnt < valid_mac_entries; mac_cnt++) {
+		if (qdf_mem_cmp(mac_table[mac_cnt].mac_address.bytes,
+		    mac_addr, QDF_MAC_ADDR_SIZE) == 0) {
+			mac_table[mac_cnt].tx_packet_cnt++;
+			qdf_spin_unlock_bh(&tdls_soc_obj->tdls_ct_spinlock);
+			return;
+		}
+	}
 
 	/* If we have more than 8 peers within 30 mins. we will
 	 *  stop tracking till the old entries are removed
 	 */
-	if (mac_cnt < WLAN_TDLS_CT_TABLE_SIZE) {
-		qdf_mem_copy(mac_table[mac_cnt].mac_address.bytes,
+	if (valid_mac_entries < WLAN_TDLS_CT_TABLE_SIZE) {
+		qdf_mem_copy(mac_table[valid_mac_entries].mac_address.bytes,
 			mac_addr, QDF_MAC_ADDR_SIZE);
-		mac_table[mac_cnt].tx_packet_cnt = 1;
-		tdls_vdev_obj->valid_mac_entries++;
+		mac_table[valid_mac_entries].tx_packet_cnt = 1;
+		tdls_vdev_obj->valid_mac_entries = valid_mac_entries + 1;
 	}
 
 	qdf_spin_unlock_bh(&tdls_soc_obj->tdls_ct_spinlock);
@@ -617,8 +633,9 @@ tdls_implicit_send_discovery_request(struct tdls_vdev_priv_obj *tdls_vdev_obj)
 
 	tdls_debug("Implicit TDLS, Send Discovery request event");
 
-	tdls_psoc->tdls_event_cb(tdls_psoc->tdls_evt_cb_data,
-				 TDLS_EVENT_DISCOVERY_REQ, &tdls_ind);
+	if (tdls_psoc->tdls_event_cb)
+		tdls_psoc->tdls_event_cb(tdls_psoc->tdls_evt_cb_data,
+					 TDLS_EVENT_DISCOVERY_REQ, &tdls_ind);
 
 	if (!wlan_vdev_mlme_is_mlo_vdev(tdls_vdev_obj->vdev)) {
 		tdls_vdev_obj->discovery_sent_cnt++;
@@ -971,8 +988,13 @@ static void tdls_ct_process_connected_link(
 	     curr_peer->rx_pkt < tdls_vdev->threshold_config.idle_packet_n)) {
 		if (!curr_peer->is_peer_idle_timer_initialised) {
 			struct tdls_conn_info *tdls_info;
+
 			tdls_info = tdls_get_conn_info(tdls_soc,
 						       &curr_peer->peer_mac);
+			if (!tdls_info) {
+				tdls_err("tdls_info is NULL");
+				return;
+			}
 			qdf_mc_timer_init(&curr_peer->peer_idle_timer,
 					  QDF_TIMER_TYPE_SW,
 					  tdls_ct_idle_handler,
