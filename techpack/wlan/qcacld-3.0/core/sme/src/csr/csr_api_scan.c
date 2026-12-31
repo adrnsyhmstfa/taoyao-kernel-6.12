@@ -486,6 +486,11 @@ static void csr_set_cfg_valid_channel_list(struct mac_context *mac,
 	uint8_t i;
 
 	sme_debug("dump valid channel list(NumChannels(%d))", NumChannels);
+	if (NumChannels > CFG_VALID_CHANNEL_LIST_LEN) {
+		sme_err("NumChannels %u exceeds max %u",
+			NumChannels, CFG_VALID_CHANNEL_LIST_LEN);
+		NumChannels = CFG_VALID_CHANNEL_LIST_LEN;
+	}
 	QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_SME, QDF_TRACE_LEVEL_DEBUG,
 			   pchan_freq_list, NumChannels);
 	for (i = 0; i < NumChannels; i++) {
@@ -830,7 +835,9 @@ static QDF_STATUS csr_fill_bss_from_scan_entry(struct mac_context *mac_ctx,
 	csr_fill_neg_crypto_info(bss, &scan_entry->neg_sec_info);
 
 	result_info = &bss->Result;
-	result_info->ssId.length = scan_entry->ssid.length;
+	result_info->ssId.length =
+		QDF_MIN(scan_entry->ssid.length,
+			(uint8_t)sizeof(result_info->ssId.ssId));
 	qdf_mem_copy(result_info->ssId.ssId,
 		scan_entry->ssid.ssid,
 		result_info->ssId.length);
