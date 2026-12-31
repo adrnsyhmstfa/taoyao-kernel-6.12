@@ -582,7 +582,8 @@ static void kgsl_device_snapshot_atomic(struct kgsl_device *device)
 
 snapshot:
 	if (!device->snapshot_memory_atomic.ptr ||
-			device->snapshot_memory_atomic.size < sizeof(*header))
+			device->snapshot_memory_atomic.size <
+			sizeof(struct kgsl_snapshot_header))
 		return;
 
 	/* Allocate memory for the snapshot instance */
