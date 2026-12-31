@@ -285,13 +285,12 @@ static const struct clk_ops clk_rpmh_ops = {
 	.recalc_rate	= clk_rpmh_recalc_rate,
 };
 
-static int clk_rpmh_bcm_send_cmd(struct clk_rpmh *c, bool enable)
+static int __clk_rpmh_bcm_send_cmd(struct clk_rpmh *c, bool enable)
 {
 	struct tcs_cmd cmd = { 0 };
 	u32 cmd_state;
 	int ret = 0;
 
-	mutex_lock(&rpmh_clk_lock);
 	if (enable) {
 		cmd_state = 1;
 		if (c->aggr_state)
@@ -321,6 +320,15 @@ static int clk_rpmh_bcm_send_cmd(struct clk_rpmh *c, bool enable)
 		}
 	}
 
+	return ret;
+}
+
+static int clk_rpmh_bcm_send_cmd(struct clk_rpmh *c, bool enable)
+{
+	int ret;
+
+	mutex_lock(&rpmh_clk_lock);
+	ret = __clk_rpmh_bcm_send_cmd(c, enable);
 	mutex_unlock(&rpmh_clk_lock);
 
 	return ret;
