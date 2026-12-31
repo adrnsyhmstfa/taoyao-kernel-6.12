@@ -756,8 +756,9 @@ static void a6xx_snapshot_shader(struct kgsl_device *device,
 		for (j = 0; j < A6XX_NUM_SHADER_BANKS; j++) {
 			info.block = &a6xx_shader_blocks[i];
 			info.bank = j;
-			info.offset = a6xx_shader_blocks[i].offset +
-				(j * a6xx_shader_blocks[i].sz);
+			info.offset = a6xx_shader_blocks[i].offset + /* COS17_R6_A6XX_SNAP_FIX */
+				(j * a6xx_shader_blocks[i].sz *
+					sizeof(unsigned int));
 
 			/* Shader working/shadow memory */
 			kgsl_snapshot_add_section(device,
@@ -802,7 +803,11 @@ static void a6xx_snapshot_mempool(struct kgsl_device *device,
 	 * Since we set it to 0, patch in the original size so that the data
 	 * is consistent.
 	 */
-	if (buf < snapshot->ptr) {
+	if (snapshot->ptr > buf &&
+		(size_t)(snapshot->ptr - buf) >=
+			sizeof(struct kgsl_snapshot_section_header) +
+			sizeof(struct kgsl_snapshot_indexed_regs) +
+			((0x2000 + 1) * sizeof(unsigned int))) {
 		unsigned int *data;
 
 		/* Skip over the headers */
