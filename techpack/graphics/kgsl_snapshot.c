@@ -218,7 +218,8 @@ int kgsl_snapshot_get_object(struct kgsl_snapshot *snapshot,
 		offset = gpuaddr - entry->memdesc.gpuaddr;
 	}
 
-	if (size + offset > entry->memdesc.size) {
+	if (offset > entry->memdesc.size ||
+			size > entry->memdesc.size - offset) {
 		dev_err(snapshot->device->dev,
 			"snapshot: invalid size for GPU buffer 0x%016llx\n",
 			gpuaddr);
@@ -248,8 +249,10 @@ int kgsl_snapshot_get_object(struct kgsl_snapshot *snapshot,
 
 	obj = kzalloc(sizeof(*obj), GFP_KERNEL);
 
-	if (obj == NULL)
+	if (obj == NULL) { /* COS17_KGSL_SNAPSHOT_OOM_RC_FIX */
+		ret = -ENOMEM;
 		goto err_put;
+	}
 
 	obj->type = type;
 	obj->entry = entry;
@@ -578,12 +581,17 @@ static void kgsl_device_snapshot_atomic(struct kgsl_device *device)
 	}
 
 snapshot:
+	if (!device->snapshot_memory_atomic.ptr ||
+			device->snapshot_memory_atomic.size < sizeof(*header))
+		return;
+
 	/* Allocate memory for the snapshot instance */
 	snapshot = kzalloc(sizeof(*snapshot), GFP_ATOMIC);
 	if (snapshot == NULL)
 		return;
 
 	device->snapshot_atomic = true;
+	snapshot->device = device;
 	INIT_LIST_HEAD(&snapshot->obj_list);
 	INIT_LIST_HEAD(&snapshot->cp_list);
 
@@ -685,6 +693,7 @@ void kgsl_device_snapshot(struct kgsl_device *device,
 	if (snapshot == NULL)
 		return;
 
+	snapshot->device = device;
 	init_completion(&snapshot->dump_gate);
 	INIT_LIST_HEAD(&snapshot->obj_list);
 	INIT_LIST_HEAD(&snapshot->cp_list);
