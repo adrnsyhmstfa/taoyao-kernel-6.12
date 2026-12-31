@@ -384,9 +384,10 @@ fail_async_prod:
 fail_sync_cons:
 	ipa_teardown_sys_pipe(ipa_dma_ctx_t->ipa_dma_sync_prod_hdl);
 fail_sync_prod:
-	dma_free_coherent(ipa3_ctx->pdev, IPA_DMA_DUMMY_BUFF_SZ * 4,
-		ipa_dma_ctx_t->ipa_dma_dummy_src_sync.base,
-		ipa_dma_ctx_t->ipa_dma_dummy_src_sync.phys_base);
+	if (ipa_dma_ctx_t->ipa_dma_dummy_src_sync.base) /* COS17_R4_IPA_DMA_FIX */
+		dma_free_coherent(ipa3_ctx->pdev, IPA_DMA_DUMMY_BUFF_SZ * 4,
+			ipa_dma_ctx_t->ipa_dma_dummy_src_sync.base,
+			ipa_dma_ctx_t->ipa_dma_dummy_src_sync.phys_base);
 fail_alloc_dummy:
 	kmem_cache_destroy(ipa_dma_ctx_t->ipa_dma_xfer_wrapper_cache);
 fail_mem_ctrl:
@@ -941,6 +942,8 @@ int ipa_dma_async_memcpy(u64 dest, u64 src, int len,
 
 fail_send:
 	list_del(&xfer_descr->link);
+	if (cons_sys->len > 0)
+		cons_sys->len--;
 	spin_unlock_irqrestore(&ipa3_dma_ctx->async_lock, flags);
 	kmem_cache_free(ipa3_dma_ctx->ipa_dma_xfer_wrapper_cache, xfer_descr);
 fail_mem_alloc:
@@ -1066,9 +1069,10 @@ void ipa_dma_destroy(void)
 
 	ipa3_dma_debugfs_destroy();
 	kmem_cache_destroy(ipa3_dma_ctx->ipa_dma_xfer_wrapper_cache);
-	dma_free_coherent(ipa3_ctx->pdev, IPA_DMA_DUMMY_BUFF_SZ * 4,
-		ipa3_dma_ctx->ipa_dma_dummy_src_sync.base,
-		ipa3_dma_ctx->ipa_dma_dummy_src_sync.phys_base);
+	if (ipa3_dma_ctx->ipa_dma_dummy_src_sync.base)
+		dma_free_coherent(ipa3_ctx->pdev, IPA_DMA_DUMMY_BUFF_SZ * 4,
+			ipa3_dma_ctx->ipa_dma_dummy_src_sync.base,
+			ipa3_dma_ctx->ipa_dma_dummy_src_sync.phys_base);
 	kfree(ipa3_dma_ctx);
 	ipa3_dma_ctx = NULL;
 
@@ -1105,8 +1109,14 @@ void ipa3_dma_async_memcpy_notify_cb(void *priv
 		return;
 	}
 	sys = ipa3_ctx->ep[ep_idx].sys;
+	if (!ipa3_dma_ctx || !sys)
+		return;
 
 	spin_lock_irqsave(&ipa3_dma_ctx->async_lock, flags);
+	if (list_empty(&sys->head_desc_list)) {
+		spin_unlock_irqrestore(&ipa3_dma_ctx->async_lock, flags);
+		return;
+	}
 	xfer_descr_expected = list_first_entry(&sys->head_desc_list,
 				 struct ipa3_dma_xfer_wrapper, link);
 	list_del(&xfer_descr_expected->link);
@@ -1200,6 +1210,8 @@ static ssize_t ipa3_dma_debugfs_reset_statistics(struct file *file,
 	if (ret)
 		return ret;
 
+	if (!ipa3_dma_ctx)
+		return -ENODEV;
 	switch (in_num) {
 	case 0:
 		if (ipa3_dma_work_pending())
