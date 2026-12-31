@@ -299,6 +299,7 @@ static void hdd_wmm_free_context(struct hdd_wmm_qos_context *qos_context)
 
 	hdd_debug("Entered, context %pK", qos_context);
 
+	/* COS17_R7_W2_HDD_WMM_FIX */
 	if (unlikely((!qos_context) ||
 		     (HDD_WMM_CTX_MAGIC != qos_context->magic))) {
 		/* must have been freed in another thread */
@@ -309,6 +310,11 @@ static void hdd_wmm_free_context(struct hdd_wmm_qos_context *qos_context)
 
 	/* take the mutex since we're manipulating the context list */
 	mutex_lock(&adapter->hdd_wmm_status.mutex);
+
+	if (unlikely(HDD_WMM_CTX_MAGIC != qos_context->magic)) {
+		mutex_unlock(&adapter->hdd_wmm_status.mutex);
+		return;
+	}
 
 	/* make sure nobody thinks this is a valid context */
 	qos_context->magic = 0;
@@ -321,7 +327,24 @@ static void hdd_wmm_free_context(struct hdd_wmm_qos_context *qos_context)
 
 	/* reclaim memory */
 	qdf_mem_free(qos_context);
+}
 
+static void hdd_wmm_set_context_status(struct hdd_adapter *adapter,
+				       struct hdd_wmm_qos_context *target,
+				       hdd_wlan_wmm_status_e status)
+{
+	struct hdd_wmm_qos_context *qos_context;
+
+	mutex_lock(&adapter->hdd_wmm_status.mutex);
+	list_for_each_entry(qos_context,
+			    &adapter->hdd_wmm_status.context_list, node) {
+		if (qos_context == target &&
+		    qos_context->magic == HDD_WMM_CTX_MAGIC) {
+			qos_context->status = status;
+			break;
+		}
+	}
+	mutex_unlock(&adapter->hdd_wmm_status.mutex);
 }
 
 #ifndef WLAN_MDM_CODE_REDUCTION_OPT
@@ -1063,8 +1086,8 @@ int hdd_wmmps_helper(struct hdd_adapter *adapter, uint8_t *ptr)
 		hdd_err("adapter is NULL");
 		return -EINVAL;
 	}
-	if (!ptr) {
-		hdd_err("ptr is NULL");
+	if (!ptr || strlen(ptr) < 10) {
+		hdd_err("ptr is NULL or too short");
 		return -EINVAL;
 	}
 	/* convert ASCII to integer */
@@ -1106,8 +1129,11 @@ static void __hdd_wmm_do_implicit_qos(struct hdd_wmm_qos_context *qos_context)
 	adapter = qos_context->adapter;
 
 	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
-	if (wlan_hdd_validate_context(hdd_ctx))
+	if (wlan_hdd_validate_context(hdd_ctx)) {
+		qos_context->magic = 0;
+		qdf_mem_free(qos_context);
 		return;
+	}
 
 	mac_handle = hdd_ctx->mac_handle;
 
@@ -1530,8 +1556,11 @@ static void hdd_wmm_do_implicit_qos(struct work_struct *work)
 		return;
 	}
 
-	if (osif_vdev_sync_op_start(qos_ctx->adapter->dev, &vdev_sync))
+	if (osif_vdev_sync_op_start(qos_ctx->adapter->dev, &vdev_sync)) {
+		qos_ctx->magic = 0;
+		qdf_mem_free(qos_ctx);
 		return;
+	}
 
 	__hdd_wmm_do_implicit_qos(qos_ctx);
 
@@ -1746,18 +1775,25 @@ QDF_STATUS hdd_wmm_adapter_close(struct hdd_adapter *adapter)
 	hdd_enter();
 
 	/* free any context records that we still have linked */
-	while (!list_empty(&adapter->hdd_wmm_status.context_list)) {
+	while (1) {
+		mutex_lock(&adapter->hdd_wmm_status.mutex);
+		if (list_empty(&adapter->hdd_wmm_status.context_list)) {
+			mutex_unlock(&adapter->hdd_wmm_status.mutex);
+			break;
+		}
 		qos_context =
 			list_first_entry(&adapter->hdd_wmm_status.context_list,
 					 struct hdd_wmm_qos_context, node);
+		qos_context->magic = 0;
+		list_del(&qos_context->node);
+		mutex_unlock(&adapter->hdd_wmm_status.mutex);
 
 		hdd_wmm_disable_inactivity_timer(qos_context);
 
-		if (qos_context->handle == HDD_WMM_HANDLE_IMPLICIT
-			&& qos_context->magic == HDD_WMM_CTX_MAGIC)
+		if (qos_context->handle == HDD_WMM_HANDLE_IMPLICIT)
 			cds_flush_work(&qos_context->implicit_qos_work);
 
-		hdd_wmm_free_context(qos_context);
+		qdf_mem_free(qos_context);
 	}
 
 	return QDF_STATUS_SUCCESS;
@@ -2840,10 +2876,7 @@ hdd_wlan_wmm_status_e hdd_wmm_addts(struct hdd_adapter *adapter,
 		}
 
 		/* we were successful, save the status */
-		mutex_lock(&adapter->hdd_wmm_status.mutex);
-		if (qos_context->magic == HDD_WMM_CTX_MAGIC)
-			qos_context->status = status;
-		mutex_unlock(&adapter->hdd_wmm_status.mutex);
+		hdd_wmm_set_context_status(adapter, qos_context, status);
 
 		return status;
 	}
@@ -2936,10 +2969,7 @@ hdd_wlan_wmm_status_e hdd_wmm_addts(struct hdd_adapter *adapter,
 #endif
 
 	/* we were successful, save the status */
-	mutex_lock(&adapter->hdd_wmm_status.mutex);
-	if (qos_context->magic == HDD_WMM_CTX_MAGIC)
-		qos_context->status = status;
-	mutex_unlock(&adapter->hdd_wmm_status.mutex);
+	hdd_wmm_set_context_status(adapter, qos_context, status);
 
 	return status;
 }
@@ -3047,10 +3077,7 @@ hdd_wlan_wmm_status_e hdd_wmm_delts(struct hdd_adapter *adapter,
 	}
 
 #endif
-	mutex_lock(&adapter->hdd_wmm_status.mutex);
-	if (qos_context->magic == HDD_WMM_CTX_MAGIC)
-		qos_context->status = status;
-	mutex_unlock(&adapter->hdd_wmm_status.mutex);
+	hdd_wmm_set_context_status(adapter, qos_context, status);
 
 	return status;
 }
