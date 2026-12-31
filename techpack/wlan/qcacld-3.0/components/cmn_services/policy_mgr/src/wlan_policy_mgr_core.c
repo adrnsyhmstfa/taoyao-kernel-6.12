@@ -294,8 +294,9 @@ int8_t policy_mgr_get_matching_hw_mode_index(
 	int8_t found = -EINVAL;
 	struct policy_mgr_psoc_priv_obj *pm_ctx;
 
+	/* COS17_R7_W5_POLICY_MGR_CORE_FIX */
 	pm_ctx = policy_mgr_get_context(psoc);
-	if (!pm_ctx) {
+	if (!pm_ctx || !pm_ctx->hw_mode.hw_mode_list) {
 		policy_mgr_err("Invalid Context");
 		return found;
 	}
@@ -411,11 +412,11 @@ QDF_STATUS policy_mgr_get_hw_mode_from_idx(
 	uint32_t i, hw_mode_id;
 
 	pm_ctx = policy_mgr_get_context(psoc);
-	if (!pm_ctx) {
+	if (!pm_ctx || !hw_mode) {
 		policy_mgr_err("Invalid Context");
 		return QDF_STATUS_E_FAILURE;
 	}
-	if (!pm_ctx->num_dbs_hw_modes) {
+	if (!pm_ctx->num_dbs_hw_modes || !pm_ctx->hw_mode.hw_mode_list) {
 		policy_mgr_err("No dbs hw modes available");
 		return QDF_STATUS_E_FAILURE;
 	}
@@ -2125,8 +2126,8 @@ QDF_STATUS policy_mgr_set_pcl(struct wlan_objmgr_psoc *psoc,
 	struct set_pcl_req *req_msg;
 	uint32_t i;
 
-	if (!msg) {
-		policy_mgr_err("msg is NULL");
+	if (!msg || msg->pcl_len > NUM_CHANNELS) {
+		policy_mgr_err("msg is NULL or invalid pcl_len");
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -3347,8 +3348,8 @@ QDF_STATUS policy_mgr_get_channel_list(struct wlan_objmgr_psoc *psoc,
 		return status;
 	}
 
-	if ((!pcl_channels) || (!len)) {
-		policy_mgr_err("pcl_channels or len is NULL");
+	if ((!pcl_channels) || (!pcl_weights) || (!len)) {
+		policy_mgr_err("pcl_channels, pcl_weights or len is NULL");
 		return status;
 	}
 
@@ -3389,7 +3390,7 @@ QDF_STATUS policy_mgr_get_channel_list(struct wlan_objmgr_psoc *psoc,
 	num_channels = QDF_MIN(num_channels, NUM_CHANNELS);
 
 	/* Let's divide the list in 2.4 & 5 Ghz lists */
-	for (i = 0; i < num_channels; i++) {
+	for (i = 0; i < num_channels && i < NUM_CHANNELS; i++) {
 		if (wlan_reg_is_24ghz_ch_freq(channel_list[i])) {
 			channel_list_24[chan_index_24++] = channel_list[i];
 		} else if (wlan_reg_is_5ghz_ch_freq(channel_list[i])) {
@@ -5529,6 +5530,10 @@ QDF_STATUS policy_mgr_nss_update(struct wlan_objmgr_psoc *psoc,
 	pm_ctx = policy_mgr_get_context(psoc);
 	if (!pm_ctx) {
 		policy_mgr_err("Invalid Context");
+		return status;
+	}
+	if (!pm_ctx->sme_cbacks.sme_nss_update_request) {
+		policy_mgr_err("sme_nss_update_request is NULL");
 		return status;
 	}
 	if (next_action == PM_DBS2 && band == POLICY_MGR_BAND_5)
