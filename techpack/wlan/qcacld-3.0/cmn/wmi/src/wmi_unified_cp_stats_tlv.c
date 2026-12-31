@@ -142,6 +142,9 @@ static void wmi_twt_extract_stats_struct(void *tag_buf,
 {
 	struct twt_infra_cp_stats_event *twt_params;
 
+	if (!params || !params->twt_infra_cp_stats) /* COS17_R3_WMI_CP_STATS_TLV_FIX */
+		return;
+
 	twt_params = params->twt_infra_cp_stats +
 		     params->num_twt_infra_cp_stats;
 
