@@ -91,13 +91,26 @@ QDF_STATUS disa_core_encrypt_decrypt_req(struct wlan_objmgr_psoc *psoc,
 		return status;
 	}
 
+	/* COS17_R7_W6_DISA_MAIN_FIX */
 	status = disa_psoc_get_ref(psoc);
 	if (status != QDF_STATUS_SUCCESS) {
 		disa_err("DISA cannot get the reference out of psoc");
+		qdf_spin_lock_bh(&disa_ctx->lock);
+		disa_ctx->callback = NULL;
+		disa_ctx->callback_context = NULL;
+		disa_ctx->request_active = false;
+		qdf_spin_unlock_bh(&disa_ctx->lock);
 		return status;
 	}
 
 	status = tgt_disa_encrypt_decrypt_req(psoc, req);
+	if (status != QDF_STATUS_SUCCESS) {
+		qdf_spin_lock_bh(&disa_ctx->lock);
+		disa_ctx->callback = NULL;
+		disa_ctx->callback_context = NULL;
+		disa_ctx->request_active = false;
+		qdf_spin_unlock_bh(&disa_ctx->lock);
+	}
 	disa_psoc_put_ref(psoc);
 
 	DISA_EXIT();
