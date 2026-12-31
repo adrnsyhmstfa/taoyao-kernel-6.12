@@ -116,7 +116,7 @@ spectral_control_cmn(struct wlan_objmgr_pdev *pdev,
 {
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
 	int temp_debug;
-	struct spectral_config sp_out;
+	struct spectral_config sp_out = { 0 }; /* COS17_R3_SPECTRAL_COMMON_FIX */
 	struct spectral_config *sp_in;
 	struct spectral_config *spectralparams;
 	struct spectral_context *sc;
@@ -379,7 +379,9 @@ spectral_control_cmn(struct wlan_objmgr_pdev *pdev,
 		break;
 
 	case SPECTRAL_GET_CONFIG:
-		sc->sptrlc_get_spectral_config(pdev, &sp_out, smode);
+		ret = sc->sptrlc_get_spectral_config(pdev, &sp_out, smode);
+		if (QDF_IS_STATUS_ERROR(ret))
+			goto bad;
 		spectralparams = &sscan_req->config_req.sscan_config;
 		spectralparams->ss_fft_period = sp_out.ss_fft_period;
 		spectralparams->ss_period = sp_out.ss_period;
