@@ -76,13 +76,14 @@ QDF_STATUS pmo_tgt_send_ra_filter_req(struct wlan_objmgr_vdev *vdev)
 	pmo_debug("send RA rate limit [%d] to fw vdev = %d",
 		 ra_interval, vdev_id);
 
-	default_pattern = pmo_get_and_increment_wow_default_ptrn(vdev_ctx);
+	/* COS17_R7_W5_PMO_TGT_STATIC_CFG_FIX */
 	pmo_tx_ops = GET_PMO_TX_OPS_FROM_PSOC(psoc);
 	if (!pmo_tx_ops.send_ra_filter_req) {
 		pmo_err("send_ra_filter_cmd is null");
 		status = QDF_STATUS_E_INVAL;
 		goto out;
 	}
+	default_pattern = pmo_get_and_increment_wow_default_ptrn(vdev_ctx);
 
 	status = pmo_tx_ops.send_ra_filter_req(
 			vdev, default_pattern, ra_interval);
