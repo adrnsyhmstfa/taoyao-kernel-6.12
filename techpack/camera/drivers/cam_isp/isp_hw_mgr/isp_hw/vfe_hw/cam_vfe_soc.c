@@ -191,8 +191,6 @@ int cam_vfe_init_soc_resources(struct cam_hw_soc_info *soc_info,
 release_soc:
 	cam_soc_util_release_platform_resource(soc_info);
 free_soc_private:
-	if (soc_private->dsp_clk_index != -1 && soc_private->dsp_clk)
-		cam_soc_util_clk_put(&soc_private->dsp_clk);
 	soc_info->soc_private = NULL;
 	kfree(soc_private);
 
