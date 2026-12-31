@@ -176,6 +176,15 @@ static int qcom_llcc_event_init(struct perf_event *event)
 {
 	u64 config = event->attr.config;
 
+	/* Allow PERF_TYPE_RAW for arm-memlat-mon.c kernel counters. */
+	if (event->attr.type != event->pmu->type &&
+	    event->attr.type != PERF_TYPE_RAW)
+		return -ENOENT;
+
+	if (event->cpu < 0 || event->cpu >= NUM_COUNTERS ||
+	    event->cpu >= CLEAR_POS)
+		return -EINVAL;
+
 	if (config == LLCC_RD_EV) {
 		event->hw.config_base = event->attr.config;
 		return 0;
@@ -404,6 +413,7 @@ static struct platform_driver qcom_llcc_pmu_driver = {
 		.suppress_bind_attrs = true,
 	},
 	.probe = qcom_llcc_pmu_probe,
+	.remove = qcom_llcc_pmu_remove,
 };
 module_platform_driver(qcom_llcc_pmu_driver);
 
