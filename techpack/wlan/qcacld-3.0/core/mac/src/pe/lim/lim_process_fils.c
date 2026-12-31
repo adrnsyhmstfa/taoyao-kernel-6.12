@@ -356,7 +356,11 @@ static uint32_t lim_process_fils_eap_tlv(struct pe_session *pe_session,
 		}
 
 		switch (tlv->type) {
+		/* COS17_R7_W3_LIM_FILS_FIX */
 		case SIR_FILS_EAP_TLV_KEYNAME_NAI:
+			if (!tlv->length)
+				return 0;
+			qdf_mem_free(auth_info->keyname);
 			auth_info->keyname = qdf_mem_malloc(tlv->length);
 			if (!auth_info->keyname)
 				return 0;
@@ -368,18 +372,25 @@ static uint32_t lim_process_fils_eap_tlv(struct pe_session *pe_session,
 			wrapped_data += (tlv->length + 2);
 			break;
 		case SIR_FILS_EAP_TLV_R_RK_LIFETIME:
+			if (tlv->length < sizeof(uint32_t))
+				return 0;
 			/* TODO check this */
 			auth_info->r_rk_lifetime = lim_get_u32(tlv->data);
 			data_len -= (tlv->length + 2);
 			wrapped_data += (tlv->length + 2);
 			break;
 		case SIR_FILS_EAP_TLV_R_MSK_LIFETIME:
+			if (tlv->length < sizeof(uint32_t))
+				return 0;
 			/* TODO check this */
 			auth_info->r_msk_lifetime = lim_get_u32(tlv->data);
 			data_len -= (tlv->length + 2);
 			wrapped_data += (tlv->length + 2);
 			break;
 		case SIR_FILS_EAP_TLV_DOMAIN_NAME:
+			if (!tlv->length)
+				return 0;
+			qdf_mem_free(auth_info->domain_name);
 			auth_info->domain_name = qdf_mem_malloc(tlv->length);
 			if (!auth_info->domain_name)
 				return 0;
@@ -1071,6 +1082,10 @@ static QDF_STATUS lim_process_auth_wrapped_data(struct pe_session *pe_session,
 	/* Parse attached TLVs */
 	new_len = lim_process_fils_eap_tlv(pe_session,
 				wrapped_data, remaining_len);
+	if (!new_len || new_len > remaining_len) {
+		pe_err("invalid wrapped data remaining len %u", new_len);
+		return QDF_STATUS_E_FAILURE;
+	}
 
 	wrapped_data += remaining_len - new_len;
 	remaining_len = new_len;
@@ -1080,18 +1095,19 @@ static QDF_STATUS lim_process_auth_wrapped_data(struct pe_session *pe_session,
 	remaining_len--;
 
 	auth_tag_len = lim_get_auth_tag_len(crypto);
-	input_len[0] -= auth_tag_len;
-	/* if we have auth tag remaining */
-	if (remaining_len == auth_tag_len) {
-		qdf_get_hmac_hash(HMAC_SHA256_CRYPTO_TYPE,
-				fils_info->fils_rik,
-				fils_info->fils_rik_len,
-				SINGLE_ELEMENT_HASH_CNT,
-				input_data, input_len, hash);
-	} else {
-		pe_err("invalid remaining len %d",
-			remaining_len);
+	if (auth_tag_len <= 0 || auth_tag_len > (int)sizeof(hash) ||
+	    remaining_len != (uint32_t)auth_tag_len ||
+	    input_len[0] < (uint32_t)auth_tag_len) {
+		pe_err("invalid auth_tag_len %d remaining %u",
+		       auth_tag_len, remaining_len);
+		return QDF_STATUS_E_FAILURE;
 	}
+	input_len[0] -= (uint32_t)auth_tag_len;
+	qdf_get_hmac_hash(HMAC_SHA256_CRYPTO_TYPE,
+			  fils_info->fils_rik,
+			  fils_info->fils_rik_len,
+			  SINGLE_ELEMENT_HASH_CNT,
+			  input_data, input_len, hash);
 	if (qdf_mem_cmp(wrapped_data, hash, auth_tag_len)) {
 		pe_err("integratity check failed for auth, crypto %d",
 			crypto);
@@ -2003,6 +2019,7 @@ void lim_update_fils_config(struct mac_context *mac_ctx,
 			qdf_mem_malloc(fils_info->r_rk_length);
 		if (!pe_fils_info->fils_rrk) {
 			qdf_mem_free(pe_fils_info->keyname_nai_data);
+			pe_fils_info->keyname_nai_data = NULL;
 			return;
 		}
 
@@ -2245,7 +2262,9 @@ static QDF_STATUS lim_parse_kde_elements(struct mac_context *mac_ctx,
 
 			switch (data_type) {
 			case DATA_TYPE_GTK:
-				if (data_len < GTK_OFFSET) {
+				if (data_len < GTK_OFFSET ||
+				    (data_len - GTK_OFFSET) >
+				    sizeof(fils_info->gtk)) {
 					pe_err("Invalid KDE data_len %d",
 						data_len);
 					return QDF_STATUS_E_FAILURE;
@@ -2257,7 +2276,9 @@ static QDF_STATUS lim_parse_kde_elements(struct mac_context *mac_ctx,
 				break;
 
 			case DATA_TYPE_IGTK:
-				if (data_len < IGTK_OFFSET) {
+				if (data_len < IGTK_OFFSET ||
+				    (data_len - IGTK_OFFSET) >
+				    sizeof(fils_info->igtk)) {
 					pe_err("Invalid KDE data_len %d",
 						data_len);
 					return QDF_STATUS_E_FAILURE;
@@ -2303,6 +2324,7 @@ void lim_update_fils_hlp_data(struct qdf_mac_addr *hlp_frm_src_mac,
 
 	if (frm_hlp_data && frm_hlp_len) {
 		qdf_mem_free(pe_fils_info->hlp_data);
+		pe_fils_info->hlp_data_len = 0;
 		pe_fils_info->hlp_data = qdf_mem_malloc(frm_hlp_len);
 		if (!pe_fils_info->hlp_data)
 			return;
@@ -2620,6 +2642,11 @@ QDF_STATUS aead_encrypt_assoc_req(struct mac_context *mac_ctx,
 	 * data is the packet data after MAC header till
 	 * FILS session IE(inclusive)
 	 */
+	if (*frm_len < FIXED_PARAM_OFFSET_ASSOC_REQ) {
+		pe_err("Invalid assoc req payload len %u", *frm_len);
+		return QDF_STATUS_E_FAILURE;
+	}
+
 	data = frm + sizeof(tSirMacMgmtHdr);
 
 	/*
@@ -2841,8 +2868,8 @@ QDF_STATUS aead_decrypt_assoc_rsp(struct mac_context *mac_ctx,
 	uint8_t *fils_ies;
 	struct pe_fils_session *fils_info = session->fils_info;
 
-	if (*n_frame < FIXED_PARAM_OFFSET_ASSOC_RSP) {
-		pe_debug("payload len is less than ASSOC RES offset");
+	if (!fils_info || *n_frame < FIXED_PARAM_OFFSET_ASSOC_RSP) {
+		pe_debug("invalid fils_info or payload len");
 		return QDF_STATUS_E_FAILURE;
 	}
 
