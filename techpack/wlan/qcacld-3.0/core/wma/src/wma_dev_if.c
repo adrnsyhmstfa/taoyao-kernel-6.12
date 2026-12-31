@@ -4114,7 +4114,12 @@ int wma_peer_create_confirm_handler(void *handle, uint8_t *evt_param_info,
 		return -EINVAL;
 	}
 
+	/* COS17_R7_W4_WMA_DEV_IF_FIX */
 	peer_create_rsp = param_buf->fixed_param;
+	if (!peer_create_rsp) {
+		wma_err("Invalid peer create conf fixed param");
+		return -EINVAL;
+	}
 
 	WMI_MAC_ADDR_TO_CHAR_ARRAY(&peer_create_rsp->peer_macaddr,
 				   peer_mac.bytes);
@@ -7227,13 +7232,24 @@ void wma_set_vdev_intrabss_fwd(tp_wma_handle wma_handle,
 				      tpDisableIntraBssFwd pdis_intra_fwd)
 {
 	struct wlan_objmgr_vdev *vdev;
+	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+
+	if (!wma_handle || !pdis_intra_fwd ||
+	    pdis_intra_fwd->sessionId >= wma_handle->max_bssid || !soc) {
+		wma_err("Invalid intra_fwd args");
+		return;
+	}
 
 	wma_debug("intra_fwd:vdev(%d) intrabss_dis=%s",
 		 pdis_intra_fwd->sessionId,
 		 (pdis_intra_fwd->disableintrabssfwd ? "true" : "false"));
 
 	vdev = wma_handle->interfaces[pdis_intra_fwd->sessionId].vdev;
-	cdp_cfg_vdev_rx_set_intrabss_fwd(cds_get_context(QDF_MODULE_ID_SOC),
+	if (!vdev) {
+		wma_err("vdev is NULL for vdev_%d", pdis_intra_fwd->sessionId);
+		return;
+	}
+	cdp_cfg_vdev_rx_set_intrabss_fwd(soc,
 					 pdis_intra_fwd->sessionId,
 					 pdis_intra_fwd->disableintrabssfwd);
 }
