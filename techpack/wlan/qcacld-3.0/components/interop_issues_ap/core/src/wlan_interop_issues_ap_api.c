@@ -132,9 +132,10 @@ QDF_STATUS wlan_interop_issues_ap_init(void)
 			WLAN_UMAC_COMP_INTEROP_ISSUES_AP,
 			interop_issues_ap_psoc_obj_destroyed_notification,
 			NULL);
+	/* COS17_R7_W6_INTEROP_AP_API_FIX */
 	if (QDF_IS_STATUS_ERROR(status)) {
 		interop_issues_ap_err("register destroy handler failed");
-		status = wlan_objmgr_unregister_psoc_create_handler(
+		wlan_objmgr_unregister_psoc_create_handler(
 				WLAN_UMAC_COMP_INTEROP_ISSUES_AP,
 				interop_issues_ap_psoc_obj_created_notification,
 				NULL);
