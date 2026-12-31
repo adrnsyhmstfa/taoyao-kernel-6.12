@@ -33,7 +33,8 @@
 #include <linux/limits.h>
 #include <wlan_hdd_object_manager.h>
 
-#define SET_BIT(value, mask) ((value) |= (1 << (mask)))
+/* COS17_R7_W1_BCN_RECV_FIX */
+#define SET_BIT(value, mask) ((value) |= (1U << (mask)))
 
 #define BOOTTIME QCA_WLAN_VENDOR_ATTR_BEACON_REPORTING_BOOTTIME_WHEN_RECEIVED
 
@@ -135,7 +136,7 @@ static QDF_STATUS hdd_send_bcn_recv_info(hdd_handle_t hdd_handle,
 	enum qca_nl80211_vendor_subcmds_index index =
 		QCA_NL80211_VENDOR_SUBCMD_BEACON_REPORTING_INDEX;
 
-	if (wlan_hdd_validate_context(hdd_ctx))
+	if (wlan_hdd_validate_context(hdd_ctx) || !beacon_report)
 		return QDF_STATUS_E_FAILURE;
 
 	data_len = get_beacon_report_data_len(beacon_report);
@@ -217,6 +218,8 @@ static int hdd_handle_beacon_reporting_start_op(struct hdd_context *hdd_ctx,
 					hdd_beacon_recv_pause_indication);
 		if (QDF_IS_STATUS_ERROR(qdf_status)) {
 			hdd_err("pause_ind_cb reg failed = %d", qdf_status);
+			sme_register_bcn_report_pe_cb(hdd_ctx->mac_handle,
+						      NULL);
 			errno = qdf_status_to_os_return(qdf_status);
 			return errno;
 		}
@@ -425,6 +428,7 @@ static int __wlan_hdd_cfg80211_bcn_rcv_op(struct wiphy *wiphy,
 		break;
 	default:
 		hdd_debug("Invalid bcn report type %d", bcn_report);
+		errno = -EINVAL;
 	}
 
 	return errno;
