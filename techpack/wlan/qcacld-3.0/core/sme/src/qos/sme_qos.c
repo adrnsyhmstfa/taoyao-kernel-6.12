@@ -3184,9 +3184,10 @@ static void sme_qos_fill_aggr_info(int ac_id, int ts_id,
 		session->ac_info[ac_id].addTsRsp[ts_id].rsp.lleTspecPresent;
 	msg->aggrInfo.aggrAddTsInfo[ac_id].numTclas =
 		session->ac_info[ac_id].addTsRsp[ts_id].rsp.numTclas;
+	/* COS17_R7_W4_SME_QOS_FIX */
 	qdf_mem_copy(msg->aggrInfo.aggrAddTsInfo[ac_id].tclasInfo,
 		     session->ac_info[ac_id].addTsRsp[ts_id].rsp.tclasInfo,
-		     SIR_MAC_TCLASIE_MAXNUM);
+		     sizeof(msg->aggrInfo.aggrAddTsInfo[ac_id].tclasInfo));
 	msg->aggrInfo.aggrAddTsInfo[ac_id].tclasProc =
 		session->ac_info[ac_id].addTsRsp[ts_id].rsp.tclasProc;
 	msg->aggrInfo.aggrAddTsInfo[ac_id].tclasProcPresent =
@@ -3226,7 +3227,12 @@ static QDF_STATUS sme_qos_ft_aggr_qos_req(struct mac_context *mac_ctx, uint8_t
 
 	sme_debug("invoked on session %d", session_id);
 
+	if (session_id >= WLAN_MAX_VDEVS || !sme_qos_cb.sessionInfo)
+		return QDF_STATUS_E_INVAL;
+
 	session = &sme_qos_cb.sessionInfo[session_id];
+	if (!session->assocInfo.bss_desc)
+		return QDF_STATUS_E_INVAL;
 
 	aggr_req = qdf_mem_malloc(sizeof(tSirAggrQosReq));
 	if (!aggr_req)
@@ -3614,11 +3620,11 @@ void sme_send_mscs_action_frame(uint8_t vdev_id)
 	struct scheduler_msg msg = {0};
 	QDF_STATUS qdf_status;
 
-	qos_session = &sme_qos_cb.sessionInfo[vdev_id];
-	if (!qos_session) {
-		sme_debug("qos_session is NULL");
+	if (vdev_id >= WLAN_MAX_VDEVS || !sme_qos_cb.sessionInfo) {
+		sme_debug("qos_session is NULL or invalid vdev_id %u", vdev_id);
 		return;
 	}
+	qos_session = &sme_qos_cb.sessionInfo[vdev_id];
 	mscs_req = qdf_mem_malloc(sizeof(*mscs_req));
 	if (!mscs_req)
 		return;
