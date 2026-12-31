@@ -3545,7 +3545,6 @@ static void lim_tdls_update_hash_node_info(struct mac_context *mac,
 	tDot11fIEHTCaps htCap = {0,};
 	tDot11fIEHTCaps *htCaps;
 	tDot11fIEVHTCaps *pVhtCaps = NULL;
-	tDot11fIEVHTCaps *pVhtCaps_txbf = NULL;
 	tDot11fIEVHTCaps vhtCap;
 	uint8_t cbMode, selfDot11Mode;
 	bool wide_band_peer = false;
@@ -3693,12 +3692,17 @@ static void lim_tdls_update_hash_node_info(struct mac_context *mac,
 
 		sta->vhtLdpcCapable = pVhtCaps->ldpcCodingCap;
 		sta->vhtBeamFormerCapable = 0;
-		pVhtCaps_txbf = (tDot11fIEVHTCaps *) (&add_sta_req->vht_cap);
-		pVhtCaps_txbf->suBeamformeeCap = 0;
-		pVhtCaps_txbf->suBeamFormerCap = 0;
-		pVhtCaps_txbf->muBeamformerCap = 0;
-		pVhtCaps_txbf->muBeamformeeCap = 0;
-		sta->vht_caps = add_sta_req->vht_cap.vht_capinfo;
+		{
+			tSirMacVHTCapabilityInfo *vht_cap_txbf =
+				(tSirMacVHTCapabilityInfo *)
+				&add_sta_req->vht_cap.vht_capinfo;
+
+			vht_cap_txbf->suBeamformeeCap = 0;
+			vht_cap_txbf->suBeamFormerCap = 0;
+			vht_cap_txbf->muBeamformerCap = 0;
+			vht_cap_txbf->muBeamformeeCap = 0;
+			sta->vht_caps = add_sta_req->vht_cap.vht_capinfo;
+		}
 	} else {
 		sta->mlmStaContext.vhtCapability = 0;
 		sta->vhtSupportedChannelWidthSet =
@@ -4065,6 +4069,10 @@ QDF_STATUS lim_process_sme_tdls_mgmt_send_req(struct mac_context *mac_ctx,
 		SIR_MAC_ACTION_TX, SIR_MAC_MGMT_ACTION,
 		send_req->req_type, send_req->peer_mac.bytes);
 
+	if (send_req->length < sizeof(*send_req)) {
+		pe_err("Invalid TDLS mgmt send req len %u", send_req->length);
+		goto lim_tdls_send_mgmt_error;
+	}
 	ie_len = send_req->length - sizeof(*send_req);
 
 	switch (send_req->req_type) {
