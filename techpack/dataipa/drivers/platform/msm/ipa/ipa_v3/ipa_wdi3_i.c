@@ -746,6 +746,7 @@ int ipa3_conn_wdi3_pipes(struct ipa_wdi_conn_in_params *in,
 	if (result) {
 		IPAERR("disable data path failed res=%d clnt=%d.\n", result,
 			ipa_ep_idx_rx);
+		ep_rx->valid = 0;
 		IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 		return -EFAULT;
 	}
