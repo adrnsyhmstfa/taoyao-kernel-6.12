@@ -256,6 +256,9 @@ static size_t a6xx_snapshot_rscc_registers(struct kgsl_device *device, u8 *buf,
 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
 	struct a6xx_gmu_device *gmu = to_a6xx_gmu(adreno_dev);
 
+	if (!gmu->rscc_virt) /* COS17_R6_A6XX_GMU_SNAP_FIX */
+		return 0;
+
 	/* Figure out how many registers we are going to dump */
 	for (j = 0; j < regs->count; j++) {
 		int start = regs->regs[j * 2];
