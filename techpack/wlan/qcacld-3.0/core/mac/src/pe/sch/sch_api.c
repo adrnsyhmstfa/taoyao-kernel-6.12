@@ -674,10 +674,13 @@ QDF_STATUS sch_send_beacon_req(struct mac_context *mac, uint8_t *beaconPayload,
 	msgQ.bodyval = 0;
 
 	MTRACE(mac_trace_msg_tx(mac, pe_session->peSessionId, msgQ.type));
+	/* COS17_R7_W3_SCH_API_FIX */
 	retCode = wma_post_ctrl_msg(mac, &msgQ);
-	if (QDF_STATUS_SUCCESS != retCode)
+	if (QDF_STATUS_SUCCESS != retCode) {
 		pe_err("Posting SEND_BEACON_REQ to HAL failed, reason=%X",
 			retCode);
+		qdf_mem_free(msgQ.bodyptr);
+	}
 
 	if (QDF_IS_STATUS_SUCCESS(retCode)) {
 		if (wlan_vdev_mlme_is_mlo_ap(pe_session->vdev))
@@ -712,7 +715,7 @@ static uint32_t lim_remove_p2p_ie_from_add_ie(struct mac_context *mac,
 				pe_err("Invalid IEs");
 				return QDF_STATUS_E_FAILURE;
 			}
-			if ((elem_id == eid) &&
+			if ((elem_id == eid) && (elem_len >= 4) &&
 				(!qdf_mem_cmp(&ptr[2],
 					"\x50\x6f\x9a\x09", 4))) {
 				left -= elem_len;
