@@ -16,7 +16,7 @@
 static struct cam_hw_intf *cam_top_tpg_hw_list[CAM_TOP_TPG_HW_NUM_MAX] = {
 	0, 0};
 
-static char tpg_dev_name[8];
+/* COS17_R10_W3A_CAM_TOP_TPG_DEV_FIX */
 
 static int cam_top_tpg_component_bind(struct device *dev,
 	struct device *master_dev, void *data)
@@ -51,7 +51,14 @@ static int cam_top_tpg_component_bind(struct device *dev,
 	}
 
 	/* get top tpg hw index */
-	of_property_read_u32(pdev->dev.of_node, "cell-index", &tpg_dev_idx);
+	rc = of_property_read_u32(pdev->dev.of_node, "cell-index",
+		&tpg_dev_idx);
+	if (rc || tpg_dev_idx >= CAM_TOP_TPG_HW_NUM_MAX) {
+		CAM_ERR(CAM_ISP, "Invalid TPG cell-index rc=%d idx=%u",
+			rc, tpg_dev_idx);
+		rc = rc ? rc : -EINVAL;
+		goto free_dev;
+	}
 	/* get top tpg hw information */
 	match_dev = of_match_device(pdev->dev.driver->of_match_table,
 		&pdev->dev);
@@ -61,9 +68,12 @@ static int cam_top_tpg_component_bind(struct device *dev,
 		goto free_dev;
 	}
 
-	memset(tpg_dev_name, 0, sizeof(tpg_dev_name));
-	snprintf(tpg_dev_name, sizeof(tpg_dev_name),
-		"tpg%1u", tpg_dev_idx);
+	hw_info->soc_info.dev_name = devm_kasprintf(&pdev->dev,
+		GFP_KERNEL, "tpg%u", tpg_dev_idx);
+	if (!hw_info->soc_info.dev_name) {
+		rc = -ENOMEM;
+		goto free_dev;
+	}
 
 	tpg_hw_intf->hw_idx = tpg_dev_idx;
 	tpg_hw_intf->hw_type = CAM_ISP_HW_TYPE_TPG;
@@ -72,7 +82,6 @@ static int cam_top_tpg_component_bind(struct device *dev,
 	hw_info->core_info = tpg_hw;
 	hw_info->soc_info.pdev = pdev;
 	hw_info->soc_info.dev = &pdev->dev;
-	hw_info->soc_info.dev_name = tpg_dev_name;
 	hw_info->soc_info.index = tpg_dev_idx;
 
 	tpg_hw_info = (struct cam_top_tpg_hw_info  *)match_dev->data;
@@ -87,10 +96,14 @@ static int cam_top_tpg_component_bind(struct device *dev,
 	CAM_DBG(CAM_ISP, "TPG: %d component binded successfully",
 		tpg_hw_intf->hw_idx);
 
-	if (tpg_hw_intf->hw_idx < CAM_TOP_TPG_HW_NUM_MAX)
+	if (tpg_hw_intf->hw_idx < CAM_TOP_TPG_HW_NUM_MAX) {
 		cam_top_tpg_hw_list[tpg_hw_intf->hw_idx] = tpg_hw_intf;
-	else
+	} else {
+		platform_set_drvdata(pdev, NULL);
+		cam_top_tpg_deinit(tpg_hw);
+		rc = -EINVAL;
 		goto free_dev;
+	}
 
 	return 0;
 
@@ -113,10 +126,15 @@ static void cam_top_tpg_component_unbind(struct device *dev,
 	struct cam_hw_info             *hw_info;
 
 	tpg_dev = (struct cam_top_tpg_hw *)platform_get_drvdata(pdev);
+	if (!tpg_dev)
+		return;
 	tpg_hw_intf = tpg_dev->hw_intf;
 	hw_info = tpg_dev->hw_info;
+	if (tpg_hw_intf && tpg_hw_intf->hw_idx < CAM_TOP_TPG_HW_NUM_MAX)
+		cam_top_tpg_hw_list[tpg_hw_intf->hw_idx] = NULL;
 
-	CAM_DBG(CAM_ISP, "TPG:%d component unbound", tpg_dev->hw_intf->hw_idx);
+	CAM_DBG(CAM_ISP, "TPG:%d component unbound",
+		tpg_hw_intf ? tpg_hw_intf->hw_idx : -1);
 	cam_top_tpg_deinit(tpg_dev);
 
 	/*release the tpg device memory */
@@ -158,6 +176,9 @@ int cam_top_tpg_hw_init(struct cam_hw_intf **top_tpg_hw,
 	uint32_t hw_idx)
 {
 	int rc = 0;
+
+	if (!top_tpg_hw || hw_idx >= CAM_TOP_TPG_HW_NUM_MAX)
+		return -EINVAL;
 
 	if (cam_top_tpg_hw_list[hw_idx]) {
 		*top_tpg_hw = cam_top_tpg_hw_list[hw_idx];
