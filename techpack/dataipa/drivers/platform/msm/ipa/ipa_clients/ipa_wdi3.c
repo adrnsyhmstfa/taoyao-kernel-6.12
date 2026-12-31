@@ -249,6 +249,11 @@ static int ipa_wdi_commit_partial_hdr(
 	snprintf(hdr->hdr[1].name, sizeof(hdr->hdr[1].name),
 			 "%s_ipv6", netdev_name);
 	for (i = IPA_IP_v4; i < IPA_IP_MAX; i++) {
+		if (!hdr_info[i].hdr || hdr_info[i].hdr_len > IPA_HDR_MAX_SIZE) {
+			IPA_WDI_ERR("invalid hdr[%d] len=%u\n",
+				    i, hdr_info[i].hdr_len);
+			return -EINVAL;
+		}
 		hdr->hdr[i].hdr_len = hdr_info[i].hdr_len;
 		memcpy(hdr->hdr[i].hdr, hdr_info[i].hdr, hdr->hdr[i].hdr_len);
 		hdr->hdr[i].type = hdr_info[i].hdr_type;
