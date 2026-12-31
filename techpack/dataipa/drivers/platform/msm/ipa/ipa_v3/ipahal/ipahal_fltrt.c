@@ -3663,18 +3663,18 @@ static int ipa_flt_generate_eq_ip6(enum ipa_ip_type ip,
 				0x600;
 		}
 
-		/* populate TCP SYN eq */
+		/* populate TCP SYN eq */ /* COS17_R4_IPAHAL_FLTRT_FIX */
 		if (attrib->ether_type == 0x0800) {
-			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32].offset = 54;
-			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32].mask =
+			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32 + 1].offset = 54;
+			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32 + 1].mask =
 				0x20000;
-			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32].value =
+			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32 + 1].value =
 				0x20000;
 		} else {
-			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32].offset = 74;
-			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32].mask =
+			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32 + 1].offset = 74;
+			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32 + 1].mask =
 				0x20000;
-			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32].value =
+			eq_atrb->ihl_offset_meq_32[ihl_ofst_meq32 + 1].value =
 				0x20000;
 		}
 		ihl_ofst_meq32 += 2;
@@ -3856,32 +3856,6 @@ static int ipa_flt_generate_eq_ip6(enum ipa_ip_type ip,
 			= attrib->dst_port_lo;
 		eq_atrb->ihl_offset_range_16[ihl_ofst_rng16].range_high
 			= attrib->dst_port_hi;
-		ihl_ofst_rng16++;
-	}
-
-	if (attrib->attrib_mask & IPA_FLT_TCP_SYN_L2TP) {
-		if (IPA_IS_RAN_OUT_OF_EQ(ipa3_0_ihl_ofst_rng16,
-				ihl_ofst_rng16)) {
-			IPAHAL_ERR("ran out of ihl_rng16 eq\n");
-			return -EPERM;
-		}
-		*en_rule |= IPA_GET_RULE_EQ_BIT_PTRN(
-			ipa3_0_ihl_ofst_rng16[ihl_ofst_rng16]);
-		if (attrib->ether_type == 0x0800) {
-			eq_atrb->ihl_offset_range_16[ihl_ofst_rng16].offset
-				= 21;
-			eq_atrb->ihl_offset_range_16[ihl_ofst_rng16].range_low
-				= 0x0045;
-			eq_atrb->ihl_offset_range_16[ihl_ofst_rng16].range_high
-				= 0x0045;
-		} else {
-			eq_atrb->ihl_offset_range_16[ihl_ofst_rng16].offset =
-				20;
-			eq_atrb->ihl_offset_range_16[ihl_ofst_rng16].range_low
-				= attrib->ether_type;
-			eq_atrb->ihl_offset_range_16[ihl_ofst_rng16].range_high
-				= attrib->ether_type;
-		}
 		ihl_ofst_rng16++;
 	}
 
@@ -4752,6 +4726,8 @@ int ipahal_fltrt_init(enum ipa_hw_type ipa_hw_type)
 clear_empty_tbl:
 	dma_free_coherent(ipahal_ctx->ipa_pdev, mem->size, mem->base,
 		mem->phys_base);
+	mem->base = NULL;
+	mem->phys_base = 0;
 	return rc;
 }
 
@@ -4759,11 +4735,14 @@ void ipahal_fltrt_destroy(void)
 {
 	IPAHAL_DBG("Entry\n");
 
-	if (ipahal_ctx && ipahal_ctx->empty_fltrt_tbl.base)
+	if (ipahal_ctx && ipahal_ctx->empty_fltrt_tbl.base) {
 		dma_free_coherent(ipahal_ctx->ipa_pdev,
 			ipahal_ctx->empty_fltrt_tbl.size,
 			ipahal_ctx->empty_fltrt_tbl.base,
 			ipahal_ctx->empty_fltrt_tbl.phys_base);
+		ipahal_ctx->empty_fltrt_tbl.base = NULL;
+		ipahal_ctx->empty_fltrt_tbl.phys_base = 0;
+	}
 }
 
 /* Get the H/W table (flt/rt) header width */
@@ -4858,7 +4837,7 @@ u32 ipahal_get_low_rule_id(void)
  */
 bool ipahal_is_rule_cnt_id_valid(u8 cnt_id)
 {
-	if (cnt_id < 0 || cnt_id > IPA_FLT_RT_HW_COUNTER)
+	if (cnt_id > IPA_FLT_RT_HW_COUNTER)
 		return false;
 	return true;
 }
