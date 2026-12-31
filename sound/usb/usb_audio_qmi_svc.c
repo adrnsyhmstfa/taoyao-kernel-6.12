@@ -183,16 +183,21 @@ enum usb_qmi_audio_format {
 	USB_QMI_PCM_FORMAT_U32_BE,
 };
 
+/* COS17_R13_W2_USB_AUDIO_QMI_FIX */
 #define uaudio_print(level, fmt, ...) do { \
-	ipc_log_string(uaudio_svc->uaudio_ipc_log, "%s%s: " fmt, "", __func__,\
-			##__VA_ARGS__); \
+	struct uaudio_qmi_svc *_ua_svc = READ_ONCE(uaudio_svc); \
+	if (_ua_svc) \
+		ipc_log_string(_ua_svc->uaudio_ipc_log, "%s%s: " fmt, "", __func__,\
+				##__VA_ARGS__); \
 	printk("%s%s: " fmt, level, __func__, ##__VA_ARGS__); \
 	} while (0)
 
 #ifdef CONFIG_DYNAMIC_DEBUG
 #define uaudio_dbg(fmt, ...) do { \
-	ipc_log_string(uaudio_svc->uaudio_ipc_log, "%s: " fmt, __func__,\
-			##__VA_ARGS__); \
+	struct uaudio_qmi_svc *_ua_svc = READ_ONCE(uaudio_svc); \
+	if (_ua_svc) \
+		ipc_log_string(_ua_svc->uaudio_ipc_log, "%s: " fmt, __func__,\
+				##__VA_ARGS__); \
 	dynamic_pr_debug("%s: " fmt, __func__, ##__VA_ARGS__); \
 	} while (0)
 #else
@@ -228,7 +233,8 @@ get_speed_info(enum usb_device_speed udev_speed)
 }
 
 static unsigned long uaudio_get_iova(unsigned long *curr_iova,
-	size_t *curr_iova_size, struct list_head *head, size_t size)
+	size_t *curr_iova_size, struct list_head *head, size_t size,
+	unsigned long max_iova)
 {
 	struct iova_info *info, *new_info = NULL;
 	struct list_head *curr_head;
@@ -236,8 +242,9 @@ static unsigned long uaudio_get_iova(unsigned long *curr_iova,
 	size_t tmp_size = size;
 	bool found = false;
 
-	if (size % PAGE_SIZE) {
-		uaudio_err("size %zu is not page size multiple\n", size);
+	if (!size || size % PAGE_SIZE) {
+		uaudio_err("size %zu is invalid or not page multiple\n",
+			   size);
 		goto done;
 	}
 
@@ -283,6 +290,12 @@ static unsigned long uaudio_get_iova(unsigned long *curr_iova,
 			new_info = NULL;
 			tmp_size = size;
 		}
+	}
+
+	if (*curr_iova > max_iova || size > max_iova - *curr_iova) {
+		uaudio_err("iova exhausted curr:0x%08lx size:%zu max:0x%08lx\n",
+			   *curr_iova, size, max_iova);
+		goto done;
 	}
 
 	info = kzalloc(sizeof(struct iova_info), GFP_KERNEL);
@@ -333,12 +346,12 @@ static unsigned long uaudio_iommu_map(enum mem_type mtype, bool dma_coherent,
 	case MEM_XFER_RING:
 		va = uaudio_get_iova(&uaudio_qdev->curr_xfer_ring_iova,
 		&uaudio_qdev->xfer_ring_iova_size, &uaudio_qdev->xfer_ring_list,
-		size);
+		size, IOVA_XFER_RING_MAX);
 		break;
 	case MEM_XFER_BUF:
 		va = uaudio_get_iova(&uaudio_qdev->curr_xfer_buf_iova,
 		&uaudio_qdev->xfer_buf_iova_size, &uaudio_qdev->xfer_buf_list,
-		size);
+		size, IOVA_XFER_BUF_MAX);
 		break;
 	default:
 		uaudio_err("unknown mem type %d\n", mtype);
@@ -360,7 +373,7 @@ static unsigned long uaudio_iommu_map(enum mem_type mtype, bool dma_coherent,
 			uaudio_err("mapping failed ret%d\n", ret);
 			uaudio_err("type:%d, pa:%pa iova:0x%08lx sg_len:%zu\n",
 				mtype, &pa_sg, va_sg, sg_len);
-			uaudio_iommu_unmap(MEM_XFER_BUF, va, size, total_len);
+			uaudio_iommu_unmap(mtype, va, size, total_len);
 			va = 0;
 			goto done;
 		}
@@ -481,10 +494,13 @@ static void *find_csint_desc(unsigned char *descstart, int desclen, u8 dsubtype)
 {
 	u8 *p, *end, *next;
 
+	if (!descstart || desclen < 3)
+		return NULL;
+
 	p = descstart;
 	end = p + desclen;
-	while (p < end) {
-		if (p[0] < 2)
+	while (end - p >= 3) {
+		if (p[0] < 3)
 			return NULL;
 		next = p + p[0];
 		if (next > end)
@@ -672,6 +688,11 @@ static int prepare_qmi_response(struct snd_usb_substream *subs,
 	if (ret < 0)
 		goto err;
 
+	if (!subs->data_endpoint) {
+		uaudio_err("data endpoint is null\n");
+		ret = -ENODEV;
+		goto err;
+	}
 	ep = usb_pipe_endpoint(subs->dev, subs->data_endpoint->pipe);
 	if (!ep) {
 		uaudio_err("data ep # %d context is null\n",
@@ -826,16 +847,17 @@ skip_sync:
 	if (!xfer_buf_len)
 		xfer_buf_len = PAGE_SIZE;
 
+	if (xfer_buf_len > MAX_XFER_BUFF_LEN) {
+		uaudio_err("req buf len %u > max buf len %lu, setting %lu\n",
+				xfer_buf_len, MAX_XFER_BUFF_LEN,
+				MAX_XFER_BUFF_LEN);
+		xfer_buf_len = MAX_XFER_BUFF_LEN;
+	}
+
 	mult = xfer_buf_len / PAGE_SIZE;
 	remainder = xfer_buf_len % PAGE_SIZE;
 	len = mult * PAGE_SIZE;
 	len += remainder ? PAGE_SIZE : 0;
-
-	if (len > MAX_XFER_BUFF_LEN) {
-		uaudio_err("req buf len %d > max buf len %lu, setting %lu\n",
-				len, MAX_XFER_BUFF_LEN, MAX_XFER_BUFF_LEN);
-		len = MAX_XFER_BUFF_LEN;
-	}
 
 	xfer_buf = usb_alloc_coherent(subs->dev, len, GFP_KERNEL, &xfer_buf_pa);
 	if (!xfer_buf) {
@@ -1440,7 +1462,8 @@ static int check_valid_request(struct qmi_uaudio_stream_req_msg_v01 *req_msg,
 {
 	struct snd_usb_substream *subs;
 	struct snd_usb_audio *chip;
-	u8 pcm_card_num, pcm_dev_num, direction;
+	u16 pcm_card_num;
+	u8 pcm_dev_num, direction;
 
 	direction = req_msg->usb_token & SND_PCM_STREAM_DIRECTION;
 	pcm_dev_num = (req_msg->usb_token & SND_PCM_DEV_NUM_MASK) >> 8;
