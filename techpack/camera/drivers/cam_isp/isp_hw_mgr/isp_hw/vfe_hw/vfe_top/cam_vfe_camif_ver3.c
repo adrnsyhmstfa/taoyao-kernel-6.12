@@ -97,7 +97,7 @@ static int cam_vfe_camif_ver3_put_evt_payload(
 		CAM_ERR(CAM_ISP, "Invalid param core_info NULL");
 		return -EINVAL;
 	}
-	if (*evt_payload == NULL) {
+	if (!evt_payload || *evt_payload == NULL) { /* COS17_R10_W3B_CAM_VFE_CAMIF_VER3_FIX */
 		CAM_ERR(CAM_ISP, "No payload to put");
 		return -EINVAL;
 	}
@@ -156,7 +156,8 @@ static int cam_vfe_camif_ver3_err_irq_top_half(
 			evt_payload->ts.mono_time.tv_nsec;
 	}
 
-	for (i = 0; i < th_payload->num_registers; i++)
+	for (i = 0; i < th_payload->num_registers &&
+		i < (CAM_IFE_IRQ_REGISTERS_MAX - 2); i++)
 		evt_payload->irq_reg_val[i] = th_payload->evt_status_arr[i];
 
 	evt_payload->irq_reg_val[i] = cam_io_r(camif_priv->mem_base +
@@ -215,21 +216,22 @@ static int cam_vfe_camif_ver3_get_reg_update(
 		return -EINVAL;
 	}
 
-	if (!cdm_args || !cdm_args->res) {
+	if (!cdm_args || !cdm_args->res || !cdm_args->cmd.cmd_buf_addr) {
 		CAM_ERR(CAM_ISP, "Invalid args: %pK", cdm_args);
 		return -EINVAL;
 	}
 
 	cdm_util_ops = (struct cam_cdm_utils_ops *)cdm_args->res->cdm_ops;
 
-	if (!cdm_util_ops) {
+	if (!cdm_util_ops || !cdm_util_ops->cdm_required_size_reg_random ||
+		!cdm_util_ops->cdm_write_regrandom) {
 		CAM_ERR(CAM_ISP, "Invalid CDM ops");
 		return -EINVAL;
 	}
 
 	size = cdm_util_ops->cdm_required_size_reg_random(1);
 	/* since cdm returns dwords, we need to convert it into bytes */
-	if ((size * 4) > cdm_args->cmd.size) {
+	if (size > (U32_MAX / 4) || (size * 4) > cdm_args->cmd.size) {
 		CAM_ERR(CAM_ISP, "buf size:%d is not sufficient, expected: %d",
 			cdm_args->cmd.size, (size*4));
 		return -EINVAL;
@@ -258,9 +260,13 @@ int cam_vfe_camif_ver3_acquire_resource(
 	struct cam_vfe_acquire_args           *acquire_data;
 	int                                    rc = 0;
 
+	if (!camif_res || !acquire_param || !camif_res->res_priv)
+		return -EINVAL;
 	camif_data  = (struct cam_vfe_mux_camif_ver3_data *)
 		camif_res->res_priv;
 	acquire_data = (struct cam_vfe_acquire_args *)acquire_param;
+	if (!acquire_data->vfe_in.in_port)
+		return -EINVAL;
 
 	rc = cam_vfe_camif_ver3_validate_pix_pattern(
 		acquire_data->vfe_in.in_port->test_pattern,
@@ -480,13 +486,19 @@ static int cam_vfe_camif_ver3_resource_start(
 	case CAM_CPAS_TITAN_480_V100:
 	case CAM_CPAS_TITAN_580_V100:
 	case CAM_CPAS_TITAN_570_V200:
-		epoch0_line_cfg = ((rsrc_data->last_line +
-			rsrc_data->vbi_value) -
-			rsrc_data->first_line) / 4;
-		if ((epoch0_line_cfg * 2) >
-			(rsrc_data->last_line - rsrc_data->first_line))
-			epoch0_line_cfg = (rsrc_data->last_line -
-				rsrc_data->first_line)/2;
+		if (rsrc_data->last_line >= rsrc_data->first_line) {
+			uint32_t line_diff = rsrc_data->last_line -
+				rsrc_data->first_line;
+
+			epoch0_line_cfg = (line_diff <= U32_MAX -
+				rsrc_data->vbi_value) ?
+				(line_diff + rsrc_data->vbi_value) / 4 :
+				line_diff / 2;
+			if ((epoch0_line_cfg * 2) > line_diff)
+				epoch0_line_cfg = line_diff / 2;
+		} else {
+			epoch0_line_cfg = 0;
+		}
 	/* epoch line cfg will still be configured at midpoint of the
 	 * frame width. We use '/ 4' instead of '/ 2'
 	 * cause it is multipixel path
@@ -564,6 +576,7 @@ static int cam_vfe_camif_ver3_resource_start(
 			CAM_ERR(CAM_ISP, "IRQ handle subscribe failure");
 			rc = -ENOMEM;
 			rsrc_data->irq_handle = 0;
+			goto err_unsub;
 		}
 	}
 
@@ -588,6 +601,7 @@ static int cam_vfe_camif_ver3_resource_start(
 			CAM_ERR(CAM_ISP, "SOF IRQ handle subscribe failure");
 			rc = -ENOMEM;
 			rsrc_data->sof_irq_handle = 0;
+			goto err_unsub;
 		}
 	}
 
@@ -607,11 +621,34 @@ subscribe_err:
 			CAM_ERR(CAM_ISP, "Error IRQ handle subscribe failure");
 			rc = -ENOMEM;
 			rsrc_data->irq_err_handle = 0;
+			goto err_unsub;
 		}
 	}
 
 	CAM_DBG(CAM_ISP, "VFE:%d CAMIF Start Done", camif_res->hw_intf->hw_idx);
 	return 0;
+
+err_unsub:
+	if (rsrc_data->irq_handle > 0) {
+		cam_irq_controller_unsubscribe_irq(
+			rsrc_data->vfe_irq_controller,
+			rsrc_data->irq_handle);
+		rsrc_data->irq_handle = 0;
+	}
+	if (rsrc_data->sof_irq_handle > 0) {
+		cam_irq_controller_unsubscribe_irq(
+			rsrc_data->vfe_irq_controller,
+			rsrc_data->sof_irq_handle);
+		rsrc_data->sof_irq_handle = 0;
+	}
+	if (rsrc_data->irq_err_handle > 0) {
+		cam_irq_controller_unsubscribe_irq(
+			rsrc_data->vfe_irq_controller,
+			rsrc_data->irq_err_handle);
+		rsrc_data->irq_err_handle = 0;
+	}
+	camif_res->res_state = CAM_ISP_RESOURCE_STATE_RESERVED;
+	return rc;
 }
 
 static int cam_vfe_camif_ver3_reg_dump(
@@ -630,6 +667,8 @@ static int cam_vfe_camif_ver3_reg_dump(
 		return 0;
 
 	camif_priv = (struct cam_vfe_mux_camif_ver3_data *)camif_res->res_priv;
+	if (!camif_priv || !camif_res->hw_intf)
+		return -EINVAL;
 
 	CAM_INFO(CAM_ISP, "IFE:%d TOP", camif_res->hw_intf->hw_idx);
 	for (offset = 0x0; offset <= 0x1FC; offset += 0x4) {
@@ -869,17 +908,27 @@ static int cam_vfe_camif_ver3_process_cmd(
 			arg_size);
 		break;
 	case CAM_ISP_HW_CMD_SOF_IRQ_DEBUG:
+		if (arg_size != sizeof(uint32_t))
+			return -EINVAL;
 		rc = cam_vfe_camif_ver3_sof_irq_debug(rsrc_node, cmd_args);
 		break;
 	case CAM_ISP_HW_CMD_CORE_CONFIG:
+		if (arg_size != sizeof(struct cam_vfe_core_config_args))
+			return -EINVAL;
 		rc = cam_vfe_camif_ver3_core_config(rsrc_node, cmd_args);
 		break;
 	case CAM_ISP_HW_CMD_SET_CAMIF_DEBUG:
+		if (arg_size != sizeof(uint32_t) || !rsrc_node->res_priv)
+			return -EINVAL;
 		camif_priv = (struct cam_vfe_mux_camif_ver3_data *)
 			rsrc_node->res_priv;
 		camif_priv->camif_debug = *((uint32_t *)cmd_args);
+		rc = 0;
 		break;
 	case CAM_ISP_HW_CMD_QUERY_REGSPACE_DATA:
+		if (arg_size != sizeof(struct cam_hw_soc_info *) ||
+			!rsrc_node->res_priv)
+			return -EINVAL;
 		camif_priv = (struct cam_vfe_mux_camif_ver3_data *)
 			rsrc_node->res_priv;
 		*((struct cam_hw_soc_info **)cmd_args) = camif_priv->soc_info;
@@ -889,6 +938,8 @@ static int cam_vfe_camif_ver3_process_cmd(
 		rc = cam_vfe_camif_ver3_dump_timestamps(rsrc_node, cmd_args);
 		break;
 	case CAM_ISP_HW_CMD_BLANKING_UPDATE:
+		if (arg_size != sizeof(struct cam_isp_blanking_config))
+			return -EINVAL;
 		rc = cam_vfe_camif_ver3_blanking_update(rsrc_node, cmd_args);
 		break;
 	default:
@@ -956,13 +1007,12 @@ static void cam_vfe_camif_ver3_print_status(uint32_t *status,
 	uint32_t violation_mask = 0x3F, module_id = 0;
 	uint32_t bus_overflow_status = 0, status_0 = 0, status_2 = 0;
 	struct cam_vfe_soc_private *soc_private;
-	uint32_t val0, val1, val2, val3, val4;
+	uint32_t val0 = 0, val1 = 0, val2 = 0, val3 = 0, val4 = 0;
 	uint32_t camera_hw_version;
 	int rc = 0;
 
-	val3 = val4 = 0;
-
-	if (!status) {
+	if (!status || !camif_priv || !camif_priv->soc_info ||
+		!camif_priv->soc_info->soc_private) {
 		CAM_ERR(CAM_ISP, "Invalid params");
 		return;
 	}
@@ -1338,6 +1388,8 @@ static int cam_vfe_camif_ver3_handle_irq_top_half(uint32_t evt_id,
 	camif_priv = camif_node->res_priv;
 
 	soc_info = camif_priv->soc_info;
+	if (!soc_info || !soc_info->soc_private)
+		return -ENODEV;
 	camnoc_mem_base = CAM_SOC_GET_REG_MAP_START(soc_info, 1);
 	soc_private =
 		(struct cam_vfe_soc_private *)soc_info->soc_private;
@@ -1359,7 +1411,8 @@ static int cam_vfe_camif_ver3_handle_irq_top_half(uint32_t evt_id,
 	cam_isp_hw_get_timestamp(&evt_payload->ts);
 	evt_payload->reg_val = 0;
 
-	for (i = 0; i < th_payload->num_registers; i++)
+	for (i = 0; i < th_payload->num_registers &&
+		i < CAM_IFE_IRQ_REGISTERS_MAX; i++)
 		evt_payload->irq_reg_val[i] = th_payload->evt_status_arr[i];
 
 	/* Read frame_id meta at every epoch if custom hw is enabled */
@@ -1383,9 +1436,11 @@ static int cam_vfe_camif_ver3_handle_irq_top_half(uint32_t evt_id,
 		switch (soc_private->cpas_version) {
 		case CAM_CPAS_TITAN_570_V200:
 			/* Reset Fill levels */
-			cam_io_w_mb(0x1, camnoc_mem_base + 0x1A28);
-			cam_io_w_mb(0x1, camnoc_mem_base + 0xA28);
-			cam_io_w_mb(0x1, camnoc_mem_base + 0x1428);
+			if (camnoc_mem_base) {
+				cam_io_w_mb(0x1, camnoc_mem_base + 0x1A28);
+				cam_io_w_mb(0x1, camnoc_mem_base + 0xA28);
+				cam_io_w_mb(0x1, camnoc_mem_base + 0x1428);
+			}
 			break;
 		default:
 			break;
@@ -1436,6 +1491,13 @@ static int cam_vfe_camif_ver3_handle_irq_bottom_half(void *handler_priv,
 	camif_priv = camif_node->res_priv;
 	payload = evt_payload_priv;
 
+	if (!camif_priv || !camif_priv->soc_info ||
+		!camif_priv->soc_info->soc_private) {
+		if (camif_priv)
+			cam_vfe_camif_ver3_put_evt_payload(
+				camif_priv, &payload);
+		return -ENODEV;
+	}
 	soc_info = camif_priv->soc_info;
 	soc_private =
 		(struct cam_vfe_soc_private *)soc_info->soc_private;
@@ -1590,7 +1652,7 @@ static int cam_vfe_camif_ver3_handle_irq_bottom_half(void *handler_priv,
 
 	if (camif_priv->camif_debug & CAMIF_DEBUG_ENABLE_SENSOR_DIAG_STATUS) {
 		CAM_DBG(CAM_ISP, "VFE:%d VFE_DIAG_SENSOR_STATUS: 0x%X",
-			evt_info.hw_idx, camif_priv->mem_base,
+			evt_info.hw_idx,
 			cam_io_r(camif_priv->mem_base +
 			camif_priv->common_reg->diag_sensor_status_0));
 	}
@@ -1611,6 +1673,9 @@ int cam_vfe_camif_ver3_init(
 	struct cam_vfe_mux_camif_ver3_data *camif_priv = NULL;
 	struct cam_vfe_camif_ver3_hw_info *camif_info = camif_hw_info;
 	int i = 0;
+
+	if (!hw_intf || !soc_info || !camif_info || !camif_node)
+		return -EINVAL;
 
 	camif_priv = kzalloc(sizeof(struct cam_vfe_mux_camif_ver3_data),
 		GFP_KERNEL);
@@ -1658,13 +1723,8 @@ int cam_vfe_camif_ver3_deinit(
 	}
 
 	camif_priv = camif_node->res_priv;
-
-	INIT_LIST_HEAD(&camif_priv->free_payload_list);
-	for (i = 0; i < CAM_VFE_CAMIF_EVT_MAX; i++)
-		INIT_LIST_HEAD(&camif_priv->evt_payload[i].list);
-
-	camif_priv = camif_node->res_priv;
-
+	camif_node->init = NULL;
+	camif_node->deinit = NULL;
 	camif_node->start = NULL;
 	camif_node->stop  = NULL;
 	camif_node->process_cmd = NULL;
@@ -1676,6 +1736,10 @@ int cam_vfe_camif_ver3_deinit(
 		CAM_ERR(CAM_ISP, "Error, camif_priv is NULL %pK", camif_priv);
 		return -ENODEV;
 	}
+
+	INIT_LIST_HEAD(&camif_priv->free_payload_list);
+	for (i = 0; i < CAM_VFE_CAMIF_EVT_MAX; i++)
+		INIT_LIST_HEAD(&camif_priv->evt_payload[i].list);
 
 	kfree(camif_priv);
 
