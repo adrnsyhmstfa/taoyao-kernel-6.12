@@ -36,11 +36,15 @@ static void ipa3_start_gsi_debug_monitor(u32 clnt_hdl);
 
 int ipa3_enable_data_path(u32 clnt_hdl)
 {
-	struct ipa3_ep_context *ep = &ipa3_ctx->ep[clnt_hdl];
+	struct ipa3_ep_context *ep;
 	struct ipa_ep_cfg_holb holb_cfg;
 	struct ipa_ep_cfg_ctrl ep_cfg_ctrl;
 	int res = 0;
 	struct ipahal_reg_endp_init_rsrc_grp rsrc_grp;
+
+	if (clnt_hdl >= IPA3_MAX_NUM_PIPES) /* COS17_R4_IPA_CLIENT_FIX */
+		return -EINVAL;
+	ep = &ipa3_ctx->ep[clnt_hdl];
 
 	/* Assign the resource group for pipe */
 	memset(&rsrc_grp, 0, sizeof(rsrc_grp));
@@ -118,11 +122,15 @@ int ipa3_enable_data_path(u32 clnt_hdl)
 
 int ipa3_disable_data_path(u32 clnt_hdl)
 {
-	struct ipa3_ep_context *ep = &ipa3_ctx->ep[clnt_hdl];
+	struct ipa3_ep_context *ep;
 	struct ipa_ep_cfg_holb holb_cfg;
 	struct ipa_ep_cfg_ctrl ep_cfg_ctrl;
 	struct ipa_ep_cfg_aggr ep_aggr;
 	int res = 0;
+
+	if (clnt_hdl >= IPA3_MAX_NUM_PIPES)
+		return -EINVAL;
+	ep = &ipa3_ctx->ep[clnt_hdl];
 
 	IPADBG("Disabling data path\n");
 	if (IPA_CLIENT_IS_CONS(ep->client)) {
@@ -949,6 +957,7 @@ int ipa3_xdci_start(u32 clnt_hdl, u8 xferrscidx, bool xferrscidx_valid)
 	gsi_res = gsi_start_channel(ep->gsi_chan_hdl);
 	if (gsi_res != GSI_STATUS_SUCCESS) {
 		IPAERR("Error starting channel: %d\n", gsi_res);
+		result = -EFAULT;
 		goto write_chan_scratch_fail;
 	}
 
@@ -1222,7 +1231,7 @@ static int ipa3_stop_ul_chan_with_data_drain(u32 qmi_req_id,
 	int result;
 	bool is_empty = false;
 	int i;
-	bool stop_in_proc;
+	bool stop_in_proc = true;
 	struct ipa3_ep_context *ep;
 	struct ipa_ep_cfg_ctrl ep_cfg_ctrl;
 
