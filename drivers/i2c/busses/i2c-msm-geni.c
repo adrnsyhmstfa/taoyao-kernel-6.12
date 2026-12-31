@@ -1309,6 +1309,7 @@ static int geni_i2c_gsi_request_channel(struct geni_i2c_dev *gi2c)
 			I2C_LOG_ERR(gi2c->ipcl, true, gi2c->dev,
 				    "rx dma req slv chan ret :%d\n", ret);
 			dma_release_channel(gi2c->tx_c);
+			gi2c->tx_c = NULL;
 			return -EIO;
 		}
 	}
@@ -2949,6 +2950,8 @@ static int geni_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg msgs[],
 	start_time = geni_capture_start_time(&gi2c->i2c_rsc, gi2c->ipc_log_kpi, __func__,
 					     gi2c->i2c_kpi);
 
+	if (!msgs || num <= 0)
+		return -EINVAL;
 	gi2c->err = 0;
 	atomic_set(&gi2c->is_xfer_in_progress, 1);
 
@@ -3408,6 +3411,7 @@ static int geni_i2c_probe(struct platform_device *pdev)
 	ret = i2c_add_adapter(&gi2c->adap);
 	if (ret) {
 		dev_err(gi2c->dev, "Add adapter failed, ret=%d\n", ret);
+		pm_runtime_disable(gi2c->dev);
 		return ret;
 	}
 
