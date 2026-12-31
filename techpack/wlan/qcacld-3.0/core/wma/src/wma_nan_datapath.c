@@ -43,6 +43,13 @@ QDF_STATUS wma_add_sta_ndi_mode(tp_wma_handle wma, tpAddStaParams add_sta)
 	QDF_STATUS status;
 	struct wma_txrx_node *iface;
 
+	/* COS17_R7_W4_WMA_NAN_DP_FIX */
+	if (!soc || add_sta->smesessionId >= wma->max_bssid) {
+		wma_err("Invalid soc or vdev_id %d", add_sta->smesessionId);
+		add_sta->status = QDF_STATUS_E_INVAL;
+		goto send_rsp;
+	}
+
 	iface = &wma->interfaces[add_sta->smesessionId];
 	wma_debug("vdev: %d, peer_mac_addr: "QDF_MAC_ADDR_FMT,
 		add_sta->smesessionId, QDF_MAC_ADDR_REF(add_sta->staMac));
