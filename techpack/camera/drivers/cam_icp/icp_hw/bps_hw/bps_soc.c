@@ -144,7 +144,12 @@ int cam_bps_update_clk_rate(struct cam_hw_soc_info *soc_info,
 	if (!soc_info)
 		return -EINVAL;
 
-	src_clk_idx = soc_info->src_clk_idx;
+	src_clk_idx = soc_info->src_clk_idx; /* COS17_R10_W4_BPS_SOC_FIX */
+	if ((src_clk_idx < 0) || (src_clk_idx >= CAM_SOC_MAX_CLK)) {
+		CAM_WARN(CAM_PERF, "src_clk not defined for %s",
+			soc_info->dev_name);
+		return -EINVAL;
+	}
 
 	if ((soc_info->clk_level_valid[CAM_TURBO_VOTE] == true) &&
 		(soc_info->clk_rate[CAM_TURBO_VOTE][src_clk_idx] != 0) &&
