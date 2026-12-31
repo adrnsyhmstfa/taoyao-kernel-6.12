@@ -218,8 +218,8 @@ static int ipa3_wigig_smmu_map_buffers(bool Rx,
 					"%d: failed to %s tx data buffer %d\n"
 					, i, map ? "map" : "unmap",
 					result);
-				for (i--; i >= 0; i--) {
-					result = ipa3_smmu_map_peer_buff(
+				for (i--; i >= 0; i--) { /* COS17_R4_IPA_WIGIG_I_FIX */
+					ipa3_smmu_map_peer_buff(
 					*(dbuff_smmu->data_buffer_base_iova +
 						i),
 					dbuff_smmu->data_buffer_size,
@@ -275,6 +275,11 @@ static int ipa3_wigig_smmu_map_reg(phys_addr_t phys_addr, bool map,
 			}
 			goto finish;
 		}
+	}
+	if (!map) {
+		IPAERR("page %pa not found for unmap CB %d\n", &phys_addr, cb_type);
+		result = -EINVAL;
+		goto finish;
 	}
 	IPADBG("new page found %pa, map and add to list CB %d\n", &phys_addr,
 		cb_type);
@@ -339,6 +344,11 @@ static int ipa3_wigig_smmu_map_ring(u64 iova, u32 size, bool map,
 			}
 			goto finish;
 		}
+	}
+	if (!map) {
+		IPAERR("ring 0x%llX not found for unmap\n", iova);
+		result = -EINVAL;
+		goto finish;
 	}
 	IPADBG("new page found 0x%llX, map and add to list\n", iova);
 	result = ipa3_smmu_map_peer_buff(iova, size, map, sgt, cb_type);
@@ -731,7 +741,8 @@ static int ipa3_wigig_config_gsi(bool Rx,
 				IPA_WIGIG_MSB(
 					rx_dbuff_smmu->data_buffer_base_iova);
 			gsi_scratch.rx_11ad.fixed_data_buffer_size_pow_2 =
-				ilog2(rx_dbuff_smmu->data_buffer_size);
+				rx_dbuff_smmu->data_buffer_size ?
+				ilog2(rx_dbuff_smmu->data_buffer_size) : 0;
 		} else {
 			rx_dbuff =
 			(struct ipa_wigig_rx_pipe_data_buffer_info *)buff;
@@ -750,7 +761,8 @@ static int ipa3_wigig_config_gsi(bool Rx,
 			gsi_scratch.rx_11ad.data_buffers_base_address_msb =
 				IPA_WIGIG_MSB(rx_dbuff->data_buffer_base_pa);
 			gsi_scratch.rx_11ad.fixed_data_buffer_size_pow_2 =
-				ilog2(rx_dbuff->data_buffer_size);
+				rx_dbuff->data_buffer_size ?
+				ilog2(rx_dbuff->data_buffer_size) : 0;
 		}
 		IPADBG("rx scratch: status_ring_hwtail_address_lsb 0x%X\n",
 			gsi_scratch.rx_11ad.status_ring_hwtail_address_lsb);
@@ -968,6 +980,8 @@ int ipa3_conn_wigig_rx_pipe_i(void *in, struct ipa_wigig_conn_out_params *out,
 
 	IPADBG("\n");
 
+	if (!in || !parent)
+		return -EINVAL;
 	*parent = wigig_dent;
 
 	ipa_ep_idx = ipa_get_ep_mapping(rx_client);
@@ -1008,6 +1022,7 @@ int ipa3_conn_wigig_rx_pipe_i(void *in, struct ipa_wigig_conn_out_params *out,
 	if (result) {
 		IPAERR("disable data path failed res=%d clnt=%d.\n", result,
 			ipa_ep_idx);
+		ep->valid = 0;
 		IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 		return -EFAULT;
 	}
@@ -1037,6 +1052,7 @@ int ipa3_conn_wigig_rx_pipe_i(void *in, struct ipa_wigig_conn_out_params *out,
 			IPAERR(
 			"data_buffers_base_address_msb is over the 8 bit limit (0x%llX)\n",
 			(unsigned long long)dbuff_smmu->data_buffer_base_iova);
+			ep->valid = 0;
 			IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 			return -EFAULT;
 		}
@@ -1044,6 +1060,7 @@ int ipa3_conn_wigig_rx_pipe_i(void *in, struct ipa_wigig_conn_out_params *out,
 			IPAERR(
 				"data_buffer_size is over the 16 bit limit (%d)\n"
 				, dbuff_smmu->data_buffer_size);
+			ep->valid = 0;
 			IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 			return -EFAULT;
 		}
@@ -1067,6 +1084,7 @@ int ipa3_conn_wigig_rx_pipe_i(void *in, struct ipa_wigig_conn_out_params *out,
 			IPAERR(
 				"data_buffers_base_address_msb is over the 8 bit limit (0x%pa)\n"
 				, &input->dbuff.data_buffer_base_pa);
+			ep->valid = 0;
 			IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 			return -EFAULT;
 		}
@@ -1644,6 +1662,8 @@ fail_command:
 		cmd.size,
 		cmd.base, cmd.phys_base);
 	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
+	if (ipa3_ctx->s1_bypass_arr[IPA_SMMU_CB_UC])
+		goto fail;
 fail_alloc:
 	ipa3_smmu_map_peer_reg(
 		rounddown(dma_ep_misc_pa, PAGE_SIZE), !map, IPA_SMMU_CB_UC);
