@@ -80,13 +80,14 @@ static unsigned long
 clk_pll_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 {
 	struct clk_pll *pll = to_clk_pll(hw);
-	u32 l, m, n, config;
+	u32 l = 0, m = 0, n = 0, config = 0; /* COS17_R12_W3_PLL_FIX */
 	unsigned long rate;
 	u64 tmp;
 
-	regmap_read(pll->clkr.regmap, pll->l_reg, &l);
-	regmap_read(pll->clkr.regmap, pll->m_reg, &m);
-	regmap_read(pll->clkr.regmap, pll->n_reg, &n);
+	if (regmap_read(pll->clkr.regmap, pll->l_reg, &l) ||
+	    regmap_read(pll->clkr.regmap, pll->m_reg, &m) ||
+	    regmap_read(pll->clkr.regmap, pll->n_reg, &n))
+		return 0;
 
 	l &= 0x3ff;
 	m &= 0x7ffff;
@@ -100,7 +101,8 @@ clk_pll_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 		rate += tmp;
 	}
 	if (pll->post_div_width) {
-		regmap_read(pll->clkr.regmap, pll->config_reg, &config);
+		if (regmap_read(pll->clkr.regmap, pll->config_reg, &config))
+			return 0;
 		config >>= pll->post_div_shift;
 		config &= BIT(pll->post_div_width) - 1;
 		rate /= config + 1;
@@ -150,7 +152,8 @@ clk_pll_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long p_rate)
 	if (!f)
 		return -EINVAL;
 
-	regmap_read(pll->clkr.regmap, pll->mode_reg, &mode);
+	if (regmap_read(pll->clkr.regmap, pll->mode_reg, &mode))
+		return -EIO;
 	enabled = (mode & enable_mask) == enable_mask;
 
 	if (enabled)
@@ -162,7 +165,7 @@ clk_pll_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long p_rate)
 	regmap_write(pll->clkr.regmap, pll->config_reg, f->ibits);
 
 	if (enabled)
-		clk_pll_enable(hw);
+		return clk_pll_enable(hw);
 
 	return 0;
 }
@@ -200,7 +203,12 @@ static int wait_for_pll(struct clk_pll *pll)
 static int clk_pll_vote_enable(struct clk_hw *hw)
 {
 	int ret;
-	struct clk_pll *p = to_clk_pll(clk_hw_get_parent(hw));
+	struct clk_hw *parent = clk_hw_get_parent(hw);
+	struct clk_pll *p;
+
+	if (!parent)
+		return -EINVAL;
+	p = to_clk_pll(parent);
 
 	ret = clk_enable_regmap(hw);
 	if (ret)
@@ -310,7 +318,8 @@ clk_pll_sr2_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long prate)
 	if (!f)
 		return -EINVAL;
 
-	regmap_read(pll->clkr.regmap, pll->mode_reg, &mode);
+	if (regmap_read(pll->clkr.regmap, pll->mode_reg, &mode))
+		return -EIO;
 	enabled = (mode & enable_mask) == enable_mask;
 
 	if (enabled)
@@ -321,7 +330,7 @@ clk_pll_sr2_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long prate)
 	regmap_update_bits(pll->clkr.regmap, pll->n_reg, 0x7ffff, f->n);
 
 	if (enabled)
-		clk_pll_sr2_enable(hw);
+		return clk_pll_sr2_enable(hw);
 
 	return 0;
 }
