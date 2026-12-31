@@ -348,7 +348,7 @@ bool hdd_add_wowl_ptrn_debugfs(struct hdd_adapter *adapter, uint8_t pattern_idx,
 			       uint8_t pattern_offset, char *pattern_buf,
 			       char *pattern_mask)
 {
-	struct pmo_wow_add_pattern wow_pattern;
+	struct pmo_wow_add_pattern wow_pattern = {0};
 	QDF_STATUS qdf_ret_status;
 	uint16_t pattern_len, mask_len, i;
 	struct wlan_objmgr_vdev *vdev;
@@ -390,9 +390,11 @@ bool hdd_add_wowl_ptrn_debugfs(struct hdd_adapter *adapter, uint8_t pattern_idx,
 	}
 	/* Extract the pattern */
 	for (i = 0; i < wow_pattern.pattern_size; i++) {
-		wow_pattern.pattern[i] =
-			(hex_to_bin(pattern_buf[0]) << 4) +
-			hex_to_bin(pattern_buf[1]);
+		if (!hdd_wowl_parse_hex_byte(pattern_buf,
+					     &wow_pattern.pattern[i])) {
+			hdd_err("Malformed hex WoW pattern!");
+			return false;
+		}
 
 		/* Skip to next byte */
 		pattern_buf += 2;
