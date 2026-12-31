@@ -659,18 +659,20 @@ int ipa_pm_init(struct ipa_pm_init_params *params)
 	mutex_init(&ipa_pm_ctx->client_mutex);
 
 	/* Populate and init locks in clk_scaling_db */
-	clk_scaling = &ipa_pm_ctx->clk_scaling;
+	clk_scaling = &ipa_pm_ctx->clk_scaling; /* COS17_R4_IPA_PM_FIX */
 	spin_lock_init(&clk_scaling->lock);
-	clk_scaling->threshold_size = params->threshold_size;
-	clk_scaling->exception_size = params->exception_size;
+	clk_scaling->threshold_size = min_t(int, params->threshold_size,
+		ARRAY_SIZE(clk_scaling->default_threshold));
+	clk_scaling->exception_size = min_t(int, params->exception_size,
+		ARRAY_SIZE(clk_scaling->exception_list));
 	INIT_WORK(&clk_scaling->work, clock_scaling_func);
 
-	for (i = 0; i < params->threshold_size; i++)
+	for (i = 0; i < clk_scaling->threshold_size; i++)
 		clk_scaling->default_threshold[i] =
 			params->default_threshold[i];
 
 	/* Populate exception list*/
-	for (i = 0; i < params->exception_size; i++) {
+	for (i = 0; i < clk_scaling->exception_size; i++) {
 		strscpy(clk_scaling->exception_list[i].clients,
 			params->exceptions[i].usecase, IPA_PM_MAX_EX_CL);
 		IPA_PM_DBG("Usecase: %s\n", params->exceptions[i].usecase);
@@ -688,7 +690,7 @@ int ipa_pm_init(struct ipa_pm_init_params *params)
 			clk_scaling->exception_list[i].pending);
 
 		/* populate the threshold */
-		for (j = 0; j < params->threshold_size; j++) {
+		for (j = 0; j < clk_scaling->threshold_size; j++) {
 			clk_scaling->exception_list[i].threshold[j]
 			= params->exceptions[i].threshold[j];
 		}
@@ -757,13 +759,13 @@ int ipa_pm_register(struct ipa_pm_register_params *params, u32 *hdl)
 	mutex_lock(&ipa_pm_ctx->client_mutex);
 
 	elem = find_next_open_array_element(params->name);
-	*hdl = elem;
-	if (elem < 0 || elem > IPA_PM_MAX_CLIENTS) {
+	if (elem < 0 || elem >= IPA_PM_MAX_CLIENTS) {
 		mutex_unlock(&ipa_pm_ctx->client_mutex);
 		IPA_PM_ERR("client already registered or full array elem=%d\n",
 			elem);
-		return elem;
+		return (elem < 0) ? elem : -ENOSPC;
 	}
+	*hdl = elem;
 
 	ipa_pm_ctx->clients[*hdl] = kzalloc(sizeof
 		(struct ipa_pm_client), GFP_KERNEL);
@@ -790,6 +792,7 @@ int ipa_pm_register(struct ipa_pm_register_params *params, u32 *hdl)
 	client->group = params->group;
 	client->hdl = *hdl;
 	client->skip_clk_vote = params->skip_clk_vote;
+	init_completion(&client->complete);
 	client->wlock = wakeup_source_register(NULL, client->name);
 	if (!client->wlock) {
 		IPA_PM_ERR("IPA wakeup source register failed %s\n",
@@ -797,8 +800,6 @@ int ipa_pm_register(struct ipa_pm_register_params *params, u32 *hdl)
 		ipa_pm_deregister(*hdl);
 		return -ENOMEM;
 	}
-
-	init_completion(&client->complete);
 
 	/* add client to exception list */
 	if (add_client_to_exception_list(*hdl)) {
@@ -863,7 +864,8 @@ int ipa_pm_deregister(u32 hdl)
 		if (ipa_pm_ctx->clients_by_pipe[i] == ipa_pm_ctx->clients[hdl])
 			ipa_pm_ctx->clients_by_pipe[i] = NULL;
 	}
-	wakeup_source_unregister(client->wlock);
+	if (client->wlock)
+		wakeup_source_unregister(client->wlock);
 	kfree(client);
 	ipa_pm_ctx->clients[hdl] = NULL;
 
@@ -1304,6 +1306,7 @@ int ipa_pm_set_throughput(u32 hdl, int throughput)
 {
 	struct ipa_pm_client *client;
 	unsigned long flags;
+	bool need_scale = false;
 
 	if (ipa_pm_ctx == NULL) {
 		IPA_PM_ERR("PM_ctx is null\n");
@@ -1318,6 +1321,10 @@ int ipa_pm_set_throughput(u32 hdl, int throughput)
 		return -EINVAL;
 	}
 	client = ipa_pm_ctx->clients[hdl];
+	if (client->group >= IPA_PM_GROUP_MAX) {
+		mutex_unlock(&ipa_pm_ctx->client_mutex);
+		return -EINVAL;
+	}
 
 	if (client->group == IPA_PM_GROUP_DEFAULT)
 		IPA_PM_DBG_LOW("Old throughput: %d\n",  client->throughput);
@@ -1335,18 +1342,16 @@ int ipa_pm_set_throughput(u32 hdl, int throughput)
 	else
 		IPA_PM_DBG_LOW("New Group %d throughput: %d\n",
 			client->group, ipa_pm_ctx->group_tput[client->group]);
+
+	spin_lock_irqsave(&client->state_lock, flags);
+	if (IPA_PM_STATE_ACTIVE(client->state) || (client->group !=
+		IPA_PM_GROUP_DEFAULT))
+		need_scale = true;
+	spin_unlock_irqrestore(&client->state_lock, flags);
 	mutex_unlock(&ipa_pm_ctx->client_mutex);
 
-	if (ipa_pm_ctx->clients[hdl]) {
-		spin_lock_irqsave(&client->state_lock, flags);
-		if (IPA_PM_STATE_ACTIVE(client->state) || (client->group !=
-			IPA_PM_GROUP_DEFAULT)) {
-			spin_unlock_irqrestore(&client->state_lock, flags);
-			do_clk_scaling();
-			return 0;
-		}
-		spin_unlock_irqrestore(&client->state_lock, flags);
-	}
+	if (need_scale)
+		do_clk_scaling();
 
 	return 0;
 }
@@ -1372,12 +1377,13 @@ void ipa_pm_set_clock_index(int index)
 int ipa_pm_stat(char *buf, int size)
 {
 	struct ipa_pm_client *client;
-	struct clk_scaling_db *clk = &ipa_pm_ctx->clk_scaling;
+	struct clk_scaling_db *clk;
 	int i, j, tput, cnt = 0, result = 0;
 	unsigned long flags;
 
-	if (!buf || size < 0)
+	if (!ipa_pm_ctx || !buf || size < 0)
 		return -EINVAL;
+	clk = &ipa_pm_ctx->clk_scaling;
 
 	mutex_lock(&ipa_pm_ctx->client_mutex);
 
@@ -1451,7 +1457,7 @@ int ipa_pm_exceptions_stat(char *buf, int size)
 	int i, j, cnt = 0, result = 0;
 	struct ipa_pm_exception_list *exception;
 
-	if (!buf || size < 0)
+	if (!ipa_pm_ctx || !buf || size < 0)
 		return -EINVAL;
 
 	result = scnprintf(buf + cnt, size - cnt, "\n");
