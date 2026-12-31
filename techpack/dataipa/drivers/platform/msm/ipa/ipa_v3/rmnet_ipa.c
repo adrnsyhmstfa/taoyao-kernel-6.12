@@ -796,7 +796,8 @@ static void ipa3_copy_qmi_flt_rule_ex(
 	q6_ul_flt_rule_ptr->eq_attrib.protocol_eq =
 		flt_spec_ptr->filter_rule.protocol_eq;
 	q6_ul_flt_rule_ptr->eq_attrib.num_ihl_offset_range_16 =
-		flt_spec_ptr->filter_rule.num_ihl_offset_range_16;
+		min_t(u8, flt_spec_ptr->filter_rule.num_ihl_offset_range_16,
+		      IPA_IPFLTR_NUM_IHL_RANGE_16_EQNS);
 
 	for (j = 0;
 		j < q6_ul_flt_rule_ptr->eq_attrib.num_ihl_offset_range_16;
@@ -813,7 +814,8 @@ static void ipa3_copy_qmi_flt_rule_ex(
 			filter_spec_nat_ptr->range_high;
 	}
 	q6_ul_flt_rule_ptr->eq_attrib.num_offset_meq_32 =
-		flt_spec_ptr->filter_rule.num_offset_meq_32;
+		min_t(u8, flt_spec_ptr->filter_rule.num_offset_meq_32,
+		      IPA_IPFLTR_NUM_MEQ_32_EQNS);
 	for (j = 0;
 		j < q6_ul_flt_rule_ptr->eq_attrib.num_offset_meq_32;
 		j++) {
@@ -848,7 +850,8 @@ static void ipa3_copy_qmi_flt_rule_ex(
 		flt_spec_ptr->filter_rule.ihl_offset_eq_32.value;
 
 	q6_ul_flt_rule_ptr->eq_attrib.num_ihl_offset_meq_32 =
-		flt_spec_ptr->filter_rule.num_ihl_offset_meq_32;
+		min_t(u8, flt_spec_ptr->filter_rule.num_ihl_offset_meq_32,
+		      IPA_IPFLTR_NUM_IHL_MEQ_32_EQNS);
 	for (j = 0;
 		j < q6_ul_flt_rule_ptr->eq_attrib.num_ihl_offset_meq_32;
 		j++) {
@@ -860,7 +863,8 @@ static void ipa3_copy_qmi_flt_rule_ex(
 			flt_spec_ptr->filter_rule.ihl_offset_meq_32[j].value;
 	}
 	q6_ul_flt_rule_ptr->eq_attrib.num_offset_meq_128 =
-		flt_spec_ptr->filter_rule.num_offset_meq_128;
+		min_t(u8, flt_spec_ptr->filter_rule.num_offset_meq_128,
+		      IPA_IPFLTR_NUM_MEQ_128_EQNS);
 	for (j = 0;
 		j < q6_ul_flt_rule_ptr->eq_attrib.num_offset_meq_128;
 		j++) {
@@ -889,16 +893,28 @@ int ipa3_copy_ul_filter_rule_to_ipa(struct ipa_install_fltr_rule_req_msg_v01
 {
 	int i;
 
+	if (!rmnet_ipa3_ctx || !ipa3_qmi_ctx || !rule_req)
+		return -EINVAL;
 	/* prevent multi-threads accessing rmnet_ipa3_ctx->num_q6_rules */
 	mutex_lock(&rmnet_ipa3_ctx->add_mux_channel_lock);
 	if (rule_req->filter_spec_ex_list_valid == true &&
 		rule_req->filter_spec_ex2_list_valid == false) {
+		if (rule_req->filter_spec_ex_list_len > MAX_NUM_Q6_RULE) {
+			IPAWANERR("ex_list_len (%u) exceeds max (%d)\n",
+				rule_req->filter_spec_ex_list_len, MAX_NUM_Q6_RULE);
+			goto failure;
+		}
 		rmnet_ipa3_ctx->num_q6_rules =
 			rule_req->filter_spec_ex_list_len;
 		IPAWANDBG("Received (%d) install_flt_req_ex_list\n",
 			rmnet_ipa3_ctx->num_q6_rules);
 	} else if (rule_req->filter_spec_ex2_list_valid == true &&
 		rule_req->filter_spec_ex_list_valid == false) {
+		if (rule_req->filter_spec_ex2_list_len > MAX_NUM_Q6_RULE) {
+			IPAWANERR("ex2_list_len (%u) exceeds max (%d)\n",
+				rule_req->filter_spec_ex2_list_len, MAX_NUM_Q6_RULE);
+			goto failure;
+		}
 		rmnet_ipa3_ctx->num_q6_rules =
 			rule_req->filter_spec_ex2_list_len;
 		IPAWANDBG("Received (%d) install_flt_req_ex2_list\n",
@@ -1179,7 +1195,7 @@ static enum ipa_upstream_type find_upstream_type(const char *upstreamIface)
 		(strcmp(IPA_UPSTEAM_WLAN1_IFACE_NAME, upstreamIface) == 0))
 		return IPA_UPSTEAM_WLAN;
 	else
-		return MAX_NUM_OF_MUX_CHANNEL;
+		return IPA_UPSTEAM_MAX;
 }
 
 static int ipa3_wwan_register_to_ipa(int index)
@@ -1257,7 +1273,7 @@ static int ipa3_wwan_register_to_ipa(int index)
 	if (rmnet_ipa3_ctx->ipa_config_is_apq) {
 		/* provide mux-id to ipacm in apq platform*/
 		pyld_sz = sizeof(struct ipa_ioc_ext_intf_prop);
-		ext_ioc_properties = kmalloc(pyld_sz, GFP_KERNEL);
+		ext_ioc_properties = kzalloc(pyld_sz, GFP_KERNEL);
 		if (!ext_ioc_properties)
 			return -ENOMEM;
 
@@ -2925,6 +2941,9 @@ static int ipa3_wwan_ioctl(struct net_device *dev, struct ifreq *ifr, void __use
 			IPAWANDBG("getting v6 MTU = %d\n", mux_channel[rmnet_index].mtu_v6);
 			ext_ioctl_data.u.mtu_params.mtu_v6 =
 				mux_channel[rmnet_index].mtu_v6;
+			if (copy_to_user(ifr->ifr_ifru.ifru_data,
+				&ext_ioctl_data, sizeof(ext_ioctl_data)))
+				return -EFAULT;
 			break;
 		/* Set MTU */
 		case RMNET_IOCTL_SET_MTU:
@@ -3166,6 +3185,11 @@ static netdev_tx_t ipa3_wwan_xmit(struct sk_buff *skb, struct net_device *dev)
 	}
 
 #if (KERNEL_VERSION(5, 14, 0) > LINUX_VERSION_CODE)
+	if (!pskb_may_pull(skb, IPA_QMAP_HEADER_LENGTH)) {
+		dev_kfree_skb_any(skb);
+		dev->stats.tx_dropped++;
+		return NETDEV_TX_OK;
+	}
 	qmap_check = RMNET_MAP_GET_CD_BIT(skb);
 #else
 	qmap_check = (((struct rmnet_map_header *)(void *)(skb->data))->flags & MAP_CMD_FLAG) ?
@@ -3227,6 +3251,7 @@ send:
 	if (ret) {
 		IPAWANERR("[%s] fatal: ipa pm activate failed %d\n",
 		       dev->name, ret);
+		ipa_pm_deferred_deactivate(rmnet_ipa3_ctx->q6_pm_hdl);
 		dev_kfree_skb_any(skb);
 		dev->stats.tx_dropped++;
 		spin_unlock_irqrestore(&wwan_ptr->lock, flags);
@@ -3252,6 +3277,8 @@ send:
 		if (ret == -EPIPE) {
 			IPAWANERR_RL("[%s] fatal: pipe is not valid\n",
 				dev->name);
+			ipa_pm_deferred_deactivate(rmnet_ipa3_ctx->pm_hdl);
+			ipa_pm_deferred_deactivate(rmnet_ipa3_ctx->q6_pm_hdl);
 			dev_kfree_skb_any(skb);
 			dev->stats.tx_dropped++;
 			return NETDEV_TX_OK;
@@ -3388,6 +3415,7 @@ static int rmnet_ipa_send_set_mtu_notification(char *if_name,
 	rc = ipa_send_msg(&msg_meta, mtu_info, ipa3_wwan_msg_free_cb);
 	if (rc) {
 		IPAWANERR("ipa_send_msg failed: %d\n", rc);
+		kfree(mtu_info);
 		return -EFAULT;
 	}
 	IPAWANDBG(
@@ -5529,7 +5557,8 @@ static int rmnet_ipa3_query_tethering_stats_fnr(
 
 	if (num_counters != 2) {
 		IPAWANERR("Only query 2 counters\n");
-		return -EINVAL;
+		rc = -EINVAL;
+		goto free_stats;
 	}
 
 	fnr_stats_sw.stats = (uint64_t)kcalloc(
@@ -5538,7 +5567,8 @@ static int rmnet_ipa3_query_tethering_stats_fnr(
 		GFP_KERNEL);
 	if (!fnr_stats_sw.stats) {
 		IPAERR("Failed to allocate memory for query sw-stats\n");
-		return -ENOMEM;
+		rc = -ENOMEM;
+		goto free_stats;
 	}
 
 	if (ipa_get_flt_rt_stats(&fnr_stats_sw)) {
@@ -5828,8 +5858,9 @@ void ipa3_broadcast_quota_reach_ind(u32 mux_id,
 
 	IPAWANDBG("putting nlmsg: <%s> <%s> <%s>\n",
 		alert_msg, iface_name_l, iface_name_m);
-	kobject_uevent_env(&(IPA_NETDEV()->dev.kobj),
-		KOBJ_CHANGE, envp);
+	if (IPA_NETDEV())
+		kobject_uevent_env(&(IPA_NETDEV()->dev.kobj),
+			KOBJ_CHANGE, envp);
 
 	rmnet_ipa_send_quota_reach_ind(is_warning_limit);
 }
@@ -5937,21 +5968,20 @@ static inline int rmnet_ipa3_delete_lan_client_info
 	int i;
 	struct ipa_tether_device_info *teth_ptr = NULL;
 
-	IPAWANDBG("Delete lan client info: %d, %d, %d\n",
-		rmnet_ipa3_ctx->tether_device[device_type].num_clients,
-		lan_clnt_idx, device_type);
 	/* Check if Device type is valid. */
-
-	if (device_type >= IPACM_MAX_CLIENT_DEVICE_TYPES ||
-		device_type < 0) {
+	if ((unsigned int)device_type >= IPACM_MAX_CLIENT_DEVICE_TYPES) {
 		IPAWANERR("Invalid Device type: %d\n", device_type);
 		return -EINVAL;
 	}
 
+	IPAWANDBG("Delete lan client info: %d, %d, %d\n",
+		rmnet_ipa3_ctx->tether_device[device_type].num_clients,
+		lan_clnt_idx, device_type);
+
 	/* Check if the request is to clean up all clients. */
 	teth_ptr = &rmnet_ipa3_ctx->tether_device[device_type];
 
-	if (lan_clnt_idx == 0xffffffff) {
+	if (lan_clnt_idx == -1) {
 		/* Reset the complete device info. */
 		memset(teth_ptr, 0,
 				sizeof(struct ipa_tether_device_info));
@@ -5959,6 +5989,11 @@ static inline int rmnet_ipa3_delete_lan_client_info
 		for (i = 0; i < IPA_MAX_NUM_HW_PATH_CLIENTS; i++)
 			teth_ptr->lan_client[i].client_idx = -1;
 	} else {
+		if (lan_clnt_idx < 0 ||
+		    lan_clnt_idx >= IPA_MAX_NUM_HW_PATH_CLIENTS) {
+			IPAWANERR("Invalid lan_clnt_idx: %d\n", lan_clnt_idx);
+			return -EINVAL;
+		}
 		lan_client = &teth_ptr->lan_client[lan_clnt_idx];
 
 		/* Reset the client info before sending the message. */
@@ -6902,6 +6937,8 @@ void ipa3_wwan_cleanup(void)
 {
 	int ret;
 
+	if (!rmnet_ipa3_ctx)
+		return;
 	platform_driver_unregister(&rmnet_ipa_driver);
 	if (rmnet_ipa3_ctx->lcl_mdm_subsys_notify_handle) {
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0))
