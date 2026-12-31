@@ -468,10 +468,12 @@ static int wait_for_pll(struct clk_alpha_pll *pll, u32 mask, bool inverse,
 		ret = regmap_read(pll->clkr.regmap, PLL_MODE(pll), &val);
 		if (ret)
 			return ret;
-		if (inverse && !(val & mask))
+		if (inverse) { /* COS17_R12_W3_ALPHA_PLL_FIX */
+			if (!(val & mask))
+				return 0;
+		} else if ((val & mask) == mask) {
 			return 0;
-		else if ((val & mask) == mask)
-			return 0;
+		}
 
 		udelay(1);
 	}
@@ -815,8 +817,12 @@ static const struct pll_vco *
 alpha_pll_find_vco(const struct clk_alpha_pll *pll, unsigned long rate)
 {
 	const struct pll_vco *v = pll->vco_table;
-	const struct pll_vco *end = v + pll->num_vco;
+	const struct pll_vco *end;
 
+	if (!v || !pll->num_vco)
+		return NULL;
+
+	end = v + pll->num_vco;
 	for (; v < end; v++)
 		if (rate >= v->min_freq && rate <= v->max_freq)
 			return v;
@@ -827,19 +833,23 @@ alpha_pll_find_vco(const struct clk_alpha_pll *pll, unsigned long rate)
 static unsigned long
 clk_alpha_pll_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 {
-	u32 l, low, high, ctl;
+	u32 l = 0, low = 0, high = 0, ctl = 0;
 	u64 a = 0, prate = parent_rate;
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
 	u32 alpha_width = pll_alpha_width(pll);
 
-	regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l);
+	if (regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l))
+		return 0;
 
-	regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &ctl);
+	if (regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &ctl))
+		return 0;
 	if (ctl & PLL_ALPHA_EN) {
-		regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll), &low);
+		if (regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll), &low))
+			return 0;
 		if (alpha_width > 32) {
-			regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL_U(pll),
-				    &high);
+			if (regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL_U(pll),
+					&high))
+				return 0;
 			a = (u64)high << 32 | low;
 		} else {
 			a = low & GENMASK(alpha_width - 1, 0);
@@ -884,7 +894,7 @@ static const struct pll_vco_data
 {
 	int i;
 
-	if (!data)
+	if (!data || !size)
 		return NULL;
 
 	for (i = 0; i < size; i++) {
@@ -892,15 +902,17 @@ static const struct pll_vco_data
 			return &data[i];
 	}
 
-	return &data[i - 1];
+	return &data[size - 1];
 }
 
 static int __clk_alpha_pll_update_latch(struct clk_alpha_pll *pll)
 {
 	int ret;
-	u32 mode;
+	u32 mode = 0;
 
-	regmap_read(pll->clkr.regmap, PLL_MODE(pll), &mode);
+	ret = regmap_read(pll->clkr.regmap, PLL_MODE(pll), &mode);
+	if (ret)
+		return ret;
 
 	/* Latch the input to the PLL */
 	regmap_update_bits(pll->clkr.regmap, PLL_MODE(pll), PLL_UPDATE,
@@ -1058,11 +1070,14 @@ static long clk_alpha_pll_round_rate(struct clk_hw *hw, unsigned long rate,
 	u64 a;
 	unsigned long min_freq, max_freq;
 
+	if (!prate || !*prate)
+		return 0;
+
 	if (rate < pll->min_supported_freq)
 		return pll->min_supported_freq;
 
 	rate = alpha_pll_round_rate(rate, *prate, &l, &a, alpha_width);
-	if (!pll->vco_table || alpha_pll_find_vco(pll, rate))
+	if (!pll->vco_table || !pll->num_vco || alpha_pll_find_vco(pll, rate))
 		return rate;
 
 	min_freq = pll->vco_table[0].min_freq;
@@ -1125,6 +1140,14 @@ alpha_huayra_pll_round_rate(unsigned long rate, unsigned long prate,
 	u64 remainder;
 	u64 quotient;
 
+	if (!prate) {
+		if (l)
+			*l = 0;
+		if (a)
+			*a = 0;
+		return 0;
+	}
+
 	quotient = rate;
 	remainder = do_div(quotient, prate);
 	*l = quotient;
@@ -1154,13 +1177,16 @@ alpha_pll_huayra_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 {
 	u64 rate = parent_rate, tmp;
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	u32 l, alpha = 0, ctl, alpha_m, alpha_n;
+	u32 l = 0, alpha = 0, ctl = 0, alpha_m, alpha_n;
 
-	regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l);
-	regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &ctl);
+	if (regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l))
+		return 0;
+	if (regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &ctl))
+		return 0;
 
 	if (ctl & PLL_ALPHA_EN) {
-		regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll), &alpha);
+		if (regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll), &alpha))
+			return 0;
 		/*
 		 * Depending upon alpha_mode, it can be treated as M/N value or
 		 * as a two’s complement number. When alpha_mode=1,
@@ -1183,6 +1209,8 @@ alpha_pll_huayra_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 
 		alpha_m = alpha >> PLL_HUAYRA_M_SHIFT & PLL_HUAYRA_M_MASK;
 		alpha_n = alpha >> PLL_HUAYRA_N_SHIFT & PLL_HUAYRA_N_MASK;
+		if (!alpha_n)
+			return 0;
 
 		rate *= l;
 		tmp = parent_rate;
@@ -1207,14 +1235,24 @@ static int alpha_pll_huayra_set_rate(struct clk_hw *hw, unsigned long rate,
 				     unsigned long prate)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	u32 l, a, ctl, cur_alpha = 0;
+	u32 l = 0, a = 0, ctl = 0, cur_alpha = 0;
+	int ret;
+
+	if (!prate)
+		return -EINVAL;
 
 	rate = alpha_huayra_pll_round_rate(rate, prate, &l, &a);
 
-	regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &ctl);
+	ret = regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &ctl);
+	if (ret)
+		return ret;
 
-	if (ctl & PLL_ALPHA_EN)
-		regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll), &cur_alpha);
+	if (ctl & PLL_ALPHA_EN) {
+		ret = regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll),
+				  &cur_alpha);
+		if (ret)
+			return ret;
+	}
 
 	/*
 	 * Huayra PLL supports PLL dynamic programming. User can change L_VAL,
@@ -1250,6 +1288,9 @@ static long alpha_pll_huayra_round_rate(struct clk_hw *hw, unsigned long rate,
 					unsigned long *prate)
 {
 	u32 l, a;
+
+	if (!prate || !*prate)
+		return 0;
 
 	return alpha_huayra_pll_round_rate(rate, *prate, &l, &a);
 }
@@ -1349,10 +1390,12 @@ static unsigned long
 clk_trion_pll_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	u32 l, frac, alpha_width = pll_alpha_width(pll);
+	u32 l = 0, frac = 0, alpha_width = pll_alpha_width(pll);
 
-	regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l);
-	regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll), &frac);
+	if (regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l))
+		return 0;
+	if (regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll), &frac))
+		return 0;
 
 	return alpha_pll_calc_rate(parent_rate, l, frac, alpha_width);
 }
@@ -1360,7 +1403,8 @@ clk_trion_pll_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 static void clk_alpha_pll_list_registers(struct seq_file *f, struct clk_hw *hw)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	int size, i, val;
+	int size, i;
+	u32 val = 0;
 
 	static struct clk_register_data data[] = {
 		{"PLL_MODE", PLL_OFF_MODE},
@@ -1506,7 +1550,8 @@ static void clk_alpha_pll_huayra_list_registers(struct seq_file *f,
 							struct clk_hw *hw)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	int size, i, val;
+	int size, i;
+	u32 val = 0;
 
 	static struct clk_register_data data[] = {
 		{"PLL_MODE", PLL_OFF_MODE},
@@ -1596,7 +1641,8 @@ EXPORT_SYMBOL_GPL(clk_alpha_pll_hwfsm_ops);
 static void clk_trion_pll_list_registers(struct seq_file *f, struct clk_hw *hw)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	int size, i, val;
+	int size, i;
+	u32 val = 0;
 
 	static struct clk_register_data data[] = {
 		{"PLL_MODE", PLL_OFF_MODE},
@@ -1672,9 +1718,10 @@ static unsigned long
 clk_alpha_pll_postdiv_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 {
 	struct clk_alpha_pll_postdiv *pll = to_clk_alpha_pll_postdiv(hw);
-	u32 ctl;
+	u32 ctl = 0;
 
-	regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &ctl);
+	if (regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &ctl))
+		return 0;
 
 	ctl >>= PLL_POST_DIV_SHIFT;
 	ctl &= PLL_POST_DIV_MASK(pll);
@@ -1720,9 +1767,15 @@ clk_alpha_pll_postdiv_round_ro_rate(struct clk_hw *hw, unsigned long rate,
 {
 	struct clk_alpha_pll_postdiv *pll = to_clk_alpha_pll_postdiv(hw);
 	struct clk_hw *parent_hw;
-	u32 ctl, div;
+	u32 ctl = 0, div;
+	int ret;
 
-	regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &ctl);
+	if (!prate)
+		return -EINVAL;
+
+	ret = regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &ctl);
+	if (ret)
+		return ret;
 
 	ctl >>= PLL_POST_DIV_SHIFT;
 	ctl &= BIT(pll->width) - 1;
@@ -1744,6 +1797,9 @@ static int clk_alpha_pll_postdiv_set_rate(struct clk_hw *hw, unsigned long rate,
 {
 	struct clk_alpha_pll_postdiv *pll = to_clk_alpha_pll_postdiv(hw);
 	int div;
+
+	if (!rate || !parent_rate)
+		return -EINVAL;
 
 	/* 16 -> 0xf, 8 -> 0x7, 4 -> 0x3, 2 -> 0x1, 1 -> 0x0 */
 	div = DIV_ROUND_UP_ULL(parent_rate, rate) - 1;
@@ -1888,10 +1944,12 @@ static unsigned long alpha_pll_fabia_recalc_rate(struct clk_hw *hw,
 						unsigned long parent_rate)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	u32 l, frac, alpha_width = pll_alpha_width(pll);
+	u32 l = 0, frac = 0, alpha_width = pll_alpha_width(pll);
 
-	regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l);
-	regmap_read(pll->clkr.regmap, PLL_FRAC(pll), &frac);
+	if (regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l))
+		return 0;
+	if (regmap_read(pll->clkr.regmap, PLL_FRAC(pll), &frac))
+		return 0;
 
 	return alpha_pll_calc_rate(parent_rate, l, frac, alpha_width);
 }
@@ -1997,7 +2055,8 @@ static int alpha_pll_fabia_prepare(struct clk_hw *hw)
 static void clk_fabia_pll_list_registers(struct seq_file *f, struct clk_hw *hw)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	int size, i, val;
+	int size, i;
+	u32 val = 0;
 
 	static struct clk_register_data data[] = {
 		{"PLL_MODE", PLL_OFF_MODE},
@@ -2092,19 +2151,21 @@ static unsigned long clk_alpha_pll_postdiv_fabia_recalc_rate(struct clk_hw *hw,
 
 	ret = regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &val);
 	if (ret)
-		return ret;
+		return 0;
 
 	val >>= pll->post_div_shift;
 	val &= BIT(pll->width) - 1;
 
-	for (i = 0; i < pll->num_post_div; i++) {
-		if (pll->post_div_table[i].val == val) {
-			div = pll->post_div_table[i].div;
-			break;
+	if (pll->post_div_table) {
+		for (i = 0; i < pll->num_post_div; i++) {
+			if (pll->post_div_table[i].val == val) {
+				div = pll->post_div_table[i].div;
+				break;
+			}
 		}
 	}
 
-	return (parent_rate / div);
+	return div ? (parent_rate / div) : 0;
 }
 
 static unsigned long
@@ -2116,10 +2177,11 @@ clk_trion_pll_postdiv_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 
 	if (!pll->post_div_table) {
 		pr_err("Missing the post_div_table for the PLL\n");
-		return -EINVAL;
+		return 0;
 	}
 
-	regmap_read(regmap, PLL_USER_CTL(pll), &val);
+	if (regmap_read(regmap, PLL_USER_CTL(pll), &val))
+		return 0;
 
 	val >>= pll->post_div_shift;
 	val &= PLL_POST_DIV_MASK(pll);
@@ -2131,7 +2193,7 @@ clk_trion_pll_postdiv_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 		}
 	}
 
-	return (parent_rate / div);
+	return div ? (parent_rate / div) : 0;
 }
 
 static long
@@ -2157,6 +2219,9 @@ clk_trion_pll_postdiv_set_rate(struct clk_hw *hw, unsigned long rate,
 		return -EINVAL;
 	}
 
+	if (!rate)
+		return -EINVAL;
+
 	div = DIV_ROUND_UP_ULL(parent_rate, rate);
 	for (i = 0; i < pll->num_post_div; i++) {
 		if (pll->post_div_table[i].div == div) {
@@ -2164,6 +2229,8 @@ clk_trion_pll_postdiv_set_rate(struct clk_hw *hw, unsigned long rate,
 			break;
 		}
 	}
+	if (i == pll->num_post_div)
+		return -EINVAL;
 
 	return regmap_update_bits(regmap, PLL_USER_CTL(pll),
 				  PLL_POST_DIV_MASK(pll) << pll->post_div_shift,
@@ -2203,6 +2270,9 @@ static int clk_alpha_pll_postdiv_fabia_set_rate(struct clk_hw *hw,
 	if (val & PLL_VOTE_FSM_ENA)
 		return 0;
 
+	if (!pll->post_div_table || !rate)
+		return -EINVAL;
+
 	div = DIV_ROUND_UP_ULL(parent_rate, rate);
 	for (i = 0; i < pll->num_post_div; i++) {
 		if (pll->post_div_table[i].div == div) {
@@ -2210,6 +2280,8 @@ static int clk_alpha_pll_postdiv_fabia_set_rate(struct clk_hw *hw,
 			break;
 		}
 	}
+	if (i == pll->num_post_div)
+		return -EINVAL;
 
 	return regmap_update_bits(pll->clkr.regmap, PLL_USER_CTL(pll),
 				(BIT(pll->width) - 1) << pll->post_div_shift,
@@ -2473,7 +2545,8 @@ static void lucid_pll_list_registers(struct seq_file *f,
 		struct clk_hw *hw)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	int size, i, val;
+	int size, i;
+	u32 val = 0;
 
 	static struct clk_register_data data[] = {
 		{"PLL_MODE", PLL_OFF_MODE},
@@ -2596,7 +2669,8 @@ static int clk_alpha_pll_agera_set_rate(struct clk_hw *hw, unsigned long rate,
 static void clk_agera_pll_list_registers(struct seq_file *f, struct clk_hw *hw)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	int size, i, val;
+	int size, i;
+	u32 val = 0;
 
 	static struct clk_register_data data[] = {
 		{"PLL_MODE", PLL_OFF_MODE},
@@ -3115,7 +3189,8 @@ static void clk_alpha_pll_zonda_list_registers(struct seq_file *f,
 							struct clk_hw *hw)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	int size, i, val;
+	int size, i;
+	u32 val = 0;
 
 	static struct clk_register_data data[] = {
 		{"PLL_MODE", PLL_OFF_MODE},
@@ -3915,7 +3990,7 @@ static void clk_zonda_evo_pll_disable(struct clk_hw *hw)
 	u32 val, mask;
 	int ret;
 
-	ret = regmap_read(pll->clkr.regmap, PLL_MODE(pll), &val);
+	ret = regmap_read(pll->clkr.regmap, PLL_USER_CTL(pll), &val);
 	if (ret)
 		return;
 
@@ -3949,10 +4024,12 @@ static unsigned long
 clk_zonda_evo_pll_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	u32 l, frac;
+	u32 l = 0, frac = 0;
 
-	regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l);
-	regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll), &frac);
+	if (regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l))
+		return 0;
+	if (regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll), &frac))
+		return 0;
 
 	return alpha_pll_calc_rate(parent_rate, l, frac, ALPHA_BITWIDTH);
 }
@@ -3961,7 +4038,8 @@ static void clk_alpha_pll_zonda_evo_list_registers(struct seq_file *f,
 							struct clk_hw *hw)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	int size, i, val;
+	int size, i;
+	u32 val = 0;
 
 	static struct clk_register_data data[] = {
 		{"PLL_MODE", PLL_OFF_MODE},
@@ -4018,9 +4096,14 @@ int clk_zonda_evo_pll_configure(struct clk_alpha_pll *pll, struct regmap *regmap
 {
 	int ret;
 
+	if (!config)
+		return -EINVAL;
+
 	ret = __zonda_pll_is_enabled(pll, regmap);
-	if (ret)
+	if (ret < 0)
 		return ret;
+	if (ret)
+		return 0;
 
 	if (config->l)
 		ret |= regmap_write(regmap, PLL_L_VAL(pll), config->l);
@@ -4241,9 +4324,9 @@ static int clk_alpha_pll_slew_set_rate(struct clk_hw *hw, unsigned long rate,
 
 	if (clk_hw_is_enabled(hw)) {
 		if (pll->flags & SUPPORTS_DYNAMIC_UPDATE)
-			clk_alpha_pll_dynamic_update(pll);
+			return clk_alpha_pll_dynamic_update(pll);
 		else
-			clk_alpha_pll_slew_update(pll);
+			return clk_alpha_pll_slew_update(pll);
 	}
 
 	return 0;
@@ -4269,6 +4352,9 @@ static int clk_alpha_pll_calibrate(struct clk_hw *hw)
 		pr_err("alpha pll: no valid parent found\n");
 		return -EINVAL;
 	}
+
+	if (!pll->vco_table || !pll->num_vco || !clk_hw_get_rate(parent))
+		return -EINVAL;
 
 	vco = alpha_pll_find_vco(pll, clk_hw_get_rate(hw));
 	if (!vco) {
@@ -4962,10 +5048,12 @@ static unsigned long
 clk_regera_pll_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	u32 l, frac, alpha_width = pll_alpha_width(pll);
+	u32 l = 0, frac = 0, alpha_width = pll_alpha_width(pll);
 
-	regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l);
-	regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll), &frac);
+	if (regmap_read(pll->clkr.regmap, PLL_L_VAL(pll), &l))
+		return 0;
+	if (regmap_read(pll->clkr.regmap, PLL_ALPHA_VAL(pll), &frac))
+		return 0;
 
 	return alpha_pll_calc_rate(parent_rate, l, frac, alpha_width);
 }
@@ -4973,7 +5061,8 @@ clk_regera_pll_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 static void clk_regera_pll_list_registers(struct seq_file *f, struct clk_hw *hw)
 {
 	struct clk_alpha_pll *pll = to_clk_alpha_pll(hw);
-	int size, i, val;
+	int size, i;
+	u32 val = 0;
 
 	static struct clk_register_data data[] = {
 		{"PLL_MODE", PLL_OFF_MODE},
