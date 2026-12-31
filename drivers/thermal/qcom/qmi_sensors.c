@@ -198,8 +198,8 @@ static void qmi_ts_ind_cb(struct qmi_handle *qmi, struct sockaddr_qrtr *sq,
 	struct qmi_ts_instance *ts = container_of(qmi, struct qmi_ts_instance,
 							handle);
 
-	if (!txn) {
-		pr_err("Invalid transaction\n");
+	if (!txn || !ind_msg) {
+		pr_err("Invalid transaction or message\n");
 		return;
 	}
 
@@ -278,9 +278,9 @@ static int qmi_ts_request(struct qmi_sensor *qmi_sens,
 		goto qmi_send_exit;
 	}
 	if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
-		ret = resp.resp.result;
-		pr_err("qmi NOT success for %s ret:%d\n",
-			qmi_sens->qmi_name, ret);
+		pr_err("qmi NOT success for %s res:%d\n",
+			qmi_sens->qmi_name, resp.resp.result);
+		ret = -EREMOTEIO;
 		goto qmi_send_exit;
 	}
 	ret = 0;
@@ -410,14 +410,16 @@ static int verify_sensor_and_register(struct qmi_ts_instance *ts)
 		goto reg_exit;
 	}
 	if (ts_resp->resp.result != QMI_RESULT_SUCCESS_V01) {
-		ret = ts_resp->resp.result;
-		pr_err("Get sensor list NOT success for inst_id:0x%x ret:%d\n",
-			ts->inst_id, ret);
+		pr_err("Get sensor list NOT success for inst_id:0x%x res:%d\n",
+			ts->inst_id, ts_resp->resp.result);
+		ret = -EREMOTEIO;
 		goto reg_exit;
 	}
 	mutex_unlock(&ts->mutex);
 
-	for (i = 0; i < ts_resp->sensor_list_len; i++) {
+	for (i = 0; ts_resp->sensor_list_valid &&
+	     i < min_t(u32, ts_resp->sensor_list_len,
+		       QMI_TS_SENSOR_LIST_MAX_V01); i++) {
 		struct qmi_sensor *qmi_sens = NULL;
 
 		list_for_each_entry(qmi_sens, &ts->ts_sensor_list,
@@ -442,7 +444,8 @@ static int verify_sensor_and_register(struct qmi_ts_instance *ts)
 
 	/* Check and get sensor list extended */
 	for (i = 0; ts_resp->sensor_list_ext01_valid &&
-		 (i < ts_resp->sensor_list_ext01_len); i++) {
+	     i < min_t(u32, ts_resp->sensor_list_ext01_len,
+		       QMI_TS_SENSOR_LIST_EXT01_MAX_V01); i++) {
 		struct qmi_sensor *qmi_sens = NULL;
 
 		list_for_each_entry(qmi_sens, &ts->ts_sensor_list,
