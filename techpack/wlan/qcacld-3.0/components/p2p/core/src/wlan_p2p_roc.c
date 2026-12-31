@@ -877,9 +877,11 @@ QDF_STATUS p2p_process_cleanup_roc_queue(
 			ret = qdf_list_remove_node(
 					&p2p_soc_obj->roc_q,
 					(qdf_list_node_t *)roc_ctx);
-			if (ret == QDF_STATUS_SUCCESS)
+			if (ret == QDF_STATUS_SUCCESS) {
+				qdf_idr_remove(&p2p_soc_obj->p2p_idr,
+					       roc_ctx->id);
 				qdf_mem_free(roc_ctx);
-			else
+			} else
 				p2p_err("Failed to remove roc ctx from queue");
 		}
 	}
