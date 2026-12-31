@@ -48,12 +48,20 @@ void wlan_tdls_register_lim_callbacks(struct wlan_objmgr_psoc *psoc,
 	soc_obj->tdls_cb.delete_all_tdls_peers = cbs->delete_all_tdls_peers;
 }
 
+/* COS17_R7_W5_TDLS_API_FIX */
 static QDF_STATUS tdls_teardown_flush_cb(struct scheduler_msg *msg)
 {
-	struct tdls_link_teardown *tdls_teardown = msg->bodyptr;
-	struct wlan_objmgr_psoc *psoc = tdls_teardown->psoc;
+	struct tdls_link_teardown *tdls_teardown;
+	struct wlan_objmgr_psoc *psoc;
 
-	wlan_objmgr_psoc_release_ref(psoc, WLAN_TDLS_SB_ID);
+	if (!msg || !msg->bodyptr)
+		return QDF_STATUS_E_INVAL;
+
+	tdls_teardown = msg->bodyptr;
+	psoc = tdls_teardown->psoc;
+
+	if (psoc)
+		wlan_objmgr_psoc_release_ref(psoc, WLAN_TDLS_SB_ID);
 	qdf_mem_free(tdls_teardown);
 
 	return QDF_STATUS_SUCCESS;
@@ -65,11 +73,18 @@ QDF_STATUS wlan_tdls_teardown_links(struct wlan_objmgr_psoc *psoc)
 	struct scheduler_msg msg = {0, };
 	struct tdls_link_teardown *link_teardown;
 
+	if (!psoc)
+		return QDF_STATUS_E_NULL_VALUE;
+
 	link_teardown = qdf_mem_malloc(sizeof(*link_teardown));
 	if (!link_teardown)
 		return QDF_STATUS_E_NOMEM;
 
-	wlan_objmgr_psoc_get_ref(psoc, WLAN_TDLS_SB_ID);
+	status = wlan_objmgr_psoc_try_get_ref(psoc, WLAN_TDLS_SB_ID);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(link_teardown);
+		return status;
+	}
 	link_teardown->psoc = psoc;
 	msg.bodyptr = link_teardown;
 	msg.callback = tdls_process_cmd;
