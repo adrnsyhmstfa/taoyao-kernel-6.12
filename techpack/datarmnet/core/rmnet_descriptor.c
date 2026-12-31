@@ -911,6 +911,10 @@ static struct sk_buff *rmnet_alloc_skb(struct rmnet_frag_descriptor *frag_desc,
 			skb_set_transport_header(head_skb, frag_desc->ip_len);
 
 		/* Pull the headers off carefully */
+		if (hdr_len > frag_desc->len) { /* COS17_R3_RMNET_DESC_FIX */
+			kfree_skb(head_skb);
+			return NULL;
+		}
 		if (hdr_len == frag_desc->len)
 			/* Fast forward "header only" packets */
 			goto skip_frags;
@@ -952,8 +956,10 @@ add_frag:
 		} else {
 			/* Alloc a new skb and try again */
 			skb = alloc_skb(0, GFP_ATOMIC);
-			if (!skb)
-				break;
+			if (!skb) {
+				kfree_skb(head_skb);
+				return NULL;
+			}
 
 			if (current_skb == head_skb)
 				shinfo->frag_list = skb;
@@ -1328,6 +1334,8 @@ rmnet_frag_segment_coal_data(struct rmnet_frag_descriptor *coal_desc,
 		return;
 
 	/* Pull off the headers we no longer need */
+	if (coal_desc->len <= sizeof(struct rmnet_map_header) + sizeof(coal_hdr))
+		return;
 	if (!rmnet_frag_pull(coal_desc, port, sizeof(struct rmnet_map_header) +
 					      sizeof(coal_hdr)))
 		return;
@@ -1747,6 +1755,9 @@ static int rmnet_frag_checksum_pkt(struct rmnet_frag_descriptor *frag_desc)
 		 * once ;)
 		 */
 		frag_desc->ip_len = (*version & 0xF) * 4;
+		if (frag_desc->ip_len < sizeof(*iph) ||
+		    frag_desc->len < offset + frag_desc->ip_len)
+			return -EINVAL;
 		iph = rmnet_frag_header_ptr(frag_desc, offset,
 					    frag_desc->ip_len,
 					    __iph);
@@ -1755,7 +1766,8 @@ static int rmnet_frag_checksum_pkt(struct rmnet_frag_descriptor *frag_desc)
 
 		/* Length needs to be sensible */
 		csum_len = ntohs(iph->tot_len);
-		if (csum_len > frag_desc->len - offset)
+		if (csum_len < frag_desc->ip_len ||
+		    csum_len > frag_desc->len - offset)
 			return -EINVAL;
 
 		csum_len -= frag_desc->ip_len;
@@ -1788,11 +1800,11 @@ static int rmnet_frag_checksum_pkt(struct rmnet_frag_descriptor *frag_desc)
 						     offset + sizeof(*ip6h),
 						     &protocol, &frag_off,
 						     &frag_hdr);
-		if (ip_len < 0 || frag_off)
+		if (ip_len < offset + (int)sizeof(*ip6h) || frag_off)
 			return -EINVAL;
 
 		/* Length needs to be sensible */
-		frag_desc->ip_len = (u16)ip_len;
+		frag_desc->ip_len = (u16)(ip_len - offset);
 		csum_len = ntohs(ip6h->payload_len);
 		if (csum_len + frag_desc->ip_len > frag_desc->len - offset)
 			return -EINVAL;
@@ -1891,7 +1903,8 @@ int rmnet_frag_process_next_hdr_packet(struct rmnet_frag_descriptor *frag_desc,
 
 		rmnet_frag_segment_coal_data(frag_desc, nlo_err_mask, port,
 					     list);
-		if (list_first_entry(list, struct rmnet_frag_descriptor,
+		if (list_empty(list) ||
+		    list_first_entry(list, struct rmnet_frag_descriptor,
 				     list) != frag_desc)
 			rmnet_recycle_frag_descriptor(frag_desc, port);
 		break;
@@ -1918,6 +1931,10 @@ int rmnet_frag_process_next_hdr_packet(struct rmnet_frag_descriptor *frag_desc,
 			}
 		}
 
+		if (frag_desc->len <= offset + sizeof(*csum_hdr) || !len) {
+			rc = -EINVAL;
+			break;
+		}
 		if (!rmnet_frag_pull(frag_desc, port,
 				     offset + sizeof(*csum_hdr))) {
 			rc = -EINVAL;
@@ -1961,6 +1978,8 @@ __rmnet_frag_ingress_handler(struct rmnet_frag_descriptor *frag_desc,
 
 	mux_id = qmap->mux_id;
 	pad = qmap->pad_len;
+	if (ntohs(qmap->pkt_len) < pad)
+		goto recycle;
 	len = ntohs(qmap->pkt_len) - pad;
 
 	if (qmap->cd_bit) {
