@@ -149,12 +149,13 @@ static inline bool match_memfree_addr(struct memfree_entry *entry,
 int kgsl_memfree_find_entry(pid_t ptname, uint64_t *gpuaddr,
 	uint64_t *size, uint64_t *flags, pid_t *pid)
 {
-	int ptr;
+	int ptr; /* COS17_R6_KGSL_CORE_FIX */
+	unsigned long irqflags;
 
 	if (memfree.list == NULL)
 		return 0;
 
-	spin_lock(&memfree_lock);
+	spin_lock_irqsave(&memfree_lock, irqflags);
 
 	ptr = memfree.head - 1;
 	if (ptr < 0)
@@ -170,7 +171,7 @@ int kgsl_memfree_find_entry(pid_t ptname, uint64_t *gpuaddr,
 			*size = entry->size;
 			*pid = entry->pid;
 
-			spin_unlock(&memfree_lock);
+			spin_unlock_irqrestore(&memfree_lock, irqflags);
 			return 1;
 		}
 
@@ -180,7 +181,7 @@ int kgsl_memfree_find_entry(pid_t ptname, uint64_t *gpuaddr,
 			ptr = MEMFREE_ENTRIES - 1;
 	}
 
-	spin_unlock(&memfree_lock);
+	spin_unlock_irqrestore(&memfree_lock, irqflags);
 	return 0;
 }
 
@@ -189,11 +190,12 @@ static void kgsl_memfree_purge(struct kgsl_pagetable *pagetable,
 {
 	pid_t ptname = pagetable ? pagetable->name : 0;
 	int i;
+	unsigned long irqflags;
 
-	if (memfree.list == NULL)
+	if (memfree.list == NULL || !size || gpuaddr + size < gpuaddr)
 		return;
 
-	spin_lock(&memfree_lock);
+	spin_lock_irqsave(&memfree_lock, irqflags);
 
 	for (i = 0; i < MEMFREE_ENTRIES; i++) {
 		struct memfree_entry *entry = &memfree.list[i];
@@ -207,15 +209,18 @@ static void kgsl_memfree_purge(struct kgsl_pagetable *pagetable,
 			entry->size = gpuaddr - entry->gpuaddr;
 		} else if (gpuaddr <= entry->gpuaddr) {
 			if (gpuaddr + size > entry->gpuaddr &&
-				gpuaddr + size < entry->gpuaddr + entry->size)
+				gpuaddr + size < entry->gpuaddr + entry->size) {
 				/* Truncate the beginning of the entry */
+				entry->size -= (gpuaddr + size) -
+						entry->gpuaddr;
 				entry->gpuaddr = gpuaddr + size;
-			else if (gpuaddr + size >= entry->gpuaddr + entry->size)
+			} else if (gpuaddr + size >= entry->gpuaddr + entry->size) {
 				/* Remove the entire entry */
 				entry->size = 0;
+			}
 		}
 	}
-	spin_unlock(&memfree_lock);
+	spin_unlock_irqrestore(&memfree_lock, irqflags);
 }
 
 static void kgsl_memfree_add(pid_t pid, pid_t ptname, uint64_t gpuaddr,
@@ -223,11 +228,12 @@ static void kgsl_memfree_add(pid_t pid, pid_t ptname, uint64_t gpuaddr,
 
 {
 	struct memfree_entry *entry;
+	unsigned long irqflags;
 
 	if (memfree.list == NULL)
 		return;
 
-	spin_lock(&memfree_lock);
+	spin_lock_irqsave(&memfree_lock, irqflags);
 
 	entry = &memfree.list[memfree.head];
 
@@ -242,7 +248,7 @@ static void kgsl_memfree_add(pid_t pid, pid_t ptname, uint64_t gpuaddr,
 	if (memfree.head == memfree.tail)
 		memfree.tail = (memfree.tail + 1) % MEMFREE_ENTRIES;
 
-	spin_unlock(&memfree_lock);
+	spin_unlock_irqrestore(&memfree_lock, irqflags);
 }
 
 int kgsl_readtimestamp(struct kgsl_device *device, void *priv,
@@ -1256,8 +1262,8 @@ static struct kgsl_process_private *kgsl_process_private_new(
 
 	/* Allocate a pagetable for the new process object */
 	private->pagetable = kgsl_mmu_getpagetable(&device->mmu, pid_nr(cur_pid));
-	if (IS_ERR(private->pagetable)) {
-		int err = PTR_ERR(private->pagetable);
+	if (IS_ERR_OR_NULL(private->pagetable)) {
+		int err = private->pagetable ? PTR_ERR(private->pagetable) : -ENOMEM;
 
 		kgsl_put_work_period(private->period);
 		idr_destroy(&private->mem_idr);
@@ -3668,11 +3674,12 @@ long kgsl_ioctl_map_user_mem(struct kgsl_device_private *dev_priv,
 	param->gpuaddr = (unsigned long)
 		entry->memdesc.gpuaddr + (param->offset & PAGE_MASK);
 
-	KGSL_STATS_ADD(param->len, &kgsl_driver.stats.mapped,
+	KGSL_STATS_ADD(entry->memdesc.size, &kgsl_driver.stats.mapped,
 		&kgsl_driver.stats.mapped_max);
 
 	kgsl_process_add_stats(private,
-			kgsl_memdesc_usermem_type(&entry->memdesc), param->len);
+			kgsl_memdesc_usermem_type(&entry->memdesc),
+			entry->memdesc.size);
 
 	trace_kgsl_mem_map(entry, param->fd);
 
@@ -4645,7 +4652,7 @@ kgsl_mmap_memstore(struct file *file, struct kgsl_device *device,
 		struct vm_area_struct *vma)
 {
 	struct kgsl_memdesc *memdesc = device->memstore;
-	unsigned int vma_size = vma->vm_end - vma->vm_start;
+	unsigned long vma_size = vma->vm_end - vma->vm_start;
 
 	/* The memstore can only be mapped as read only */
 
@@ -4913,6 +4920,9 @@ static unsigned long get_svm_unmapped_area(struct file *file,
 				return -EBUSY;
 
 		}
+
+		if (iova <= start)
+			break;
 
 		iova = kgsl_mmu_find_svm_region(private->pagetable,
 			start, iova - 1, len, align);
@@ -5361,7 +5371,7 @@ int kgsl_device_platform_probe(struct kgsl_device *device)
 	return 0;
 
 error_pwrctrl_close:
-	if (!IS_ERR(device->events_worker))
+	if (!IS_ERR_OR_NULL(device->events_worker))
 		kthread_destroy_worker(device->events_worker);
 
 	kgsl_pwrctrl_close(device);
