@@ -424,9 +424,9 @@ bool reg_11d_enabled_on_host(struct wlan_objmgr_psoc *psoc)
 	struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj;
 
 	psoc_priv_obj = reg_get_psoc_obj(psoc);
-	if (!psoc_priv_obj) {
+	if (!psoc_priv_obj) { /* COS17_R3_REG_11D_BOOL_FIX */
 		reg_err("NULL reg psoc private obj");
-		return QDF_STATUS_E_FAILURE;
+		return false;
 	}
 
 	return (psoc_priv_obj->enable_11d_supp &&
