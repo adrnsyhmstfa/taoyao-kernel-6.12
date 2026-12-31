@@ -197,7 +197,9 @@ ce_send_nolock_srng(struct CE_handle *copyeng,
 
 		src_desc = hal_srng_src_get_next_reaped(scn->hal_soc,
 				src_ring->srng_ctx);
-		if (!src_desc) {
+		if (!src_desc) { /* COS17_R3_CE_SRNG_UNLOCK_FIX */
+			hal_srng_access_end_reap(scn->hal_soc,
+						 src_ring->srng_ctx);
 			Q_TARGET_ACCESS_END(scn);
 			return QDF_STATUS_E_INVAL;
 		}
