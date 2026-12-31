@@ -77,6 +77,8 @@ static int a5xx_probe(struct platform_device *pdev,
 
 	adreno_dev = (struct adreno_device *)
 		of_device_get_match_data(&pdev->dev);
+	if (!adreno_dev)
+		return -ENODEV;
 
 	memset(adreno_dev, 0, sizeof(*adreno_dev));
 
@@ -584,21 +586,32 @@ static int _load_gpmu_firmware(struct adreno_device *adreno_dev)
 		return ret;
 	}
 
+	if (fw->size < 3 * sizeof(uint32_t)) {
+		ret = -EINVAL;
+		goto err;
+	}
+
 	data = (uint32_t *)fw->data;
 
-	if (data[0] >= (fw->size / sizeof(uint32_t)) || data[0] < 2)
+	if (data[0] >= (fw->size / sizeof(uint32_t)) || data[0] < 3) {
+		ret = -EINVAL;
 		goto err;
+	}
 
-	if (data[1] != GPMU_FIRMWARE_ID)
+	if (data[1] != GPMU_FIRMWARE_ID) {
+		ret = -EINVAL;
 		goto err;
+	}
 	ret = _read_fw2_block_header(device, &data[2],
 		data[0] - 2, GPMU_FIRMWARE_ID, gmu_major, 0);
 	if (ret)
 		goto err;
 
 	/* Integer overflow check for cmd_size */
-	if (data[2] > (data[0] - 2))
+	if (data[2] > (data[0] - 2)) {
+		ret = -EINVAL;
 		goto err;
+	}
 
 	cmds = data + data[2] + 3;
 	cmd_size = data[0] - data[2] - 2;
@@ -606,6 +619,7 @@ static int _load_gpmu_firmware(struct adreno_device *adreno_dev)
 	if (cmd_size > GPMU_INST_RAM_SIZE) {
 		dev_err(device->dev,
 			"GPMU firmware block size is larger than RAM size\n");
+		ret = -EINVAL;
 		goto err;
 	}
 
@@ -626,7 +640,7 @@ static void a5xx_spin_idle_debug(struct adreno_device *adreno_dev,
 	unsigned int status, status3, intstatus;
 	unsigned int hwfault;
 
-	dev_err(device->dev, str);
+	dev_err(device->dev, "%s", str);
 
 	kgsl_regread(device, A5XX_CP_RB_RPTR, &rptr);
 	kgsl_regread(device, A5XX_CP_RB_WPTR, &wptr);
@@ -772,6 +786,9 @@ static int _read_fw2_block_header(struct kgsl_device *device,
 	if (header == NULL)
 		return -ENOMEM;
 
+	if (remain < 1)
+		return -EINVAL;
+
 	header_size = header[0];
 	/* Headers have limited size and always occur as pairs of words */
 	if (header_size >  MAX_HEADER_SIZE || header_size >= remain ||
@@ -893,6 +910,8 @@ static void _load_regfile(struct adreno_device *adreno_dev)
 		return;
 
 err:
+	adreno_dev->lm_sequence = NULL;
+	adreno_dev->lm_size = 0;
 	release_firmware(fw);
 	dev_err(device->dev,
 		     "Register file failed to load sz=%d bsz=%llu header=%d\n",
@@ -1188,7 +1207,7 @@ static int64_t a5xx_read_throttling_counters(struct adreno_device *adreno_dev)
 				adreno_dev->gpmu_throttle_counters[i],
 				&busy->throttle_cycles[i]);
 	}
-	adj = th[CRC_MORE50PCT] - th[IDLE_10PCT];
+	adj = (int64_t)th[CRC_MORE50PCT] - (int64_t)th[IDLE_10PCT];
 	adj = th[CRC_50PCT] + th[CRC_LESS50PCT] / 3 + (adj < 0 ? 0 : adj) * 3;
 
 	trace_kgsl_clock_throttling(
@@ -2300,7 +2319,7 @@ static irqreturn_t a5xx_irq_handler(struct adreno_device *adreno_dev)
 	 * so don't touch it yet to avoid a storm
 	 */
 	kgsl_regwrite(device, A5XX_RBBM_INT_CLEAR_CMD,
-		status & ~A5XX_INT_RBBM_AHB_ERROR);
+		status & ~BIT(A5XX_INT_RBBM_AHB_ERROR));
 
 	/* Call the helper function for callbacks */
 	ret = adreno_irq_callbacks(adreno_dev, a5xx_irq_funcs, status);
@@ -2308,9 +2327,9 @@ static irqreturn_t a5xx_irq_handler(struct adreno_device *adreno_dev)
 	trace_kgsl_a5xx_irq_status(adreno_dev, status);
 
 	/* Now chear AHB_ERROR if it was set */
-	if (status & A5XX_INT_RBBM_AHB_ERROR)
+	if (status & BIT(A5XX_INT_RBBM_AHB_ERROR))
 		kgsl_regwrite(device, A5XX_RBBM_INT_CLEAR_CMD,
-			A5XX_INT_RBBM_AHB_ERROR);
+			BIT(A5XX_INT_RBBM_AHB_ERROR));
 
 	return ret;
 }
