@@ -35,15 +35,16 @@ EXPORT_SYMBOL(icc_qnoc_qos_regs);
  * qcom_icc_set_qos - initialize static QoS configurations
  * @node: qcom icc node to operate on
  */
-static void qcom_icc_set_qos(struct qcom_icc_node *node)
+static void qcom_icc_set_qos(struct qcom_icc_node *node) /* COS17_R12_W4_QNOC_QOS_FIX */
 {
-	struct qcom_icc_qosbox *qos = node->qosbox;
+	struct qcom_icc_qosbox *qos;
 	int port;
 
-	if (!node->regmap)
+	if (!node || !node->regmap)
 		return;
 
-	if (!qos)
+	qos = node->qosbox;
+	if (!qos || !qos->config || !qos->regs)
 		return;
 
 	for (port = 0; port < qos->num_ports; port++) {
