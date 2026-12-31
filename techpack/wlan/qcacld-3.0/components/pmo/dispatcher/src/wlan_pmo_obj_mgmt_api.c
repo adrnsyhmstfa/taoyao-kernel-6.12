@@ -173,17 +173,29 @@ QDF_STATUS pmo_psoc_object_created_notification(
 		status = QDF_STATUS_E_FAILURE;
 		goto out;
 	}
+	/* COS17_R7_W5_PMO_OBJ_MGMT_FIX */
 	qdf_spinlock_create(&psoc_ctx->lock);
 	qdf_wake_lock_create(&psoc_ctx->wow.wow_wake_lock, "pmo_wow_wl");
 	status = qdf_event_create(&psoc_ctx->wow.target_suspend);
 	if (status != QDF_STATUS_SUCCESS) {
 		pmo_err("target suspend event initialization failed");
+		qdf_wake_lock_destroy(&psoc_ctx->wow.wow_wake_lock);
+		qdf_spinlock_destroy(&psoc_ctx->lock);
+		wlan_objmgr_psoc_component_obj_detach(psoc,
+				WLAN_UMAC_COMP_PMO, psoc_ctx);
+		qdf_mem_free(psoc_ctx);
 		status = QDF_STATUS_E_FAILURE;
 		goto out;
 	}
 	status = qdf_event_create(&psoc_ctx->wow.target_resume);
 	if (status != QDF_STATUS_SUCCESS) {
 		pmo_err("target resume event initialization failed");
+		qdf_event_destroy(&psoc_ctx->wow.target_suspend);
+		qdf_wake_lock_destroy(&psoc_ctx->wow.wow_wake_lock);
+		qdf_spinlock_destroy(&psoc_ctx->lock);
+		wlan_objmgr_psoc_component_obj_detach(psoc,
+				WLAN_UMAC_COMP_PMO, psoc_ctx);
+		qdf_mem_free(psoc_ctx);
 		status = QDF_STATUS_E_FAILURE;
 		goto out;
 	}
