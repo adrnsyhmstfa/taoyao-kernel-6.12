@@ -495,9 +495,11 @@ static ssize_t ipa3_read_ep_reg(struct file *file, char __user *ubuf,
 			return ret;
 		}
 
-		size += ret;
-		ubuf += nbytes;
-		count -= nbytes;
+		size += ret; /* COS17_R4_IPA_DEBUGFS_FIX */
+		ubuf += ret;
+		count -= ret;
+		if (!count)
+			break;
 	}
 	IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 
@@ -1171,7 +1173,7 @@ static ssize_t ipa3_read_rt(struct file *file, char __user *ubuf, size_t count,
 					ofst_words,
 					entry->rule.attrib.attrib_mask);
 			} else {
-				if (entry->hdr)
+				if (entry->hdr && entry->hdr->offset_entry)
 					ofst = entry->hdr->offset_entry->offset;
 				else
 					ofst = 0;
@@ -4407,7 +4409,7 @@ fail:
 
 void ipa3_debugfs_remove(void)
 {
-	if (IS_ERR(dent)) {
+	if (IS_ERR_OR_NULL(dent)) {
 		IPAERR("Debugfs:folder was not created.\n");
 		return;
 	}
