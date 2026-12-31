@@ -33,21 +33,23 @@ static ssize_t hdd_pm_cinfo_show(struct hdd_context *hdd_ctx)
 	if (!wlan_hdd_validate_modules_state(hdd_ctx))
 		return -EINVAL;
 
+	/* COS17_R7_W2_SYSFS_PM_FIX */
 	conn_info = policy_mgr_get_conn_info(&len);
+	if (!conn_info)
+		return -EINVAL;
 	pr_info("+--------------------------+\n");
 	for (i = 0; i < len; i++) {
-		if (!conn_info->in_use)
+		if (!conn_info[i].in_use)
 			continue;
 
 		pr_info("|table_index[%d]\t\t\n", i);
-		pr_info("|\t|vdev_id - %-10d|\n", conn_info->vdev_id);
-		pr_info("|\t|freq    - %-10d|\n", conn_info->freq);
-		pr_info("|\t|bw      - %-10d|\n", conn_info->bw);
-		pr_info("|\t|mode    - %-10d|\n", conn_info->mode);
-		pr_info("|\t|mac_id  - %-10d|\n", conn_info->mac);
-		pr_info("|\t|in_use  - %-10d|\n", conn_info->in_use);
+		pr_info("|\t|vdev_id - %-10d|\n", conn_info[i].vdev_id);
+		pr_info("|\t|freq    - %-10d|\n", conn_info[i].freq);
+		pr_info("|\t|bw      - %-10d|\n", conn_info[i].bw);
+		pr_info("|\t|mode    - %-10d|\n", conn_info[i].mode);
+		pr_info("|\t|mac_id  - %-10d|\n", conn_info[i].mac);
+		pr_info("|\t|in_use  - %-10d|\n", conn_info[i].in_use);
 		pr_info("+--------------------------+\n");
-		conn_info++;
 	}
 
 	pr_info("|\t|current state dbs - %-10d, sbs - %-10d|\n",
