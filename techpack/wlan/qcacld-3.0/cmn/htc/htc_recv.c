@@ -286,6 +286,10 @@ QDF_STATUS htc_rx_completion_handler(void *Context, qdf_nbuf_t netbuf,
 	HtcHdr = (HTC_FRAME_HDR *) netdata;
 
 	do {
+		if (netlen < HTC_HDR_LENGTH) { /* COS17_R3_HTC_RECV_BOUNDS_FIX */
+			status = QDF_STATUS_E_FAILURE;
+			break;
+		}
 
 		htc_ep_id = HTC_GET_FIELD(HtcHdr, HTC_FRAME_HDR, ENDPOINTID);
 
@@ -416,6 +420,11 @@ QDF_STATUS htc_rx_completion_handler(void *Context, qdf_nbuf_t netbuf,
 			qdf_nbuf_pull_head(netbuf, HTC_HDR_LENGTH);
 			netdata = qdf_nbuf_data(netbuf);
 			netlen = qdf_nbuf_len(netbuf);
+
+			if (netlen < sizeof(HTC_UNKNOWN_MSG)) {
+				status = QDF_STATUS_E_FAILURE;
+				break;
+			}
 
 			htc_msg = (HTC_UNKNOWN_MSG *) netdata;
 			message_id = HTC_GET_FIELD(htc_msg, HTC_UNKNOWN_MSG,
