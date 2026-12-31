@@ -706,9 +706,14 @@ int msm_vdec_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 				"%s: session not supported\n", __func__);
 			goto err_invalid_fmt;
 		}
-		update_log_ctxt(inst->sid, inst->session_type,
+		update_log_ctxt(inst->sid, inst->session_type, /* COS17_R6_VIDC_VDEC_FIX */
 			mplane->pixelformat);
 		memcpy(f, &fmt->v4l2_fmt, sizeof(struct v4l2_format));
+	} else {
+		s_vpr_e(inst->sid, "%s: Unsupported buf type: %d\n",
+			__func__, f->type);
+		rc = -EINVAL;
+		goto err_invalid_fmt;
 	}
 
 	inst->batch.enable = is_batching_allowed(inst);
@@ -721,6 +726,11 @@ err_invalid_fmt:
 int msm_vdec_g_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 {
 	struct v4l2_format *fmt;
+
+	if (!inst || !f) {
+		d_vpr_e("%s: invalid params %pK %pK\n", __func__, inst, f);
+		return -EINVAL;
+	}
 
 	if (f->type == OUTPUT_MPLANE) {
 		fmt = &inst->fmts[OUTPUT_PORT].v4l2_fmt;
@@ -873,7 +883,7 @@ int msm_vdec_s_ctrl(struct msm_vidc_inst *inst, struct v4l2_ctrl *ctrl)
 {
 	int rc = 0;
 
-	if (!inst || !inst->core || !inst->core->device) {
+	if (!inst || !inst->core || !inst->core->device || !ctrl) {
 		d_vpr_e("%s: invalid parameters\n", __func__);
 		return -EINVAL;
 	}
@@ -897,8 +907,9 @@ int msm_vdec_s_ctrl(struct msm_vidc_inst *inst, struct v4l2_ctrl *ctrl)
 							inst->sid);
 		break;
 	case V4L2_CID_MPEG_VIDEO_HEVC_TIER:
+		inst->level &= ~(0xfU << 28);
 		inst->level |=
-			(msm_comm_v4l2_to_hfi(ctrl->id, ctrl->val,
+			((u32)msm_comm_v4l2_to_hfi(ctrl->id, ctrl->val,
 				inst->sid) << 28);
 		break;
 	case V4L2_CID_MPEG_VIDC_VIDEO_DECODE_ORDER:
@@ -927,6 +938,7 @@ int msm_vdec_s_ctrl(struct msm_vidc_inst *inst, struct v4l2_ctrl *ctrl)
 		if (ctrl->val)
 			inst->flags |= VIDC_SECURE;
 		if (msm_comm_check_for_inst_overload(inst->core)) {
+			inst->flags &= ~VIDC_SECURE;
 			s_vpr_e(inst->sid,
 				"%s: Instance count reached Max limit, rejecting session",
 				__func__);
