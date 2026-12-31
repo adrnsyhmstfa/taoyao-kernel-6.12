@@ -52,7 +52,11 @@ int cam_vfe_get_hw_caps(void *hw_priv, void *get_hw_cap_args, uint32_t arg_size)
 		return -EINVAL;
 	}
 
-	core_info = (struct cam_vfe_hw_core_info *)vfe_dev->core_info;
+	core_info = (struct cam_vfe_hw_core_info *)vfe_dev->core_info; /* COS17_R10_W3B_CAM_VFE_CORE_FIX */
+	if (!core_info || !core_info->vfe_top) {
+		CAM_ERR(CAM_ISP, "Invalid core_info or vfe_top");
+		return -EINVAL;
+	}
 
 	if (core_info->vfe_top->hw_ops.get_hw_caps)
 		core_info->vfe_top->hw_ops.get_hw_caps(
@@ -72,6 +76,10 @@ int cam_vfe_reset_irq_top_half(uint32_t    evt_id,
 	struct cam_vfe_soc_private        *soc_private = NULL;
 	void __iomem                      *mem_base;
 
+	if (!th_payload || !th_payload->handler_priv) {
+		CAM_ERR(CAM_ISP, "Invalid reset irq payload");
+		return -EINVAL;
+	}
 	vfe_hw = th_payload->handler_priv;
 	soc_info = &vfe_hw->soc_info;
 	soc_private = soc_info->soc_private;
@@ -162,6 +170,12 @@ int cam_vfe_init_hw(void *hw_priv, void *init_hw_args, uint32_t arg_size)
 		return -EINVAL;
 	}
 
+	core_info = (struct cam_vfe_hw_core_info *)vfe_hw->core_info;
+	if (!core_info || !core_info->vfe_bus || !core_info->vfe_top) {
+		CAM_ERR(CAM_ISP, "Invalid core_info");
+		return -EINVAL;
+	}
+
 	mutex_lock(&vfe_hw->hw_mutex);
 	vfe_hw->open_count++;
 	if (vfe_hw->open_count > 1) {
@@ -173,7 +187,6 @@ int cam_vfe_init_hw(void *hw_priv, void *init_hw_args, uint32_t arg_size)
 	mutex_unlock(&vfe_hw->hw_mutex);
 
 	soc_info = &vfe_hw->soc_info;
-	core_info = (struct cam_vfe_hw_core_info *)vfe_hw->core_info;
 
 	/* Turn ON Regulators, Clocks and other SOC resources */
 	rc = cam_vfe_enable_soc_resources(soc_info);
@@ -212,7 +225,7 @@ int cam_vfe_init_hw(void *hw_priv, void *init_hw_args, uint32_t arg_size)
 		NULL, 0);
 	if (rc) {
 		CAM_ERR(CAM_ISP, "Top HW init Failed rc=%d", rc);
-		goto deinint_vfe_res;
+		goto deinit_vfe_bus;
 	}
 
 	if (core_info->vfe_rd_bus) {
@@ -221,13 +234,21 @@ int cam_vfe_init_hw(void *hw_priv, void *init_hw_args, uint32_t arg_size)
 			NULL, 0);
 		if (rc) {
 			CAM_ERR(CAM_ISP, "Bus RD HW init Failed rc=%d", rc);
-			goto deinint_vfe_res;
+			goto deinit_vfe_top;
 		}
 	}
 
 	vfe_hw->hw_state = CAM_HW_STATE_POWER_UP;
 	return rc;
 
+deinit_vfe_top:
+	if (core_info->vfe_top->hw_ops.deinit)
+		core_info->vfe_top->hw_ops.deinit(
+			core_info->vfe_top->top_priv, NULL, 0);
+deinit_vfe_bus:
+	if (core_info->vfe_bus->hw_ops.deinit)
+		core_info->vfe_bus->hw_ops.deinit(
+			core_info->vfe_bus->bus_priv, NULL, 0);
 deinint_vfe_res:
 	if (isp_res && isp_res->deinit)
 		isp_res->deinit(isp_res, NULL, 0);
@@ -330,6 +351,12 @@ int cam_vfe_reset(void *hw_priv, void *reset_core_args, uint32_t arg_size)
 		return -ENODEV;
 	}
 	core_info = (struct cam_vfe_hw_core_info *)vfe_hw->core_info;
+	if (!core_info || !core_info->vfe_top ||
+		!core_info->vfe_top->hw_ops.reset ||
+		!core_info->vfe_irq_controller) {
+		CAM_ERR(CAM_ISP, "Invalid core_info for reset");
+		return -EINVAL;
+	}
 
 	memset(top_reset_irq_reg_mask, 0, sizeof(top_reset_irq_reg_mask));
 
@@ -369,16 +396,22 @@ int cam_vfe_reset(void *hw_priv, void *reset_core_args, uint32_t arg_size)
 
 	/* Wait for Completion or Timeout of 500ms */
 	rc = wait_for_completion_timeout(&vfe_hw->hw_complete, 500);
-
-	if (!rc)
+	if (!rc) {
 		CAM_ERR(CAM_ISP, "Reset Timeout");
-	else
+		rc = -ETIMEDOUT;
+	} else {
 		CAM_DBG(CAM_ISP, "reset complete done (%d)", rc);
+		rc = 0;
+	}
 
-	rc = cam_irq_controller_unsubscribe_irq(
-		core_info->vfe_irq_controller, core_info->reset_irq_handle);
-	if (rc)
+	if (cam_irq_controller_unsubscribe_irq(
+		core_info->vfe_irq_controller,
+		core_info->reset_irq_handle)) {
 		CAM_ERR(CAM_ISP, "Error. Unsubscribe failed");
+		if (!rc)
+			rc = -EFAULT;
+	}
+	core_info->reset_irq_handle = 0;
 
 	CAM_DBG(CAM_ISP, "Exit");
 	return rc;
@@ -679,6 +712,11 @@ int cam_vfe_core_init(struct cam_vfe_hw_core_info  *core_info,
 
 	CAM_DBG(CAM_ISP, "Enter");
 
+	if (!core_info || !soc_info || !hw_intf || !vfe_hw_info) {
+		CAM_ERR(CAM_ISP, "Invalid init args");
+		return -EINVAL;
+	}
+
 	soc_private = soc_info->soc_private;
 	if (!soc_private) {
 		CAM_ERR(CAM_ISP, "Invalid soc_private");
@@ -750,27 +788,74 @@ deinit_controller:
 int cam_vfe_core_deinit(struct cam_vfe_hw_core_info  *core_info,
 	struct cam_vfe_hw_info                       *vfe_hw_info)
 {
-	int                rc = -EINVAL;
+	int                rc = 0, tmp_rc = 0;
 	unsigned long      flags;
+	struct cam_vfe_bus *vfe_bus, *vfe_rd_bus;
+	struct cam_vfe_top *vfe_top;
+	void               *vfe_irq_controller;
+
+	if (!core_info || !vfe_hw_info) {
+		CAM_ERR(CAM_ISP, "Invalid core_info or vfe_hw_info");
+		return -EINVAL;
+	}
 
 	spin_lock_irqsave(&core_info->spin_lock, flags);
-
-	rc = cam_vfe_bus_deinit(vfe_hw_info->bus_version,
-		&core_info->vfe_bus);
-	if (rc)
-		CAM_ERR(CAM_ISP, "Error cam_vfe_bus_deinit failed rc=%d", rc);
-
-	rc = cam_vfe_top_deinit(vfe_hw_info->top_version,
-		&core_info->vfe_top);
-	if (rc)
-		CAM_ERR(CAM_ISP, "Error cam_vfe_top_deinit failed rc=%d", rc);
-
-	rc = cam_irq_controller_deinit(&core_info->vfe_irq_controller);
-	if (rc)
-		CAM_ERR(CAM_ISP,
-			"Error cam_irq_controller_deinit failed rc=%d", rc);
-
+	vfe_bus = core_info->vfe_bus;
+	vfe_rd_bus = core_info->vfe_rd_bus;
+	vfe_top = core_info->vfe_top;
+	vfe_irq_controller = core_info->vfe_irq_controller;
+	core_info->vfe_bus = NULL;
+	core_info->vfe_rd_bus = NULL;
+	core_info->vfe_top = NULL;
+	core_info->vfe_irq_controller = NULL;
 	spin_unlock_irqrestore(&core_info->spin_lock, flags);
+
+	if (vfe_rd_bus) {
+		tmp_rc = cam_vfe_bus_deinit(vfe_hw_info->bus_rd_version,
+			&vfe_rd_bus);
+		if (tmp_rc) {
+			CAM_ERR(CAM_ISP,
+				"Error RD cam_vfe_bus_deinit failed rc=%d",
+				tmp_rc);
+			if (!rc)
+				rc = tmp_rc;
+		}
+	}
+
+	if (vfe_bus) {
+		tmp_rc = cam_vfe_bus_deinit(vfe_hw_info->bus_version,
+			&vfe_bus);
+		if (tmp_rc) {
+			CAM_ERR(CAM_ISP,
+				"Error cam_vfe_bus_deinit failed rc=%d",
+				tmp_rc);
+			if (!rc)
+				rc = tmp_rc;
+		}
+	}
+
+	if (vfe_top) {
+		tmp_rc = cam_vfe_top_deinit(vfe_hw_info->top_version,
+			&vfe_top);
+		if (tmp_rc) {
+			CAM_ERR(CAM_ISP,
+				"Error cam_vfe_top_deinit failed rc=%d",
+				tmp_rc);
+			if (!rc)
+				rc = tmp_rc;
+		}
+	}
+
+	if (vfe_irq_controller) {
+		tmp_rc = cam_irq_controller_deinit(&vfe_irq_controller);
+		if (tmp_rc) {
+			CAM_ERR(CAM_ISP,
+				"Error cam_irq_controller_deinit failed rc=%d",
+				tmp_rc);
+			if (!rc)
+				rc = tmp_rc;
+		}
+	}
 
 	return rc;
 }
