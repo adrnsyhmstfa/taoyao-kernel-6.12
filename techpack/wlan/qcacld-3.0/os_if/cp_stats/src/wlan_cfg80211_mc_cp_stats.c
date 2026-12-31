@@ -454,7 +454,9 @@ static void get_peer_rssi_cb(struct stats_event *ev, void *cookie)
 		return;
 	}
 
-	if (!ev->peer_stats) {
+	/* COS17_R7_W6_OSIF_MC_CP_STATS_FIX */
+	if (!ev || !ev->peer_stats || !ev->num_peer_stats ||
+	    ev->num_peer_stats > U32_MAX / sizeof(*ev->peer_stats)) {
 		osif_err("no peer stats");
 		goto get_peer_rssi_cb_fail;
 	}
@@ -692,6 +694,10 @@ static void get_twt_infra_cp_stats(struct infra_cp_stats_event *ev,
 				   struct infra_cp_stats_event *priv)
 
 {
+	if (!ev || !priv || !ev->twt_infra_cp_stats ||
+	    !priv->twt_infra_cp_stats)
+		return;
+
 	priv->num_twt_infra_cp_stats = ev->num_twt_infra_cp_stats;
 	priv->twt_infra_cp_stats->dialog_id = ev->twt_infra_cp_stats->dialog_id;
 	priv->twt_infra_cp_stats->status = ev->twt_infra_cp_stats->status;
@@ -777,6 +783,13 @@ void infra_cp_stats_response_cb(struct infra_cp_stats_event *ev,
 	request = osif_request_get(cookie);
 	if (!request) {
 		osif_err("Obsolete request");
+		return;
+	}
+
+	if (!ev) {
+		osif_err("infra cp stats event is null");
+		osif_request_complete(request);
+		osif_request_put(request);
 		return;
 	}
 
@@ -1230,16 +1243,21 @@ wlan_cfg80211_mc_cp_get_big_data_stats(struct wlan_objmgr_vdev *vdev,
 	osif_debug("Enter");
 
 	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
-	if (wlan_hdd_validate_context(hdd_ctx))
+	if (wlan_hdd_validate_context(hdd_ctx)) {
+		*errno = -EINVAL;
 		return NULL;
+	}
 
 	out = qdf_mem_malloc(sizeof(*out));
-	if (!out)
+	if (!out) {
+		*errno = -ENOMEM;
 		return NULL;
+	}
 
 	request = osif_request_alloc(&params);
 	if (!request) {
 		qdf_mem_free(out);
+		*errno = -ENOMEM;
 		return NULL;
 	}
 
@@ -1510,6 +1528,13 @@ static void get_peer_stats_cb(struct stats_event *ev, void *cookie)
 	if (!request) {
 		osif_err("Obsolete request");
 		return;
+	}
+
+	if (!ev || !ev->peer_stats_info_ext || !ev->num_peer_stats_info_ext ||
+	    ev->num_peer_stats_info_ext >
+	    U32_MAX / sizeof(*ev->peer_stats_info_ext)) {
+		osif_err("Invalid peer stats info event");
+		goto peer_stats_cb_fail;
 	}
 
 	priv = osif_request_priv(request);
