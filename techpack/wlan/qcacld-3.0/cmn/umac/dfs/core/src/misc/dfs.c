@@ -378,6 +378,7 @@ int dfs_control(struct wlan_dfs *dfs,
 
 	if (!dfs) {
 		dfs_err(NULL, WLAN_DEBUG_DFS_ALWAYS,  "dfs is NULL");
+		error = -EINVAL;
 		goto bad;
 	}
 
@@ -711,6 +712,10 @@ int dfs_control(struct wlan_dfs *dfs,
 		dfs_allow_hw_pulses(dfs, !!(*(u_int8_t *)indata));
 		break;
 	case DFS_SET_PRI_MULTIPILER:
+		if (insize < sizeof(int) || !indata) {
+			error = -EINVAL;
+			break;
+		}
 		dfs->dfs_pri_multiplier = *(int *)indata;
 		dfs_debug(dfs, WLAN_DEBUG_DFS_ALWAYS,
 			  "Set dfs pri multiplier to %d, dfsdomain %d",
