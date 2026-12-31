@@ -136,11 +136,14 @@ static void cds_rx_thread_log_cpu_affinity_change(unsigned char core_affine_cnt,
 	char new_mask_str[10];
 	char old_mask_str[10];
 
+	/* COS17_R7_W4_CDS_SCHED_FIX */
 	qdf_mem_zero(new_mask_str, sizeof(new_mask_str));
-	qdf_mem_zero(new_mask_str, sizeof(old_mask_str));
+	qdf_mem_zero(old_mask_str, sizeof(old_mask_str));
 
-	cpumap_print_to_pagebuf(false, old_mask_str, old_mask);
-	cpumap_print_to_pagebuf(false, new_mask_str, new_mask);
+	scnprintf(old_mask_str, sizeof(old_mask_str), "%*pb",
+		  cpumask_pr_args(old_mask));
+	scnprintf(new_mask_str, sizeof(new_mask_str), "%*pb",
+		  cpumask_pr_args(new_mask));
 
 	cds_debug("num online cores %d, high tput req %d, Rx_thread old mask %s new mask %s",
 		  core_affine_cnt, tput_req, old_mask_str, new_mask_str);
