@@ -2220,6 +2220,8 @@ static uint64_t _get_unmapped_area(struct kgsl_pagetable *pagetable,
 	/* Fall back to searching through the range. */
 	node = rb_first(&pagetable->rbtree);
 	bottom = ALIGN(bottom, align);
+	if (bottom >= top || size > top - bottom)
+		return (uint64_t) -ENOMEM;
 	start = bottom;
 
 	while (node != NULL) {
@@ -2259,7 +2261,7 @@ static uint64_t _get_unmapped_area(struct kgsl_pagetable *pagetable,
 		node = rb_next(node);
 	}
 
-	if (start + size <= top)
+	if (start < top && size <= top - start)
 		return start;
 
 	return (uint64_t) -ENOMEM;
@@ -2278,8 +2280,8 @@ static uint64_t _get_unmapped_area_topdown(struct kgsl_pagetable *pagetable,
 	bottom = ALIGN(bottom, align);
 
 	/* Make sure the requested size will fit in the range */
-	if (size > (top - bottom))
-		return -ENOMEM;
+	if (bottom >= top || size > (top - bottom))
+		return (uint64_t) -ENOMEM;
 
 	/* Walk back through the list to find the highest entry in the range */
 	for (node = rb_last(&pagetable->rbtree); node != NULL; node = rb_prev(node)) {
