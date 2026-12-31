@@ -44,8 +44,12 @@ static size_t get_u32_array_num_elements(struct device_node *np,
 		goto fail_read;
 	}
 
-	num_elements = len / sizeof(u32);
-	if (num_elements <= 0) {
+	if (len <= 0) { /* COS17_R6_VIDC_RES_PARSE_FIX */
+		d_vpr_e("%s not specified in device tree\n", name);
+		goto fail_read;
+	}
+	num_elements = (size_t)len / sizeof(u32);
+	if (!num_elements) {
 		d_vpr_e("%s not specified in device tree\n", name);
 		goto fail_read;
 	}
@@ -59,24 +63,28 @@ static inline void msm_vidc_free_allowed_clocks_table(
 		struct msm_vidc_platform_resources *res)
 {
 	res->allowed_clks_tbl = NULL;
+	res->allowed_clks_tbl_size = 0;
 }
 
 static inline void msm_vidc_free_cycles_per_mb_table(
 		struct msm_vidc_platform_resources *res)
 {
 	res->clock_freq_tbl.clk_prof_entries = NULL;
+	res->clock_freq_tbl.count = 0;
 }
 
 static inline void msm_vidc_free_reg_table(
 			struct msm_vidc_platform_resources *res)
 {
 	res->reg_set.reg_tbl = NULL;
+	res->reg_set.count = 0;
 }
 
 static inline void msm_vidc_free_qdss_addr_table(
 			struct msm_vidc_platform_resources *res)
 {
 	res->qdss_addr_set.addr_tbl = NULL;
+	res->qdss_addr_set.count = 0;
 }
 
 static inline void msm_vidc_free_bus_table(
@@ -90,6 +98,7 @@ static inline void msm_vidc_free_buffer_usage_table(
 			struct msm_vidc_platform_resources *res)
 {
 	res->buffer_usage_set.buffer_usage_tbl = NULL;
+	res->buffer_usage_set.count = 0;
 }
 
 static inline void msm_vidc_free_regulator_table(
@@ -97,11 +106,13 @@ static inline void msm_vidc_free_regulator_table(
 {
 	int c = 0;
 
-	for (c = 0; c < res->regulator_set.count; ++c) {
-		struct regulator_info *rinfo =
-			&res->regulator_set.regulator_tbl[c];
+	if (res->regulator_set.regulator_tbl) {
+		for (c = 0; c < res->regulator_set.count; ++c) {
+			struct regulator_info *rinfo =
+				&res->regulator_set.regulator_tbl[c];
 
-		rinfo->name = NULL;
+			rinfo->name = NULL;
+		}
 	}
 
 	res->regulator_set.regulator_tbl = NULL;
@@ -314,12 +325,21 @@ int msm_vidc_load_u32_table(struct platform_device *pdev,
 		return 0;
 	}
 
+	if (struct_size < (int)sizeof(u32)) {
+		d_vpr_e("Invalid struct size %d for %s\n",
+			struct_size, table_name);
+		return -EINVAL;
+	}
 	num_elemts = get_u32_array_num_elements(of_node, table_name);
 	if (!num_elemts) {
 		d_vpr_e("no elements in %s\n", table_name);
 		return 0;
 	}
 	num_elemts /= struct_size / sizeof(u32);
+	if (!num_elemts) {
+		d_vpr_e("not enough elements in %s\n", table_name);
+		return -EINVAL;
+	}
 
 	ptbl = devm_kzalloc(&pdev->dev, num_elemts * struct_size, GFP_KERNEL);
 	if (!ptbl) {
@@ -404,7 +424,6 @@ static int msm_vidc_load_bus_table(struct msm_vidc_platform_resources *res)
 		return -EINVAL;
 	}
 
-	buses->count = num_buses;
 	d_vpr_h("Found %d bus interconnects\n", num_buses);
 
 	bus_ranges = kzalloc(2 * num_buses * sizeof(*bus_ranges), GFP_KERNEL);
@@ -423,6 +442,7 @@ static int msm_vidc_load_bus_table(struct msm_vidc_platform_resources *res)
 			bus_ranges[c * 2] = 0;
 			bus_ranges[c * 2 + 1] = INT_MAX;
 		}
+		rc = 0;
 	}
 
 	buses->bus_tbl = devm_kzalloc(&pdev->dev, num_buses *
@@ -436,8 +456,12 @@ static int msm_vidc_load_bus_table(struct msm_vidc_platform_resources *res)
 	for (c = 0; c < num_buses; c++) {
 		struct bus_info *bus = &res->bus_set.bus_tbl[c];
 
-		of_property_read_string_index(pdev->dev.of_node,
+		rc = of_property_read_string_index(pdev->dev.of_node,
 			"interconnect-names", c, &bus->name);
+		if (rc) {
+			d_vpr_e("Failed to read bus name at %d: %d\n", c, rc);
+			goto exit;
+		}
 
 		bus->dev = &pdev->dev;
 		bus->range[0] = bus_ranges[c * 2];
@@ -445,6 +469,7 @@ static int msm_vidc_load_bus_table(struct msm_vidc_platform_resources *res)
 
 		d_vpr_h("Found bus %s\n", bus->name);
 	}
+	buses->count = num_buses;
 
 exit:
 	kfree(bus_ranges);
@@ -533,6 +558,9 @@ static int msm_vidc_load_regulator_table(
 
 		reg_count++;
 	}
+
+	if (!reg_count)
+		return 0;
 
 	regulators->regulator_tbl = devm_kzalloc(&pdev->dev,
 			sizeof(*regulators->regulator_tbl) *
@@ -1127,13 +1155,16 @@ static int msm_vidc_populate_context_bank(struct device *dev,
 		goto err_setup_cb;
 	}
 
-	iommu_set_fault_handler(cb->domain,
-		msm_vidc_smmu_fault_handler, (void *)core);
+	if (cb->domain)
+		iommu_set_fault_handler(cb->domain,
+			msm_vidc_smmu_fault_handler, (void *)core);
 
 	return 0;
 
 err_setup_cb:
+	mutex_lock(&core->resources.cb_lock);
 	list_del(&cb->list);
+	mutex_unlock(&core->resources.cb_lock);
 	return rc;
 }
 
@@ -1166,6 +1197,8 @@ static int msm_vidc_populate_legacy_context_bank(
 		cb = devm_kzalloc(&pdev->dev, sizeof(*cb), GFP_KERNEL);
 		if (!cb) {
 			d_vpr_e("%s: Failed to allocate cb\n", __func__);
+			of_node_put(domains_child_node);
+			of_node_put(domains_parent_node);
 			return -ENOMEM;
 		}
 		INIT_LIST_HEAD(&cb->list);
@@ -1224,11 +1257,19 @@ static int msm_vidc_populate_legacy_context_bank(
 			"context bank %s secure %d addr start = %#x size = %#x buffer_type = %#x\n",
 			cb->name, cb->is_secure, cb->addr_range.start,
 			cb->addr_range.size, cb->buffer_type);
+		of_node_put(ctx_node);
+		ctx_node = NULL;
 	}
+	of_node_put(domains_parent_node);
 	return rc;
 
 err_setup_cb:
+	of_node_put(ctx_node);
+	of_node_put(domains_child_node);
+	of_node_put(domains_parent_node);
+	mutex_lock(&res->cb_lock);
 	list_del(&cb->list);
+	mutex_unlock(&res->cb_lock);
 	return rc;
 }
 
