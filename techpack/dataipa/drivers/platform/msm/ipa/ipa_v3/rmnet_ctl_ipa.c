@@ -157,10 +157,11 @@ int ipa_register_rmnet_ctl_cb(
 	rmnet_ctl_ipa3_ctx->cb_info.stop_cb_user_data = user_data2;
 	rmnet_ctl_ipa3_ctx->cb_info.rx_notify_cb = ipa_rmnet_ctl_rx_notify_cb;
 	rmnet_ctl_ipa3_ctx->cb_info.rx_notify_cb_user_data = user_data3;
-	if (rmnet_ctl_ipa3_ctx->state == IPA_RMNET_CTL_NOT_REG) {
+	if (rmnet_ctl_ipa3_ctx->state == IPA_RMNET_CTL_NOT_REG) { /* COS17_R4_RMNET_CTL_IPA_FIX */
 		rmnet_ctl_ipa3_ctx->state = IPA_RMNET_CTL_REGD;
 	} else {
-		(*ipa_rmnet_ctl_ready_cb)(user_data1);
+		if (ipa_rmnet_ctl_ready_cb)
+			(*ipa_rmnet_ctl_ready_cb)(user_data1);
 		rmnet_ctl_ipa3_ctx->state = IPA_RMNET_CTL_START;
 	}
 	ipa3_rmnet_ctl_register_pm_client();
@@ -417,6 +418,8 @@ int ipa3_teardown_apps_low_lat_pipes(void)
 {
 	int ret = 0;
 
+	if (!rmnet_ctl_ipa3_ctx)
+		return -EFAULT;
 	if (rmnet_ctl_ipa3_ctx->state != IPA_RMNET_CTL_PIPE_READY &&
 		rmnet_ctl_ipa3_ctx->state != IPA_RMNET_CTL_START &&
 		rmnet_ctl_ipa3_ctx->pipe_state == IPA_RMNET_CTL_PIPE_NOT_READY) {
@@ -424,12 +427,12 @@ int ipa3_teardown_apps_low_lat_pipes(void)
 			rmnet_ctl_ipa3_ctx->state);
 		return -EFAULT;
 	}
-	if (rmnet_ctl_ipa3_ctx->pipe_state == IPA_RMNET_CTL_PIPE_READY ||
+	if (rmnet_ctl_ipa3_ctx->state == IPA_RMNET_CTL_PIPE_READY ||
 		rmnet_ctl_ipa3_ctx->state == IPA_RMNET_CTL_START) {
 		if (rmnet_ctl_ipa3_ctx->cb_info.stop_cb) {
 			(*(rmnet_ctl_ipa3_ctx->cb_info.stop_cb))
 				(rmnet_ctl_ipa3_ctx->cb_info.stop_cb_user_data);
-		} else {
+		} else if (rmnet_ctl_ipa3_ctx->state == IPA_RMNET_CTL_START) {
 			IPAERR("Invalid stop_cb\n");
 			return -EFAULT;
 		}
@@ -453,8 +456,8 @@ int ipa3_teardown_apps_low_lat_pipes(void)
 		ret = ipa_teardown_sys_pipe(
 			rmnet_ctl_ipa3_ctx->apps_to_ipa3_low_lat_hdl);
 		if (ret < 0) {
-			return ret;
 			IPAERR("Failed to teardown APPS->IPA low lat pipe\n");
+			return ret;
 		}
 		rmnet_ctl_ipa3_ctx->apps_to_ipa3_low_lat_hdl = -1;
 		rmnet_ctl_ipa3_ctx->pipe_state &= ~IPA_RMNET_CTL_PIPE_TX_READY;
@@ -469,7 +472,9 @@ int ipa_rmnet_ctl_xmit(struct sk_buff *skb)
 	unsigned long flags;
 	struct ipa_tx_meta meta;
 
-	if (!ipa3_ctx->rmnet_ctl_enable) {
+	if (!skb)
+		return -EINVAL;
+	if (!ipa3_ctx || !rmnet_ctl_ipa3_ctx || !ipa3_ctx->rmnet_ctl_enable) {
 		IPAERR("low lat pipe not supported\n");
 		kfree_skb(skb);
 		return 0;
@@ -558,6 +563,8 @@ int ipa_rmnet_ctl_xmit(struct sk_buff *skb)
 			rmnet_ctl_ipa3_ctx->stats.tx_pkt_dropped++;
 			rmnet_ctl_ipa3_ctx->stats.tx_byte_dropped +=
 				skb->len;
+			if (atomic_read(&rmnet_ctl_ipa3_ctx->stats.outstanding_pkts) == 0)
+				ipa_pm_deferred_deactivate(rmnet_ctl_ipa3_ctx->rmnet_ctl_pm_hdl);
 			spin_unlock_irqrestore(&rmnet_ctl_ipa3_ctx->tx_lock,
 				flags);
 			kfree_skb(skb);
