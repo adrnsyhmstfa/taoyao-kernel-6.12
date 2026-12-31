@@ -166,7 +166,8 @@ static int _check_context_queue(struct adreno_context *drawctxt, u32 count)
 	 * invalidated while we were asleep
 	 */
 
-	if (kgsl_context_invalid(&drawctxt->base))
+	if (kgsl_context_invalid(&drawctxt->base) || /* COS17_R6_ADRENO_DISPATCH_FIX */
+		kgsl_context_detached(&drawctxt->base))
 		ret = 1;
 	else
 		ret = ((drawctxt->queued + count) < _context_drawqueue_size) ? 1 : 0;
@@ -396,6 +397,11 @@ static int dispatcher_queue_context(struct adreno_device *adreno_dev,
 
 	if (!_kgsl_context_get(&drawctxt->base))
 		return 0;
+
+	if (!jobs_cache) {
+		kgsl_context_put(&drawctxt->base);
+		return -ENOMEM;
+	}
 
 	/* This function can be called in an atomic context */
 	job = kmem_cache_alloc(jobs_cache, GFP_ATOMIC);
@@ -1202,6 +1208,7 @@ static int adreno_dispatcher_queue_cmds(struct kgsl_device_private *dev_priv,
 	struct adreno_dispatch_job *job;
 	int ret;
 	unsigned int i, user_ts;
+	unsigned int old_tail, old_queued, old_ts, old_queued_ts;
 
 	/*
 	 * There is always a possibility that dispatcher may end up pushing
@@ -1222,6 +1229,9 @@ static int adreno_dispatcher_queue_cmds(struct kgsl_device_private *dev_priv,
 
 	/* wait for the suspend gate */
 	wait_for_completion(&device->halt_gate);
+
+	if (!jobs_cache)
+		return -ENOMEM;
 
 	job = kmem_cache_alloc(jobs_cache, GFP_KERNEL);
 	if (!job)
@@ -1586,7 +1596,7 @@ void adreno_fault_skipcmd_detached(struct adreno_device *adreno_dev,
  */
 static void process_cmdobj_fault(struct kgsl_device *device,
 		struct kgsl_drawobj_cmd **replay, int count,
-		unsigned int base,
+		uint64_t base,
 		int fault)
 {
 	struct kgsl_drawobj_cmd *cmdobj = replay[0];
@@ -1759,7 +1769,7 @@ static void process_cmdobj_fault(struct kgsl_device *device,
 static void recover_dispatch_q(struct kgsl_device *device,
 		struct adreno_dispatcher_drawqueue *dispatch_q,
 		int fault,
-		unsigned int base)
+		uint64_t base)
 {
 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
 	struct kgsl_drawobj_cmd **replay;
@@ -2630,11 +2640,11 @@ static ssize_t _show_uint(struct adreno_dispatcher *dispatcher,
 		*((unsigned int *) attr->value));
 }
 
-static DISPATCHER_UINT_ATTR(inflight, 0644, ADRENO_DISPATCH_DRAWQUEUE_SIZE,
-	_dispatcher_q_inflight_hi);
+static DISPATCHER_UINT_ATTR(inflight, 0644,
+	ADRENO_DISPATCH_DRAWQUEUE_SIZE - 1, _dispatcher_q_inflight_hi);
 
 static DISPATCHER_UINT_ATTR(inflight_low_latency, 0644,
-	ADRENO_DISPATCH_DRAWQUEUE_SIZE, _dispatcher_q_inflight_lo);
+	ADRENO_DISPATCH_DRAWQUEUE_SIZE - 1, _dispatcher_q_inflight_lo);
 /*
  * Our code that "puts back" a command from the context is much cleaner
  * if we are sure that there will always be enough room in the
