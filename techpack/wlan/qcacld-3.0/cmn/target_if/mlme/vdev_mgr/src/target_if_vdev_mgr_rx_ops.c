@@ -1390,6 +1390,11 @@ QDF_STATUS target_if_vdev_mgr_wmi_event_unregister(
 	wmi_unified_unregister_event_handler(wmi_handle,
 					     wmi_vdev_delete_resp_event_id);
 
+	if (wmi_service_enabled(wmi_handle, wmi_service_beacon_offload)) /* COS17_R3_VDEV_MGR_RX_OPS_UNREG_FIX */
+		wmi_unified_unregister_event_handler(
+			wmi_handle,
+			wmi_pdev_csa_switch_count_status_event_id);
+
 	wmi_unified_unregister_event_handler(wmi_handle,
 					     wmi_vdev_stopped_event_id);
 
