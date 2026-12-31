@@ -49,7 +49,11 @@ int cam_sfe_init_hw(void *hw_priv, void *init_hw_args, uint32_t arg_size)
 		return -EINVAL;
 	}
 
-	mutex_lock(&sfe_hw->hw_mutex);
+	mutex_lock(&sfe_hw->hw_mutex); /* COS17_R10_W3A_CAM_SFE_CORE_FIX */
+	if (sfe_hw->open_count == UINT_MAX) {
+		mutex_unlock(&sfe_hw->hw_mutex);
+		return -EINVAL;
+	}
 	sfe_hw->open_count++;
 	if (sfe_hw->open_count > 1) {
 		mutex_unlock(&sfe_hw->hw_mutex);
@@ -61,6 +65,11 @@ int cam_sfe_init_hw(void *hw_priv, void *init_hw_args, uint32_t arg_size)
 
 	soc_info = &sfe_hw->soc_info;
 	core_info = (struct cam_sfe_hw_core_info *)sfe_hw->core_info;
+	if (!core_info || !core_info->sfe_bus_wr ||
+		!core_info->sfe_bus_rd) {
+		rc = -EINVAL;
+		goto decrement_open_cnt;
+	}
 
 	/* Turn ON Regulators, Clocks and other SOC resources */
 	rc = cam_sfe_enable_soc_resources(soc_info);
@@ -259,9 +268,8 @@ int cam_sfe_start(void *hw_priv, void *start_args, uint32_t arg_size)
 	soc_info = &sfe_hw->soc_info;
 	core_info = (struct cam_sfe_hw_core_info *)sfe_hw->core_info;
 	sfe_res = (struct cam_isp_resource_node  *)start_args;
-	core_info->tasklet_info = sfe_res->tasklet_info;
-
 	mutex_lock(&sfe_hw->hw_mutex);
+	core_info->tasklet_info = sfe_res->tasklet_info;
 	if (sfe_res->res_type == CAM_ISP_RESOURCE_SFE_IN) {
 		rc = core_info->sfe_top->hw_ops.start(
 			core_info->sfe_top->top_priv, sfe_res,
@@ -409,6 +417,9 @@ int cam_sfe_core_init(
 {
 	int rc = -EINVAL;
 
+	if (!core_info || !soc_info || !hw_intf || !sfe_hw_info)
+		return -EINVAL;
+
 	rc = cam_irq_controller_init(drv_name,
 		CAM_SOC_GET_REG_MAP_START(soc_info, SFE_CORE_BASE_IDX),
 		sfe_hw_info->irq_reg_info, &core_info->sfe_irq_controller,
@@ -469,9 +480,9 @@ int cam_sfe_core_deinit(
 	struct cam_sfe_hw_info       *sfe_hw_info)
 {
 	int                rc = -EINVAL;
-	unsigned long      flags;
 
-	spin_lock_irqsave(&core_info->spin_lock, flags);
+	if (!core_info || !sfe_hw_info)
+		return -EINVAL;
 
 	rc = cam_sfe_bus_deinit(BUS_TYPE_SFE_RD,
 		sfe_hw_info->bus_rd_version,
@@ -498,6 +509,5 @@ int cam_sfe_core_deinit(
 		CAM_ERR(CAM_SFE,
 			"Error cam_irq_controller_deinit failed rc=%d", rc);
 
-	spin_unlock_irqrestore(&core_info->spin_lock, flags);
 	return rc;
 }
