@@ -311,15 +311,15 @@ static void wlan_p2p_lo_event_callback(void *user_data,
 	enum qca_nl80211_vendor_subcmds_index index =
 		QCA_NL80211_VENDOR_SUBCMD_P2P_LO_EVENT_INDEX;
 
+	psoc = user_data;
+	if (!psoc || !p2p_lo_event) {
+		osif_err("psoc or p2p_lo_event is null");
+		return;
+	}
+
 	osif_debug("user data:%pK, vdev id:%d, reason code:%d",
 		   user_data, p2p_lo_event->vdev_id,
 		   p2p_lo_event->reason_code);
-
-	psoc = user_data;
-	if (!psoc) {
-		osif_err("psoc is null");
-		return;
-	}
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc,
 		p2p_lo_event->vdev_id, WLAN_P2P_ID);
