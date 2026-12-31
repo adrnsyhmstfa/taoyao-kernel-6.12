@@ -3161,7 +3161,7 @@ bool policy_mgr_find_if_hwlist_has_dbs(struct wlan_objmgr_psoc *psoc)
 
 	pm_ctx = policy_mgr_get_context(psoc);
 
-	if (!pm_ctx) {
+	if (!pm_ctx || !pm_ctx->hw_mode.hw_mode_list) {
 		policy_mgr_err("Invalid Context");
 		return false;
 	}
@@ -3475,7 +3475,7 @@ QDF_STATUS policy_mgr_get_dbs_hw_modes(struct wlan_objmgr_psoc *psoc,
 	}
 
 	pm_ctx = policy_mgr_get_context(psoc);
-	if (!pm_ctx) {
+	if (!pm_ctx || !pm_ctx->hw_mode.hw_mode_list) {
 		policy_mgr_err("Invalid Context");
 		return QDF_STATUS_E_FAILURE;
 	}
@@ -4053,6 +4053,10 @@ void policy_mgr_set_dual_mac_scan_config(struct wlan_objmgr_psoc *psoc,
 	policy_mgr_debug("scan_config:%x fw_mode_config:%x",
 			cfg.scan_config, cfg.fw_mode_config);
 
+	if (!pm_ctx->sme_cbacks.sme_soc_set_dual_mac_config) {
+		policy_mgr_err("sme_soc_set_dual_mac_config is NULL");
+		return;
+	}
 	status = pm_ctx->sme_cbacks.sme_soc_set_dual_mac_config(cfg);
 	if (status != QDF_STATUS_SUCCESS)
 		policy_mgr_err("sme_soc_set_dual_mac_config failed %d", status);
@@ -4100,6 +4104,10 @@ void policy_mgr_set_dual_mac_fw_mode_config(struct wlan_objmgr_psoc *psoc,
 	policy_mgr_debug("scan_config:%x fw_mode_config:%x",
 			cfg.scan_config, cfg.fw_mode_config);
 
+	if (!pm_ctx->sme_cbacks.sme_soc_set_dual_mac_config) {
+		policy_mgr_err("sme_soc_set_dual_mac_config is NULL");
+		return;
+	}
 	status = pm_ctx->sme_cbacks.sme_soc_set_dual_mac_config(cfg);
 	if (status != QDF_STATUS_SUCCESS)
 		policy_mgr_err("sme_soc_set_dual_mac_config failed %d", status);
@@ -4420,8 +4428,8 @@ void policy_mgr_set_concurrency_mode(struct wlan_objmgr_psoc *psoc,
 	struct policy_mgr_psoc_priv_obj *pm_ctx;
 
 	pm_ctx = policy_mgr_get_context(psoc);
-	if (!pm_ctx) {
-		policy_mgr_err("Invalid context");
+	if (!pm_ctx || (uint32_t)mode >= QDF_MAX_NO_OF_MODE) {
+		policy_mgr_err("Invalid context or mode %d", mode);
 		return;
 	}
 
@@ -6176,7 +6184,8 @@ QDF_STATUS policy_mgr_incr_connection_count(struct wlan_objmgr_psoc *psoc,
 	}
 
 	conn_index = policy_mgr_get_connection_count(psoc);
-	if (pm_ctx->cfg.max_conc_cxns < conn_index) {
+	if (pm_ctx->cfg.max_conc_cxns <= conn_index ||
+	    MAX_NUMBER_OF_CONC_CONNECTIONS <= conn_index) {
 		policy_mgr_err("exceeded max connection limit %d",
 			pm_ctx->cfg.max_conc_cxns);
 		return status;
@@ -11772,8 +11781,8 @@ QDF_STATUS policy_mgr_mode_specific_num_open_sessions(
 	struct policy_mgr_psoc_priv_obj *pm_ctx;
 
 	pm_ctx = policy_mgr_get_context(psoc);
-	if (!pm_ctx) {
-		policy_mgr_err("Invalid context");
+	if (!pm_ctx || !num_sessions || (uint32_t)mode >= QDF_MAX_NO_OF_MODE) {
+		policy_mgr_err("Invalid context, num_sessions or mode %d", mode);
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -11788,8 +11797,8 @@ QDF_STATUS policy_mgr_mode_specific_num_active_sessions(
 	struct policy_mgr_psoc_priv_obj *pm_ctx;
 
 	pm_ctx = policy_mgr_get_context(psoc);
-	if (!pm_ctx) {
-		policy_mgr_err("Invalid context");
+	if (!pm_ctx || !num_sessions || (uint32_t)mode >= QDF_MAX_NO_OF_MODE) {
+		policy_mgr_err("Invalid context, num_sessions or mode %d", mode);
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -12499,8 +12508,8 @@ QDF_STATUS policy_mgr_is_chan_ok_for_dnbs(struct wlan_objmgr_psoc *psoc,
 					  uint32_t ch_freq, bool *ok)
 {
 	uint32_t cc_count = 0, i;
-	uint32_t op_ch_freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS];
-	uint8_t vdev_id[MAX_NUMBER_OF_CONC_CONNECTIONS];
+	uint32_t op_ch_freq_list[2 * MAX_NUMBER_OF_CONC_CONNECTIONS];
+	uint8_t vdev_id[2 * MAX_NUMBER_OF_CONC_CONNECTIONS];
 	struct wlan_objmgr_vdev *vdev;
 
 	if (!ok) {
@@ -12534,7 +12543,7 @@ QDF_STATUS policy_mgr_is_chan_ok_for_dnbs(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	if (cc_count <= MAX_NUMBER_OF_CONC_CONNECTIONS) {
+	if (cc_count <= (uint32_t)QDF_ARRAY_SIZE(vdev_id)) {
 		for (i = 0; i < cc_count; i++) {
 			vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
 					psoc, vdev_id[i], WLAN_POLICY_MGR_ID);
@@ -12639,7 +12648,7 @@ uint32_t policy_mgr_get_hw_dbs_nss(struct wlan_objmgr_psoc *psoc,
 	struct policy_mgr_psoc_priv_obj *pm_ctx;
 
 	pm_ctx = policy_mgr_get_context(psoc);
-	if (!pm_ctx) {
+	if (!pm_ctx || !nss_dbs || !pm_ctx->hw_mode.hw_mode_list) {
 		policy_mgr_err("Invalid Context");
 		return final_max_rf_chains;
 	}
