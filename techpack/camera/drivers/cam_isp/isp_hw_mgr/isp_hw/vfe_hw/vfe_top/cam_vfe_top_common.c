@@ -18,7 +18,9 @@ static struct cam_axi_vote *cam_vfe_top_delay_bw_reduction(
 
 	for (i = 0; i < CAM_VFE_DELAY_BW_REDUCTION_NUM_FRAMES; i++) {
 		total_bw = 0;
-		curr_l_vote = &top_common->last_vote[i];
+		curr_l_vote = &top_common->last_vote[i]; /* COS17_R10_W3B_CAM_VFE_TOP_COMMON_FIX */
+		if (curr_l_vote->num_paths > CAM_CPAS_MAX_PATHS_PER_CLIENT)
+			return NULL;
 		for (j = 0; j < curr_l_vote->num_paths; j++) {
 			if (total_bw >
 				(U64_MAX -
@@ -62,12 +64,13 @@ int cam_vfe_top_set_axi_bw_vote(struct cam_vfe_soc_private *soc_private,
 	for (i = 0; i < top_common->num_mux; i++) {
 		if (top_common->axi_vote_control[i] ==
 			CAM_VFE_BW_CONTROL_INCLUDE) {
-			if (num_paths +
+			if (top_common->req_axi_vote[i].num_paths >
+				CAM_CPAS_MAX_PATHS_PER_CLIENT ||
 				top_common->req_axi_vote[i].num_paths >
-				CAM_CPAS_MAX_PATHS_PER_CLIENT) {
+				CAM_CPAS_MAX_PATHS_PER_CLIENT - num_paths) {
 				CAM_ERR(CAM_PERF,
-					"Required paths(%d) more than max(%d)",
-					num_paths +
+					"Required paths(%u+%u) more than max(%d)",
+					num_paths,
 					top_common->req_axi_vote[i].num_paths,
 					CAM_CPAS_MAX_PATHS_PER_CLIENT);
 				return -EINVAL;
@@ -97,6 +100,13 @@ int cam_vfe_top_set_axi_bw_vote(struct cam_vfe_soc_private *soc_private,
 			agg_vote.axi_path[i].mnoc_ab_bw,
 			agg_vote.axi_path[i].mnoc_ib_bw);
 
+		if (total_bw_new_vote >
+			(U64_MAX - agg_vote.axi_path[i].camnoc_bw)) {
+			CAM_ERR(CAM_PERF,
+				"ife[%d] : Integer overflow at path: %d",
+				top_common->hw_idx, i);
+			return -EOVERFLOW;
+		}
 		total_bw_new_vote += agg_vote.axi_path[i].camnoc_bw;
 	}
 
@@ -192,10 +202,16 @@ int cam_vfe_top_bw_update_v2(struct cam_vfe_soc_private *soc_private,
 	int                                   rc = 0;
 	int                                   i;
 
+	if (!soc_private || !top_common || !cmd_args ||
+		arg_size != sizeof(struct cam_vfe_bw_update_args_v2))
+		return -EINVAL;
+
 	bw_update = (struct cam_vfe_bw_update_args_v2 *)cmd_args;
 	res = bw_update->node_res;
 
-	if (!res || !res->hw_intf || !res->hw_intf->hw_priv)
+	if (!res || !res->hw_intf || !res->hw_intf->hw_priv ||
+		bw_update->isp_vote.num_paths >
+		CAM_CPAS_MAX_PATHS_PER_CLIENT)
 		return -EINVAL;
 
 	hw_info = res->hw_intf->hw_priv;
@@ -244,6 +260,10 @@ int cam_vfe_top_bw_update(struct cam_vfe_soc_private *soc_private,
 	struct cam_axi_vote                  *mux_axi_vote;
 	bool                                  vid_exists = false;
 	bool                                  rdi_exists = false;
+
+	if (!soc_private || !top_common || !cmd_args ||
+		arg_size != sizeof(struct cam_vfe_bw_update_args))
+		return -EINVAL;
 
 	bw_update = (struct cam_vfe_bw_update_args *)cmd_args;
 	res = bw_update->node_res;
@@ -337,10 +357,14 @@ int cam_vfe_top_bw_control(struct cam_vfe_soc_private *soc_private,
 	int                                   rc = 0;
 	int                                   i;
 
+	if (!soc_private || !top_common || !cmd_args ||
+		arg_size != sizeof(struct cam_vfe_bw_control_args))
+		return -EINVAL;
+
 	bw_ctrl = (struct cam_vfe_bw_control_args *)cmd_args;
 	res = bw_ctrl->node_res;
 
-	if (!res || !res->hw_intf->hw_priv)
+	if (!res || !res->hw_intf || !res->hw_intf->hw_priv)
 		return -EINVAL;
 
 	hw_info = res->hw_intf->hw_priv;
