@@ -1331,7 +1331,7 @@ void *hal_attach(struct hif_opaque_softc *hif_handle, qdf_device_t qdf_dev)
 	hal->shadow_rdptr_mem_vaddr = (uint32_t *)qdf_mem_alloc_consistent(
 		qdf_dev, qdf_dev->dev, sizeof(*(hal->shadow_rdptr_mem_vaddr)) *
 		HAL_SRNG_ID_MAX, &(hal->shadow_rdptr_mem_paddr));
-	if (!hal->shadow_rdptr_mem_paddr) {
+	if (!hal->shadow_rdptr_mem_vaddr || !hal->shadow_rdptr_mem_paddr) {
 		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
 			"%s: hal->shadow_rdptr_mem_paddr allocation failed",
 			__func__);
