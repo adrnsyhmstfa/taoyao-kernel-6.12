@@ -63,7 +63,10 @@ int cam_vfe_bus_deinit(uint32_t        bus_version,
 {
 	int rc = -ENODEV;
 
-	switch (bus_version) {
+	switch (bus_version) { /* COS17_R10_W3B_CAM_VFE_BUS_FIX */
+	case CAM_VFE_BUS_RD_VER_1_0:
+		rc = cam_vfe_bus_rd_bus_ver1_deinit(vfe_bus);
+		break;
 	case CAM_VFE_BUS_VER_2_0:
 		rc = cam_vfe_bus_ver2_deinit(vfe_bus);
 		break;
