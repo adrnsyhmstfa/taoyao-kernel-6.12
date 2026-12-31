@@ -639,6 +639,11 @@ static int  wifi_pos_parse_nla_req(const void *data, int len, int pid,
 		return OEM_ERR_INVALID_MESSAGE_TYPE;
 	}
 
+	if (!tb[CLD80211_ATTR_CMD] || /* COS17_R3_OSIF_WIFI_POS_FIX */
+	    nla_len(tb[CLD80211_ATTR_CMD]) < sizeof(uint32_t)) {
+		osif_err("Invalid CLD80211_ATTR_CMD attribute");
+		return OEM_ERR_INVALID_MESSAGE_LENGTH;
+	}
 	req->pid = pid;
 	req->msg_type = map_cld_vendor_sub_cmd_to_wifi_pos_cmd(
 				nla_get_u32(tb[CLD80211_ATTR_CMD]));
@@ -721,14 +726,17 @@ static int  wifi_pos_parse_ani_req(const void *data, int len, int pid,
 		return OEM_ERR_INVALID_MESSAGE_LENGTH;
 	}
 
-	expected_field_info_size = sizeof(*field_info) +
-		(field_info->count - 1) * sizeof(struct wifi_pos_field);
-
-	if (nl_field_info_size < expected_field_info_size) {
+	if ((field_info->count - 1) >
+	    (nl_field_info_size - sizeof(*field_info)) /
+	    sizeof(struct wifi_pos_field)) {
 		osif_err("Insufficient len for total no.of %u fields",
 			 field_info->count);
 		return OEM_ERR_INVALID_MESSAGE_LENGTH;
 	}
+	expected_field_info_size = sizeof(*field_info) +
+		(field_info->count - 1) * sizeof(struct wifi_pos_field);
+	if (nl_field_info_size < expected_field_info_size)
+		return OEM_ERR_INVALID_MESSAGE_LENGTH;
 
 	req->field_info_buf = field_info;
 	req->field_info_buf_len = nl_field_info_size;
