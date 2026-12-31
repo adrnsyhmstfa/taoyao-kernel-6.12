@@ -97,8 +97,10 @@ target_if_ftm_process_utf_event(ol_scn_t sc, uint8_t *event_buf, uint32_t len)
 	}
 
 	ftm_rx_ops = target_if_ftm_get_rx_ops(psoc);
-	if (!ftm_rx_ops) {
+	if (!ftm_rx_ops) { /* COS17_R3_TGT_FTM_REF_FIX */
 		ftm_err("ftm_rx_ops is NULL");
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_FTM_ID);
+		wlan_objmgr_psoc_release_ref(psoc, WLAN_FTM_ID);
 		return QDF_STATUS_E_INVAL;
 	}
 	if (ftm_rx_ops->ftm_ev_handler) {
