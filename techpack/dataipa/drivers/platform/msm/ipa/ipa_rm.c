@@ -106,7 +106,7 @@ static int _ipa_rm_add_dependency_sync(enum ipa_rm_resource_name resource_name,
 		bool userspsace_dep)
 {
 	int result;
-	struct ipa_rm_resource *consumer;
+	struct ipa_rm_resource *consumer = NULL; /* COS17_R4_IPA_RM_FIX */
 	unsigned long time;
 	unsigned long flags;
 
@@ -125,9 +125,16 @@ static int _ipa_rm_add_dependency_sync(enum ipa_rm_resource_name resource_name,
 						userspsace_dep);
 	spin_unlock_irqrestore(&ipa_rm_ctx->ipa_rm_lock, flags);
 	if (result == -EINPROGRESS) {
-		ipa_rm_dep_graph_get_resource(ipa_rm_ctx->dep_graph,
+		spin_lock_irqsave(&ipa_rm_ctx->ipa_rm_lock, flags);
+		result = ipa_rm_dep_graph_get_resource(ipa_rm_ctx->dep_graph,
 				depends_on_name,
 				&consumer);
+		spin_unlock_irqrestore(&ipa_rm_ctx->ipa_rm_lock, flags);
+		if (result || !consumer) {
+			IPA_RM_ERR("failed to get consumer %s\n",
+				ipa_rm_resource_str(depends_on_name));
+			return -EINVAL;
+		}
 		IPA_RM_DBG("%s waits for GRANT of %s.\n",
 				ipa_rm_resource_str(resource_name),
 				ipa_rm_resource_str(depends_on_name));
@@ -264,6 +271,11 @@ int ipa_rm_request_resource_with_timer(enum ipa_rm_resource_name resource_name)
 	struct ipa_rm_delayed_release_work_type *release_work;
 	int result;
 
+	if (unlikely(!ipa_rm_ctx)) {
+		IPA_RM_ERR("IPA RM was not initialized\n");
+		return -EINVAL;
+	}
+
 	if (!IPA_RM_RESORCE_IS_CONS(resource_name)) {
 		IPA_RM_ERR("can be called on CONS only\n");
 		return -EINVAL;
@@ -287,6 +299,8 @@ int ipa_rm_request_resource_with_timer(enum ipa_rm_resource_name resource_name)
 
 	release_work = kzalloc(sizeof(*release_work), GFP_ATOMIC);
 	if (!release_work) {
+		ipa_rm_resource_consumer_release(
+			(struct ipa_rm_resource_cons *)resource, 0, false);
 		result = -ENOMEM;
 		goto bail;
 	}
@@ -373,7 +387,7 @@ static void ipa_rm_wq_resume_handler(struct work_struct *work)
 
 	if (!IPA_RM_RESORCE_IS_CONS(ipa_rm_work->resource_name)) {
 		IPA_RM_ERR("resource is not CONS\n");
-		return;
+		goto bail;
 	}
 	IPA_ACTIVE_CLIENTS_INC_RESOURCE(ipa_rm_resource_str(
 			ipa_rm_work->resource_name));
@@ -410,6 +424,7 @@ static void ipa_rm_wq_suspend_handler(struct work_struct *work)
 
 	if (!IPA_RM_RESORCE_IS_CONS(ipa_rm_work->resource_name)) {
 		IPA_RM_ERR("resource is not CONS\n");
+		kfree(ipa_rm_work);
 		return;
 	}
 	ipa3_suspend_resource_sync(ipa_rm_work->resource_name);
@@ -419,6 +434,7 @@ static void ipa_rm_wq_suspend_handler(struct work_struct *work)
 					&resource) != 0){
 		IPA_RM_ERR("resource does not exists\n");
 		spin_unlock_irqrestore(&ipa_rm_ctx->ipa_rm_lock, flags);
+		kfree(ipa_rm_work);
 		return;
 	}
 	ipa_rm_resource_consumer_release_work(
@@ -453,8 +469,14 @@ int ipa_rm_wq_send_cmd(enum ipa_rm_wq_cmd wq_cmd,
 		work->resource_name = resource_name;
 		work->event = event;
 		work->notify_registered_only = notify_registered_only;
-		result = queue_work(ipa_rm_ctx->ipa_rm_wq,
-				(struct work_struct *)work);
+		if (!ipa_rm_ctx || !ipa_rm_ctx->ipa_rm_wq ||
+		    !queue_work(ipa_rm_ctx->ipa_rm_wq,
+				(struct work_struct *)work)) {
+			kfree(work);
+			result = 0;
+		} else {
+			result = 1;
+		}
 	}
 
 	return result;
@@ -473,8 +495,14 @@ int ipa_rm_wq_send_suspend_cmd(enum ipa_rm_resource_name resource_name,
 		work->resource_name = resource_name;
 		work->prev_state = prev_state;
 		work->needed_bw = needed_bw;
-		result = queue_work(ipa_rm_ctx->ipa_rm_wq,
-				(struct work_struct *)work);
+		if (!ipa_rm_ctx || !ipa_rm_ctx->ipa_rm_wq ||
+		    !queue_work(ipa_rm_ctx->ipa_rm_wq,
+				(struct work_struct *)work)) {
+			kfree(work);
+			result = 0;
+		} else {
+			result = 1;
+		}
 	}
 
 	return result;
@@ -494,8 +522,14 @@ int ipa_rm_wq_send_resume_cmd(enum ipa_rm_resource_name resource_name,
 		work->prev_state = prev_state;
 		work->needed_bw = needed_bw;
 		work->inc_usage_count = inc_usage_count;
-		result = queue_work(ipa_rm_ctx->ipa_rm_wq,
-				(struct work_struct *)work);
+		if (!ipa_rm_ctx || !ipa_rm_ctx->ipa_rm_wq ||
+		    !queue_work(ipa_rm_ctx->ipa_rm_wq,
+				(struct work_struct *)work)) {
+			kfree(work);
+			result = 0;
+		} else {
+			result = 1;
+		}
 	} else {
 		IPA_RM_ERR("no mem\n");
 	}
@@ -536,6 +570,7 @@ graph_alloc_fail:
 	destroy_workqueue(ipa_rm_ctx->ipa_rm_wq);
 create_wq_fail:
 	kfree(ipa_rm_ctx);
+	ipa_rm_ctx = NULL;
 bail:
 	return result;
 }
@@ -553,12 +588,12 @@ bail:
 int ipa_rm_stat(char *buf, int size)
 {
 	unsigned long flags;
-	int i, cnt = 0, result = EINVAL;
+	int i, cnt = 0, result = -EINVAL;
 	struct ipa_rm_resource *resource = NULL;
 	u32 sum_bw_prod = 0;
 	u32 sum_bw_cons = 0;
 
-	if (!buf || size < 0)
+	if (!buf || size < 0 || !ipa_rm_ctx)
 		return result;
 
 	spin_lock_irqsave(&ipa_rm_ctx->ipa_rm_lock, flags);
@@ -650,7 +685,9 @@ static void ipa_rm_perf_profile_notify_to_ipa(enum ipa_voltage_level volt,
 	INIT_WORK(&work->work, ipa_rm_perf_profile_notify_to_ipa_work);
 	work->volt = volt;
 	work->bandwidth_mbps = bandwidth;
-	queue_work(ipa_rm_ctx->ipa_rm_wq, &work->work);
+	if (!ipa_rm_ctx || !ipa_rm_ctx->ipa_rm_wq ||
+	    !queue_work(ipa_rm_ctx->ipa_rm_wq, &work->work))
+		kfree(work);
 }
 
 /**
@@ -749,8 +786,11 @@ void ipa_rm_perf_profile_change(enum ipa_rm_resource_name resource_name)
 void ipa_rm_exit(void)
 {
 	IPA_RM_DBG("ENTER\n");
+	if (!ipa_rm_ctx)
+		return;
+	if (ipa_rm_ctx->ipa_rm_wq)
+		destroy_workqueue(ipa_rm_ctx->ipa_rm_wq);
 	ipa_rm_dep_graph_delete(ipa_rm_ctx->dep_graph);
-	destroy_workqueue(ipa_rm_ctx->ipa_rm_wq);
 	kfree(ipa_rm_ctx);
 	ipa_rm_ctx = NULL;
 	IPA_RM_DBG("EXIT\n");
