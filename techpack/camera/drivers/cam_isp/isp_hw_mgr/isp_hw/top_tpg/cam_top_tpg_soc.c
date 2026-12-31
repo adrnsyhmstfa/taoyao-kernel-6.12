@@ -21,9 +21,9 @@ int cam_top_tpg_init_soc_resources(struct cam_hw_soc_info *soc_info,
 
 	soc_info->soc_private = soc_private;
 
-	rc = cam_soc_util_get_dt_properties(soc_info);
+	rc = cam_soc_util_get_dt_properties(soc_info); /* COS17_R10_W3A_CAM_TOP_TPG_SOC_FIX */
 	if (rc < 0)
-		return rc;
+		goto free_soc_private;
 
 	/* Need to see if we want post process the clock list */
 	rc = cam_soc_util_request_platform_resource(soc_info, tpg_irq_handler,
@@ -54,6 +54,7 @@ release_soc:
 	cam_soc_util_release_platform_resource(soc_info);
 free_soc_private:
 	kfree(soc_private);
+	soc_info->soc_private = NULL;
 
 	return rc;
 }
@@ -63,6 +64,9 @@ int cam_top_tpg_deinit_soc_resources(
 {
 	int rc = 0;
 	struct cam_top_tpg_soc_private       *soc_private;
+
+	if (!soc_info)
+		return -EINVAL;
 
 	soc_private = soc_info->soc_private;
 	if (!soc_private) {
@@ -76,6 +80,9 @@ int cam_top_tpg_deinit_soc_resources(
 
 	rc = cam_soc_util_release_platform_resource(soc_info);
 
+	kfree(soc_private);
+	soc_info->soc_private = NULL;
+
 	return rc;
 }
 
@@ -86,6 +93,9 @@ int cam_top_tpg_enable_soc_resources(
 	struct cam_top_tpg_soc_private       *soc_private;
 	struct cam_ahb_vote ahb_vote;
 	struct cam_axi_vote axi_vote = {0};
+
+	if (!soc_info || !soc_info->soc_private)
+		return -EINVAL;
 
 	soc_private = soc_info->soc_private;
 
@@ -136,6 +146,8 @@ int cam_top_tpg_disable_soc_resources(struct cam_hw_soc_info *soc_info)
 		return -EINVAL;
 	}
 	soc_private = soc_info->soc_private;
+	if (!soc_private)
+		return -EINVAL;
 
 	rc = cam_soc_util_disable_platform_resource(soc_info, true, false);
 	if (rc)
