@@ -145,7 +145,8 @@ long kgsl_ioctl_helper(struct file *filep, unsigned int cmd, unsigned long arg,
 	unsigned int nr = _IOC_NR(cmd);
 	long ret;
 
-	if (nr >= len || cmds[nr].func == NULL)
+	if (nr >= len || cmds[nr].func == NULL || /* COS17_R6_KGSL_IOCTL_FIX */
+		_IOC_TYPE(cmd) != _IOC_TYPE(cmds[nr].cmd))
 		return -ENOIOCTLCMD;
 
 	if (_IOC_SIZE(cmds[nr].cmd) > sizeof(data)) {
