@@ -50,8 +50,9 @@ QDF_STATUS pmo_core_enable_hw_filter_in_fwr(struct wlan_objmgr_vdev *vdev)
 	mode_bitmap = psoc_priv->psoc_cfg.hw_filter_mode_bitmap;
 	qdf_spin_unlock_bh(&psoc_priv->lock);
 
+	/* COS17_R7_W5_PMO_HW_FILTER_FIX */
 	req.vdev_id = pmo_vdev_get_id(vdev);
-	req.mode_bitmap = psoc_priv->psoc_cfg.hw_filter_mode_bitmap;
+	req.mode_bitmap = mode_bitmap;
 	req.enable = true;
 	status = pmo_tgt_conf_hw_filter(pmo_vdev_get_psoc(vdev), &req);
 
