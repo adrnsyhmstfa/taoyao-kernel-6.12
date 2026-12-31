@@ -181,13 +181,23 @@ end:
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_CP_STATS_ID);
 }
 
+/* COS17_R7_W6_CP_STATS_MC_TGT_FIX */
+struct peer_rssi_iter_ctx {
+	struct stats_event *ev;
+	uint16_t max_peers;
+};
+
 static void peer_rssi_iterator(struct wlan_objmgr_pdev *pdev,
 			       void *peer, void *arg)
 {
+	struct peer_rssi_iter_ctx *ctx = arg;
 	struct stats_event *ev;
 	struct peer_mc_cp_stats *peer_mc_stats;
 	struct peer_cp_stats *peer_cp_stats_priv;
 	struct peer_extd_stats *peer_extd_mc_stats;
+
+	if (!ctx || !ctx->ev)
+		return;
 
 	if (WLAN_PEER_SELF == wlan_peer_get_peer_type(peer)) {
 		cp_stats_debug("ignore self peer: "QDF_MAC_ADDR_FMT,
@@ -203,7 +213,13 @@ static void peer_rssi_iterator(struct wlan_objmgr_pdev *pdev,
 
 	wlan_cp_stats_peer_obj_lock(peer_cp_stats_priv);
 	peer_mc_stats = peer_cp_stats_priv->peer_stats;
-	ev = arg;
+	ev = ctx->ev;
+	if (!peer_mc_stats || !peer_mc_stats->extd_stats ||
+	    ev->num_peer_stats >= ctx->max_peers ||
+	    ev->num_peer_extd_stats >= ctx->max_peers) {
+		wlan_cp_stats_peer_obj_unlock(peer_cp_stats_priv);
+		return;
+	}
 	ev->peer_stats[ev->num_peer_stats] = *peer_mc_stats;
 	ev->num_peer_stats++;
 
@@ -243,8 +259,14 @@ tgt_mc_cp_stats_prepare_raw_peer_rssi(struct wlan_objmgr_psoc *psoc,
 
 	mac_addr = last_req->peer_mac_addr;
 	if (QDF_IS_ADDR_BROADCAST(mac_addr)) {
+		struct peer_rssi_iter_ctx iter_ctx;
+
 		pdev = wlan_vdev_get_pdev(vdev);
+		if (!pdev)
+			goto end;
 		peer_count = wlan_pdev_get_peer_count(pdev);
+		if (!peer_count)
+			goto end;
 		ev.peer_stats = qdf_mem_malloc(sizeof(*ev.peer_stats) *
 								peer_count);
 		if (!ev.peer_stats)
@@ -256,8 +278,10 @@ tgt_mc_cp_stats_prepare_raw_peer_rssi(struct wlan_objmgr_psoc *psoc,
 		if (!ev.peer_extended_stats)
 			goto end;
 
+		iter_ctx.ev = &ev;
+		iter_ctx.max_peers = peer_count;
 		wlan_objmgr_pdev_iterate_obj_list(pdev, WLAN_PEER_OP,
-						  peer_rssi_iterator, &ev,
+						  peer_rssi_iterator, &iter_ctx,
 						  true, WLAN_CP_STATS_ID);
 	} else {
 		peer = wlan_objmgr_get_peer(psoc, last_req->pdev_id,
@@ -278,21 +302,23 @@ tgt_mc_cp_stats_prepare_raw_peer_rssi(struct wlan_objmgr_psoc *psoc,
 		if (!ev.peer_stats)
 			goto end;
 
-		ev.num_peer_stats = 1;
-
 		ev.peer_extended_stats =
 			qdf_mem_malloc(sizeof(*ev.peer_extended_stats));
 		if (!ev.peer_extended_stats)
 			goto end;
 
-		ev.num_peer_extd_stats = 1;
-
 		wlan_cp_stats_peer_obj_lock(peer_cp_stats_priv);
 		peer_mc_stats = peer_cp_stats_priv->peer_stats;
+		if (!peer_mc_stats || !peer_mc_stats->extd_stats) {
+			wlan_cp_stats_peer_obj_unlock(peer_cp_stats_priv);
+			goto end;
+		}
 		*ev.peer_stats = *peer_mc_stats;
+		ev.num_peer_stats = 1;
 
 		peer_mc_extd_stats = peer_mc_stats->extd_stats;
 		*ev.peer_extended_stats = *peer_mc_extd_stats;
+		ev.num_peer_extd_stats = 1;
 		wlan_cp_stats_peer_obj_unlock(peer_cp_stats_priv);
 	}
 
@@ -337,6 +363,11 @@ tgt_mc_cp_stats_update_peer_adv_stats(struct wlan_objmgr_psoc *psoc,
 	}
 	wlan_cp_stats_peer_obj_lock(peer_cp_stats_priv);
 	peer_mc_stats = peer_cp_stats_priv->peer_stats;
+	if (!peer_mc_stats || !peer_mc_stats->adv_stats) {
+		wlan_cp_stats_peer_obj_unlock(peer_cp_stats_priv);
+		status = QDF_STATUS_E_INVAL;
+		goto end;
+	}
 	peer_adv_mc_stats = peer_mc_stats->adv_stats;
 
 	qdf_mem_copy(peer_adv_mc_stats->peer_macaddr,
@@ -441,13 +472,13 @@ tgt_mc_cp_stats_update_peer_extd_stats(
 
 	wlan_cp_stats_peer_obj_lock(peer_cp_stats_priv);
 	peer_mc_stats = peer_cp_stats_priv->peer_stats;
-	peer_extd_mc_stats = peer_mc_stats->extd_stats;
-	if (!peer_extd_mc_stats) {
+	if (!peer_mc_stats || !peer_mc_stats->extd_stats) {
 		wlan_cp_stats_peer_obj_unlock(peer_cp_stats_priv);
 		cp_stats_err("No peer_extd_mc_stats");
 		status = QDF_STATUS_E_INVAL;
 		goto end;
 	}
+	peer_extd_mc_stats = peer_mc_stats->extd_stats;
 	qdf_mem_copy(peer_extd_mc_stats->peer_macaddr,
 		     peer_extended_stats->peer_macaddr,
 		     QDF_MAC_ADDR_SIZE);
@@ -477,6 +508,9 @@ static void tgt_mc_cp_stats_extract_peer_extd_stats(
 	status = ucfg_mc_cp_stats_get_pending_req(psoc,
 						  TYPE_PEER_STATS,
 						  &last_req);
+
+	if (!ev->peer_extended_stats || !ev->num_peer_extd_stats)
+		return;
 
 	if (QDF_IS_STATUS_ERROR(status)) {
 		cp_stats_err("ucfg_mc_cp_stats_get_pending_req failed");
