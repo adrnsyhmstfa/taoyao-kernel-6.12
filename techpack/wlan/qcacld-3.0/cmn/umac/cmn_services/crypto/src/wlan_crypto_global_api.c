@@ -1944,7 +1944,6 @@ QDF_STATUS wlan_crypto_enmic(struct wlan_objmgr_vdev *vdev,
 	QDF_STATUS status;
 	struct wlan_crypto_cipher *cipher_table;
 	struct wlan_objmgr_psoc *psoc;
-	struct wlan_objmgr_peer *peer = NULL;
 	uint8_t bssid_mac[QDF_MAC_ADDR_SIZE];
 	uint8_t hdrlen;
 	enum QDF_OPMODE opmode;
@@ -2031,7 +2030,6 @@ QDF_STATUS wlan_crypto_demic(struct wlan_objmgr_vdev *vdev,
 	QDF_STATUS status;
 	struct wlan_crypto_cipher *cipher_table;
 	struct wlan_objmgr_psoc *psoc;
-	struct wlan_objmgr_peer *peer = NULL;
 	uint8_t bssid_mac[QDF_MAC_ADDR_SIZE];
 	uint8_t hdrlen;
 	enum QDF_OPMODE opmode;
