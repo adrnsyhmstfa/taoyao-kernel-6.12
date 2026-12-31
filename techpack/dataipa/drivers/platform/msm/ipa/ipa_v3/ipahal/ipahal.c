@@ -1167,7 +1167,7 @@ static u16 ipahal_imm_cmd_get_opcode(enum ipahal_imm_cmd_name cmd)
 	IPAHAL_DBG_LOW("Get opcode of IMM_CMD=%s\n",
 		ipahal_imm_cmd_name_str(cmd));
 	opcode = ipahal_imm_cmd_objs[ipahal_ctx->hw_type][cmd].opcode;
-	if (opcode == -1) {
+	if (opcode == (u16)-1) {
 		IPAHAL_ERR("Try to get opcode of obsolete IMM_CMD=%s\n",
 			ipahal_imm_cmd_name_str(cmd));
 		ipa_assert();
@@ -1934,6 +1934,8 @@ static int ipahal_pkt_status_init(enum ipa_hw_type ipa_hw_type)
  */
 u32 ipahal_pkt_status_get_size(void)
 {
+	if (!ipahal_ctx)
+		return 0;
 	return ipahal_pkt_status_objs[ipahal_ctx->hw_type].size;
 }
 
@@ -2684,15 +2686,19 @@ bail_err_exit:
 void ipahal_destroy(void)
 {
 	IPAHAL_DBG("Entry\n");
+	if (!ipahal_ctx)
+		return;
 	ipahal_fltrt_destroy();
 	ipahal_debugfs_remove();
+	if (ipahal_ctx->regdumpbuf)
+		ipc_log_context_destroy(ipahal_ctx->regdumpbuf);
 	kfree(ipahal_ctx);
 	ipahal_ctx = NULL;
 }
 
 void ipahal_free_dma_mem(struct ipa_mem_buffer *mem)
 {
-	if (likely(mem)) {
+	if (likely(mem && mem->base && ipahal_ctx)) {
 		dma_free_coherent(ipahal_ctx->ipa_pdev, mem->size, mem->base,
 			mem->phys_base);
 		mem->size = 0;
