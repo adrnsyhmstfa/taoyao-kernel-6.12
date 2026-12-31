@@ -2198,9 +2198,12 @@ static QDF_STATUS csr_init11d_info(struct mac_context *mac, tCsr11dinfo *ps11din
 		ps11dinfo->Channels.numChannels)) {
 		mac->scan.base_channels.numChannels =
 			ps11dinfo->Channels.numChannels;
+		/* COS17_R7_W4_CSR_API_ROAM_FIX */
 		qdf_mem_copy(mac->scan.base_channels.channel_freq_list,
 			     ps11dinfo->Channels.channel_freq_list,
-			     ps11dinfo->Channels.numChannels);
+			     ps11dinfo->Channels.numChannels *
+			     sizeof(mac->scan.base_channels.
+				    channel_freq_list[0]));
 	} else {
 		/* No change */
 		return QDF_STATUS_SUCCESS;
