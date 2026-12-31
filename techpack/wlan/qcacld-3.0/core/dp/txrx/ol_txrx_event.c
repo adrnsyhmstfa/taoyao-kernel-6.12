@@ -155,7 +155,7 @@ int
 wdi_event_unsub(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 		wdi_event_subscribe *pevent_cb_sub, uint32_t event)
 {
-	uint32_t event_index = event - WDI_EVENT_BASE;
+	uint32_t event_index;
 	struct ol_txrx_soc_t *soc = cdp_soc_t_to_ol_txrx_soc_t(soc_hdl);
 	ol_txrx_pdev_handle txrx_pdev = ol_txrx_get_pdev_from_pdev_id(soc,
 								      pdev_id);
@@ -163,9 +163,16 @@ wdi_event_unsub(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 	wdi_event_subscribe *event_cb_sub = pevent_cb_sub;
 
 	/* Input validation */
-	if (!txrx_pdev) {
+	if (!txrx_pdev || !txrx_pdev->wdi_event_list) {
 		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
 			  "Invalid txrx_pdev in %s", __func__);
+		return -EINVAL;
+	}
+
+	if (event < (uint32_t)WDI_EVENT_BASE ||
+	    event >= (uint32_t)WDI_EVENT_LAST) {
+		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
+			  "Invalid event %u in %s", event, __func__);
 		return -EINVAL;
 	}
 
@@ -175,6 +182,8 @@ wdi_event_unsub(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 			  "Invalid callback in %s", __func__);
 		return -EINVAL;
 	}
+
+	event_index = event - WDI_EVENT_BASE;
 	if (!event_cb_sub->priv.prev) {
 		txrx_pdev->wdi_event_list[event_index] =
 			event_cb_sub->priv.next;
