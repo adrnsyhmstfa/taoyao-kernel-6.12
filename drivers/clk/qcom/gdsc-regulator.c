@@ -113,7 +113,7 @@ enum gdscr_status {
 
 static inline u32 gdsc_mb(struct gdsc *gds)
 {
-	u32 reg;
+	u32 reg = 0; /* COS17_R12_W3_GDSC_REG_FIX */
 
 	regmap_read(gds->regmap, REG_OFFSET, &reg);
 	return reg;
@@ -280,7 +280,9 @@ static int gdsc_qmp_enable(struct gdsc *sc)
 	uint32_t regval;
 	int ret;
 
-	regmap_read(sc->regmap, REG_OFFSET, &regval);
+	ret = regmap_read(sc->regmap, REG_OFFSET, &regval);
+	if (ret)
+		return ret;
 	if (!(regval & SW_COLLAPSE_MASK)) {
 		/*
 		 * Do not enable via a QMP request if the GDSC is already
@@ -293,11 +295,13 @@ static int gdsc_qmp_enable(struct gdsc *sc)
 	pkt.data = buf;
 
 	ret = mbox_send_message(sc->mbox, &pkt);
-	if (ret < 0)
+	if (ret < 0) {
 		dev_err(&sc->rdev->dev, "qmp message send failed, ret=%d\n",
 			ret);
+		return ret;
+	}
 
-	return ret;
+	return 0;
 }
 
 static int gdsc_enable(struct regulator_dev *rdev)
@@ -698,7 +702,7 @@ static const struct regulator_ops gdsc_ops = {
 	.get_mode = gdsc_get_mode,
 };
 
-static struct regmap_config gdsc_regmap_config = {
+static const struct regmap_config gdsc_regmap_config = {
 	.reg_bits   = 32,
 	.reg_stride = 4,
 	.val_bits   = 32,
@@ -706,15 +710,28 @@ static struct regmap_config gdsc_regmap_config = {
 	.fast_io    = true,
 };
 
+static const struct regmap_config gdsc_no_cfg_regmap_config = {
+	.reg_bits   = 32,
+	.reg_stride = 4,
+	.val_bits   = 32,
+	.max_register = 0,
+	.fast_io    = true,
+};
+
 void gdsc_debug_print_regs(struct regulator *regulator)
 {
-	struct regulator_dev *rdev = regulator->rdev;
-	struct gdsc *sc = rdev_get_drvdata(rdev);
+	struct regulator_dev *rdev;
+	struct gdsc *sc;
 	struct regulator *reg;
 	const char *supply_name;
 	uint32_t regvals[3] = {0};
 	int ret;
 
+	if (IS_ERR_OR_NULL(regulator) || !regulator->rdev)
+		return;
+
+	rdev = regulator->rdev;
+	sc = rdev_get_drvdata(rdev);
 	if (!sc) {
 		pr_err("Failed to get GDSC Handle\n");
 		return;
@@ -860,7 +877,7 @@ static int gdsc_parse_dt_data(struct gdsc *sc, struct device *dev,
 						 &sc->collapse_vote.vote_bit);
 		if (ret || sc->collapse_vote.vote_bit > 31) {
 			dev_err(dev, "qcom,collapse-vote vote_bit error\n");
-			return ret;
+			return ret ? ret : -EINVAL;
 		}
 	}
 
@@ -918,10 +935,10 @@ static int gdsc_get_resources(struct gdsc *sc, struct platform_device *pdev)
 	if (sc->gdscr == NULL)
 		return -ENOMEM;
 
-	if (of_property_read_bool(dev->of_node, "qcom,no-config-gdscr"))
-		gdsc_regmap_config.max_register = 0;
-
-	sc->regmap = devm_regmap_init_mmio(dev, sc->gdscr, &gdsc_regmap_config);
+	sc->regmap = devm_regmap_init_mmio(dev, sc->gdscr,
+			of_property_read_bool(dev->of_node,
+					      "qcom,no-config-gdscr") ?
+			&gdsc_no_cfg_regmap_config : &gdsc_regmap_config);
 	if (!sc->regmap) {
 		dev_err(dev, "Couldn't get regmap\n");
 		return -EINVAL;
@@ -934,10 +951,13 @@ static int gdsc_get_resources(struct gdsc *sc, struct platform_device *pdev)
 
 	sc->root_clk_idx = -1;
 	for (i = 0; i < sc->clock_count; i++) {
-		const char *clock_name;
+		const char *clock_name = NULL;
 
-		of_property_read_string_index(dev->of_node, "clock-names", i,
-					      &clock_name);
+		ret = of_property_read_string_index(dev->of_node,
+						    "clock-names", i,
+						    &clock_name);
+		if (ret)
+			return ret;
 
 		sc->clocks[i] = devm_clk_get(dev, clock_name);
 		if (IS_ERR(sc->clocks[i])) {
@@ -985,10 +1005,13 @@ static int gdsc_get_resources(struct gdsc *sc, struct platform_device *pdev)
 			return -ENOMEM;
 
 		for (i = 0; i < sc->reset_count; i++) {
-			const char *reset_name;
+			const char *reset_name = NULL;
 
-			of_property_read_string_index(pdev->dev.of_node,
-						"reset-names", i, &reset_name);
+			ret = of_property_read_string_index(pdev->dev.of_node,
+							    "reset-names", i,
+							    &reset_name);
+			if (ret)
+				return ret;
 			sc->reset_clocks[i] = devm_reset_control_get(&pdev->dev,
 								reset_name);
 			if (IS_ERR(sc->reset_clocks[i])) {
@@ -1078,7 +1101,9 @@ static int gdsc_probe(struct platform_device *pdev)
 	 * Disable HW trigger: collapse/restore occur based on registers writes.
 	 * Disable SW override: Use hardware state-machine for sequencing.
 	 */
-	regmap_read(sc->regmap, REG_OFFSET, &regval);
+	ret = regmap_read(sc->regmap, REG_OFFSET, &regval);
+	if (ret)
+		return ret;
 	regval &= ~(HW_CONTROL_MASK | SW_OVERRIDE_MASK);
 
 	if (of_find_property(pdev->dev.of_node, "mboxes", NULL)) {
