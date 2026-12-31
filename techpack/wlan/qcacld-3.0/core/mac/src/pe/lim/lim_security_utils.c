@@ -455,6 +455,10 @@ lim_restore_from_auth_state(struct mac_context *mac, tSirResultCodes resultCode,
 			      resultCode, protStatusCode);
 #endif
 
+	if (!mac->lim.gpLimMlmAuthReq) {
+		pe_err("gpLimMlmAuthReq is NULL");
+		return;
+	}
 	qdf_mem_copy((uint8_t *) &mlmAuthCnf.peerMacAddr,
 		     (uint8_t *) &mac->lim.gpLimMlmAuthReq->peerMacAddr,
 		     sizeof(tSirMacAddr));
@@ -535,6 +539,10 @@ lim_encrypt_auth_frame(struct mac_context *mac, uint8_t keyId, uint8_t *pKey,
 	uint8_t seed[LIM_SEED_LENGTH], icv[SIR_MAC_WEP_ICV_LENGTH];
 	uint16_t frame_len;
 
+	if (keyLength > (LIM_SEED_LENGTH - 3)) {
+		pe_err("Invalid WEP key length %u", keyLength);
+		return;
+	}
 	frame_len = ((tpSirMacAuthFrameBody)pPlainText)->length +
 			SIR_MAC_AUTH_FRAME_INFO_LEN + SIR_MAC_CHALLENGE_ID_LEN;
 	keyLength += 3;
@@ -731,6 +739,12 @@ lim_decrypt_auth_frame(struct mac_context *mac, uint8_t *pKey, uint8_t *pEncrBod
 	uint8_t seed[LIM_SEED_LENGTH], icv[SIR_MAC_WEP_ICV_LENGTH];
 	int i;
 
+	if (keyLength > (LIM_SEED_LENGTH - 3) ||
+	    frameLen < SIR_MAC_WEP_ICV_LENGTH) {
+		pe_err("Invalid WEP keylen %u or frameLen %u",
+		       keyLength, frameLen);
+		return LIM_DECRYPT_ICV_FAIL;
+	}
 	keyLength += 3;
 
 	/* Bytes 0-2 of seed is received IV */
