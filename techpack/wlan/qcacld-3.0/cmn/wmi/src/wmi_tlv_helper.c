@@ -630,7 +630,12 @@ wmitlv_check_and_pad_tlvs(void *os_handle, void *param_struc_ptr,
 			if (WMITLV_TAG_ARRAY_STRUC == attr_struct_ptr.tag_id) {
 				uint32_t in_tlv_len = 0;
 
-				if (curr_tlv_len != 0) {
+				if (curr_tlv_len != 0) { /* COS17_R3_WMI_TLV_ARRAY_HDR_FIX */
+					if (curr_tlv_len < WMI_TLV_HDR_SIZE) {
+						wmi_tlv_print_error("%s: Truncated array tlv_len=%u",
+								    __func__, curr_tlv_len);
+						goto Error_wmitlv_check_and_pad_tlvs;
+					}
 					in_tlv_len =
 						WMITLV_GET_TLVLEN(WMITLV_GET_HDR
 									  (buf_ptr));
