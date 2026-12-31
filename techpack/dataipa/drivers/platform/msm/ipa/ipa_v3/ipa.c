@@ -469,7 +469,7 @@ u8 *ipa_pad_to_32(u8 *dest)
 		return dest;
 	}
 
-	i = (long)dest & 0x7;
+	i = (long)dest & 0x3; /* COS17_R4_IPA_CORE_FIX */
 
 	if (i)
 		for (j = 0; j < (4 - i); j++)
@@ -757,7 +757,15 @@ int ipa3_active_clients_log_print_buffer(char *buf, int size)
 	int end_idx;
 	unsigned long flags;
 
+	if (!buf || size <= 0 || !ipa3_ctx)
+		return 0;
 	spin_lock_irqsave(&ipa3_ctx->ipa3_active_clients_logging.lock, flags);
+	if (!ipa3_ctx->ipa3_active_clients_logging.log_rdy ||
+	    !ipa3_ctx->ipa3_active_clients_logging.log_buffer[0]) {
+		spin_unlock_irqrestore(&ipa3_ctx->ipa3_active_clients_logging.lock,
+			flags);
+		return 0;
+	}
 	start_idx = (ipa3_ctx->ipa3_active_clients_logging.log_tail + 1) %
 			IPA3_ACTIVE_CLIENTS_LOG_BUFFER_SIZE_LINES;
 	end_idx = ipa3_ctx->ipa3_active_clients_logging.log_head;
@@ -936,13 +944,17 @@ void ipa3_active_clients_log_clear(void)
 static void ipa3_active_clients_log_destroy(void)
 {
 	unsigned long flags;
+	int i;
 
+	atomic_notifier_chain_unregister(&panic_notifier_list,
+			&ipa3_active_clients_panic_blk);
 	spin_lock_irqsave(&ipa3_ctx->ipa3_active_clients_logging.lock, flags);
 	ipa3_ctx->ipa3_active_clients_logging.log_rdy = false;
 	kfree(active_clients_table_buf);
 	active_clients_table_buf = NULL;
 	kfree(ipa3_ctx->ipa3_active_clients_logging.log_buffer[0]);
-	ipa3_ctx->ipa3_active_clients_logging.log_buffer[0] = NULL;
+	for (i = 0; i < IPA3_ACTIVE_CLIENTS_LOG_BUFFER_SIZE_LINES; i++)
+		ipa3_ctx->ipa3_active_clients_logging.log_buffer[i] = NULL;
 	ipa3_ctx->ipa3_active_clients_logging.log_head = 0;
 	ipa3_ctx->ipa3_active_clients_logging.log_tail =
 			IPA3_ACTIVE_CLIENTS_LOG_BUFFER_SIZE_LINES - 1;
@@ -1005,7 +1017,7 @@ struct iommu_domain *ipa3_get_11ad_smmu_domain(void)
 
 struct device *ipa3_get_dma_dev(void)
 {
-	return ipa3_ctx->pdev;
+	return ipa3_ctx ? ipa3_ctx->pdev : NULL;
 }
 EXPORT_SYMBOL(ipa3_get_dma_dev);
 
@@ -1016,6 +1028,8 @@ EXPORT_SYMBOL(ipa3_get_dma_dev);
  */
 struct ipa_smmu_cb_ctx *ipa3_get_smmu_ctx(enum ipa_smmu_cb_type cb_type)
 {
+	if ((unsigned int)cb_type >= IPA_SMMU_CB_MAX)
+		return NULL;
 	return &smmu_cb[cb_type];
 }
 
@@ -5905,6 +5919,7 @@ void ipa3_q6_post_shutdown_cleanup(void)
 
 	if (!ipa3_ctx->uc_ctx.uc_loaded) {
 		IPAERR("uC is not loaded. Skipping\n");
+		IPA_ACTIVE_CLIENTS_DEC_SIMPLE();
 		return;
 	}
 
@@ -6203,6 +6218,8 @@ int _ipa_init_hdr_v3_0(void)
 		GFP_KERNEL);
 	if (!mem.base) {
 		IPAERR("fail to alloc DMA buff of size %d\n", mem.size);
+		while (num_cmds > 0)
+			ipahal_destroy_imm_cmd(cmd_pyld[--num_cmds]);
 		return -ENOMEM;
 	}
 
@@ -6220,6 +6237,8 @@ int _ipa_init_hdr_v3_0(void)
 		dma_free_coherent(ipa3_ctx->pdev,
 			mem.size, mem.base,
 			mem.phys_base);
+		while (num_cmds > 0)
+			ipahal_destroy_imm_cmd(cmd_pyld[--num_cmds]);
 		return -ENOMEM;
 	}
 	ipa3_init_imm_cmd_desc(&dma_cmd_desc[num_cmds], cmd_pyld[num_cmds]);
@@ -6800,13 +6819,12 @@ static long compat_ipa3_nat_ipv6ct_alloc_table(unsigned long arg,
 	int (alloc_func)(struct ipa_ioc_nat_ipv6ct_table_alloc *))
 {
 	long retval;
-	struct ipa_ioc_nat_ipv6ct_table_alloc32 table_alloc32;
-	struct ipa_ioc_nat_ipv6ct_table_alloc table_alloc;
+	struct ipa_ioc_nat_ipv6ct_table_alloc32 table_alloc32 = { 0 };
+	struct ipa_ioc_nat_ipv6ct_table_alloc table_alloc = { 0 };
 
-	retval = copy_from_user(&table_alloc32, (const void __user *)arg,
-		sizeof(struct ipa_ioc_nat_ipv6ct_table_alloc32));
-	if (retval)
-		return retval;
+	if (copy_from_user(&table_alloc32, (const void __user *)arg,
+		sizeof(struct ipa_ioc_nat_ipv6ct_table_alloc32)))
+		return -EFAULT;
 
 	table_alloc.size = (size_t)table_alloc32.size;
 	table_alloc.offset = (off_t)table_alloc32.offset;
@@ -6817,11 +6835,12 @@ static long compat_ipa3_nat_ipv6ct_alloc_table(unsigned long arg,
 
 	if (table_alloc.offset) {
 		table_alloc32.offset = (compat_off_t)table_alloc.offset;
-		retval = copy_to_user((void __user *)arg, &table_alloc32,
-			sizeof(struct ipa_ioc_nat_ipv6ct_table_alloc32));
+		if (copy_to_user((void __user *)arg, &table_alloc32,
+			sizeof(struct ipa_ioc_nat_ipv6ct_table_alloc32)))
+			return -EFAULT;
 	}
 
-	return retval;
+	return 0;
 }
 
 long compat_ipa3_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
@@ -8176,7 +8195,7 @@ static void ipa3_freeze_clock_vote_and_notify_modem(void)
 	if (ipa3_ctx->smp2p_info.res_sent)
 		return;
 
-	if (IS_ERR(ipa3_ctx->smp2p_info.smem_state)) {
+	if (IS_ERR_OR_NULL(ipa3_ctx->smp2p_info.smem_state)) {
 		IPAERR("fail to get smp2p clk resp bit %ld\n",
 			PTR_ERR(ipa3_ctx->smp2p_info.smem_state));
 		return;
@@ -8224,12 +8243,11 @@ static int ipa3_panic_notifier(struct notifier_block *this,
 	int res;
 	struct ipa_active_client_logging_info log_info;
 
-	if (ipa3_ctx != NULL)
-	{
-		if (ipa3_ctx->is_device_crashed)
-			return NOTIFY_DONE;
-		ipa3_ctx->is_device_crashed = true;
-	}
+	if (!ipa3_ctx)
+		return NOTIFY_DONE;
+	if (ipa3_ctx->is_device_crashed)
+		return NOTIFY_DONE;
+	ipa3_ctx->is_device_crashed = true;
 
 	ipa3_freeze_clock_vote_and_notify_modem();
 
@@ -10643,14 +10661,18 @@ fail_ipa_usb_setup:
 	ipa3_dma_shutdown();
 fail_ipa_dma_setup:
 	ipa_pm_destroy();
-fail_w_source_register:
-	device_destroy(ipa3_ctx->cdev.class, ipa3_ctx->cdev.dev_num);
 fail_ipa_pm_init:
 	wakeup_source_unregister(ipa3_ctx->w_lock);
 	ipa3_ctx->w_lock = NULL;
+fail_w_source_register:
+	device_destroy(ipa3_ctx->cdev.class, ipa3_ctx->cdev.dev_num);
 fail_device_create:
 	unregister_chrdev_region(ipa3_ctx->cdev.dev_num, 1);
 fail_alloc_chrdev_region:
+	if (!IS_ERR_OR_NULL(ipa3_ctx->cdev.class)) {
+		class_destroy(ipa3_ctx->cdev.class);
+		ipa3_ctx->cdev.class = NULL;
+	}
 	idr_destroy(&ipa3_ctx->ipa_idr);
 	rset = &ipa3_ctx->reap_rt_tbl_set[IPA_IP_v6];
 	idr_destroy(&rset->rule_ids);
@@ -10718,10 +10740,16 @@ fail_gemnoc_buf_alloc:
 	kfree(ipa3_ctx->ipa_tz_unlock_reg);
 	ipa3_ctx->ipa_tz_unlock_reg = NULL;
 fail_tz_unlock_reg:
+	if (ipa3_ctx->logbuf_clk) {
+		ipc_log_context_destroy(ipa3_ctx->logbuf_clk);
+		ipa3_ctx->logbuf_clk = NULL;
+	}
 	if (ipa3_ctx->logbuf) {
 		ipc_log_context_destroy(ipa3_ctx->logbuf);
 		ipa3_ctx->logbuf = NULL;
 	}
+	kfree(ipa3_ctx->uc_fw_file_name);
+	ipa3_ctx->uc_fw_file_name = NULL;
 fail_uc_file_alloc:
 	kfree(ipa3_ctx->gsi_fw_file_name);
 	ipa3_ctx->gsi_fw_file_name = NULL;
@@ -10746,11 +10774,16 @@ static int get_ipa_dts_pm_info(struct platform_device *pdev,
 	result = of_property_read_u32(pdev->dev.of_node,
 		"qcom,interconnect,num-cases",
 		&ipa_drv_res->icc_num_cases);
+	if (result || ipa_drv_res->icc_num_cases < 2) {
+		IPAERR("invalid qcom,interconnect,num-cases %u\n",
+			ipa_drv_res->icc_num_cases);
+		return -EFAULT;
+	}
 	/* No vote is ignored */
 	ipa_drv_res->pm_init.threshold_size =
 		ipa_drv_res->icc_num_cases - 2;
-	if (result || ipa_drv_res->pm_init.threshold_size >
-		IPA_PM_THRESHOLD_MAX) {
+	if (ipa_drv_res->pm_init.threshold_size < 0 ||
+	    ipa_drv_res->pm_init.threshold_size > IPA_PM_THRESHOLD_MAX) {
 		IPAERR("invalid qcom,interconnect,num-cases %d\n",
 			ipa_drv_res->pm_init.threshold_size);
 		return -EFAULT;
@@ -12914,7 +12947,7 @@ int ipa3_ap_suspend(struct device *dev)
 	int i;
 
 	IPADBG("Enter...\n");
-	if (!of_device_is_compatible(dev->of_node,"qcom,ipa"))
+	if (!ipa3_ctx || !of_device_is_compatible(dev->of_node,"qcom,ipa"))
 		return 0;
 	/* In case there is a tx/rx handler in polling mode fail to suspend */
 	for (i = 0; i < ipa3_ctx->ipa_num_pipes; i++) {
@@ -13122,6 +13155,8 @@ int ipa3_iommu_map(struct iommu_domain *domain,
 	IPADBG_LOW("domain =0x%pK iova 0x%lx\n", domain, iova);
 	IPADBG_LOW("paddr =0x%pa size 0x%x\n", &paddr, (u32)size);
 
+	if (!domain)
+		return -EINVAL;
 	/* make sure no overlapping */
 	if (domain == ipa3_get_smmu_domain()) {
 		cb = ipa3_get_smmu_ctx(IPA_SMMU_CB_AP);
