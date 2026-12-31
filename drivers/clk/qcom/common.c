@@ -149,7 +149,10 @@ EXPORT_SYMBOL_GPL(qcom_find_freq_multi);
 const struct freq_tbl *qcom_find_freq_floor(const struct freq_tbl *f,
 					    unsigned long rate)
 {
-	const struct freq_tbl *best = NULL;
+	const struct freq_tbl *best = NULL; /* COS17_R12_W3_COMMON_FIX */
+
+	if (!f)
+		return NULL;
 
 	for ( ; f->freq; f++) {
 		if (rate >= f->freq)
@@ -166,6 +169,9 @@ int qcom_find_src_index(struct clk_hw *hw, const struct parent_map *map, u8 src)
 {
 	int i, num_parents = clk_hw_get_num_parents(hw);
 
+	if (!map)
+		return -ENOENT;
+
 	for (i = 0; i < num_parents; i++)
 		if (src == map[i].src)
 			return i;
@@ -177,6 +183,9 @@ EXPORT_SYMBOL_GPL(qcom_find_src_index);
 int qcom_find_cfg_index(struct clk_hw *hw, const struct parent_map *map, u8 cfg)
 {
 	int i, num_parents = clk_hw_get_num_parents(hw);
+
+	if (!map)
+		return -ENOENT;
 
 	for (i = 0; i < num_parents; i++)
 		if (cfg == map[i].cfg)
@@ -510,15 +519,17 @@ int qcom_cc_really_probe(struct device *dev,
 		if (ret)
 			goto put_rpm;
 
-		clk_hw_populate_clock_opp_table(dev->of_node, &rclks[i]->hw);
-
 		/*
 		 * Critical clocks are enabled by devm_clk_register_regmap()
 		 * and registration skipped. So remove from rclks so that the
 		 * get() callback returns NULL and client requests are stubbed.
 		 */
-		if (rclks[i]->flags & QCOM_CLK_IS_CRITICAL)
+		if (rclks[i]->flags & QCOM_CLK_IS_CRITICAL) {
 			rclks[i] = NULL;
+			continue;
+		}
+
+		clk_hw_populate_clock_opp_table(dev->of_node, &rclks[i]->hw);
 	}
 
 	ret = devm_of_clk_add_hw_provider(dev, qcom_cc_clk_hw_get, cc);
@@ -749,7 +760,7 @@ int qcom_cc_runtime_resume(struct device *dev)
 		ret = clk_vote_vdd_level(&vdd_data, 1);
 		if (ret) {
 			dev_warn(dev, "%s: failed to vote voltage\n", __func__);
-			return ret;
+			goto err_unvote_vdd;
 		}
 	}
 
@@ -757,14 +768,26 @@ int qcom_cc_runtime_resume(struct device *dev)
 		ret = icc_set_bw(desc->path, 0, 1);
 		if (ret) {
 			dev_warn(dev, "%s: failed to vote bw\n", __func__);
-			return ret;
+			goto err_unvote_vdd;
 		}
 	}
 
 	ret = pm_clk_resume(dev);
-	if (ret)
+	if (ret) {
 		dev_warn(dev, "%s: failed to enable clocks\n", __func__);
+		if (desc->path)
+			icc_set_bw(desc->path, 0, 0);
+		goto err_unvote_vdd;
+	}
 
+	return 0;
+
+err_unvote_vdd:
+	for (i--; i >= 0; i--) {
+		vdd_data.vdd_class = desc->clk_regulators[i];
+		if (vdd_data.vdd_class)
+			clk_unvote_vdd_level(&vdd_data, 1);
+	}
 	return ret;
 }
 EXPORT_SYMBOL(qcom_cc_runtime_resume);
