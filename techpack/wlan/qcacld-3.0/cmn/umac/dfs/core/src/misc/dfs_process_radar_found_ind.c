@@ -915,7 +915,9 @@ dfs_radar_action_for_hw_mode_switch(struct wlan_dfs *dfs,
 	 */
 	if (dfs->dfs_defer_params.is_cac_completed)
 		dfs->dfs_defer_params.is_cac_completed = false;
-	qdf_mem_copy(radar_params, radar_found, sizeof(*radar_params));
+	qdf_mem_copy(radar_params, radar_found, sizeof(*radar_params)); /* COS17_R3_DFS_RADAR_LEAK_FIX */
+	if (dfs->dfs_defer_params.radar_params)
+		qdf_mem_free(dfs->dfs_defer_params.radar_params);
 	dfs->dfs_defer_params.radar_params = radar_params;
 	dfs->dfs_defer_params.is_radar_detected = true;
 
