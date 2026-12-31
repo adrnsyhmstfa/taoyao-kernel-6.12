@@ -175,10 +175,16 @@ sme_rrm_send_beacon_report_xmit_ind(struct mac_context *mac_ctx,
 	uint32_t size;
 	uint8_t  i = 0, j = 0, counter = 0;
 	tCsrScanResultInfo *cur_result = NULL;
+	/* COS17_R7_W4_SME_RRM_FIX */
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
-	tpRrmSMEContext rrm_ctx =
-			&mac_ctx->rrm.rrmSmeContext[measurement_index];
+	tpRrmSMEContext rrm_ctx;
 	struct bss_description *tmp_bss_desc[SIR_BCN_REPORT_MAX_BSS_DESC] = {0};
+
+	if (measurement_index >= MAX_MEASUREMENT_REQUEST) {
+		sme_err("Invalid measurement_index %u", measurement_index);
+		return QDF_STATUS_E_INVAL;
+	}
+	rrm_ctx = &mac_ctx->rrm.rrmSmeContext[measurement_index];
 
 	if (!result_arr && !msrmnt_status) {
 		sme_err("Beacon report xmit Ind to PE Failed");
@@ -559,12 +565,14 @@ static QDF_STATUS sme_rrm_send_scan_result(struct mac_context *mac_ctx,
 	result_list = (struct scan_result_list *)result_handle;
 	num_scan_results = csr_ll_count(&result_list->List);
 	if (!num_scan_results) {
-		sme_err("num_scan_results is %d", num_scan_results);
+		sme_err("num_scan_results is %u", num_scan_results);
 		status = QDF_STATUS_E_FAILURE;
 		goto rrm_send_scan_results_done;
 	}
+	if (num_scan_results > 0xFFU)
+		num_scan_results = 0xFFU;
 
-	sme_debug("num_scan_results %d", num_scan_results);
+	sme_debug("num_scan_results %u", num_scan_results);
 	scanresults_arr = qdf_mem_malloc(num_scan_results *
 					 sizeof(next_result));
 	if (!scanresults_arr) {
@@ -976,11 +984,15 @@ QDF_STATUS sme_rrm_issue_scan_req(struct mac_context *mac_ctx, uint8_t idx)
 				QDF_MAC_ADDR_SIZE);
 		req->scan_req.num_bssid = 1;
 		if (sme_rrm_ctx->ssId.length) {
+			uint8_t ssid_len =
+				QDF_MIN(sme_rrm_ctx->ssId.length,
+					(uint8_t)WLAN_SSID_MAX_LEN);
+
 			req->scan_req.num_ssids = 1;
 			qdf_mem_copy(&req->scan_req.ssid[0].ssid,
-					sme_rrm_ctx->ssId.ssId,
-					sme_rrm_ctx->ssId.length);
-			req->scan_req.ssid[0].length = sme_rrm_ctx->ssId.length;
+				     sme_rrm_ctx->ssId.ssId,
+				     ssid_len);
+			req->scan_req.ssid[0].length = ssid_len;
 		}
 
 		/*
@@ -1053,12 +1065,15 @@ QDF_STATUS sme_rrm_issue_scan_req(struct mac_context *mac_ctx, uint8_t idx)
 
 		/* set requestType to full scan */
 		req->scan_req.chan_list.num_chan =
-			sme_rrm_ctx->channelList.numOfChannels;
+			QDF_MIN((uint32_t)sme_rrm_ctx->channelList.numOfChannels,
+				(uint32_t)NUM_CHANNELS);
 		buff_len = (QDF_MIN(req->scan_req.chan_list.num_chan,
 			    RRM_MAX_CHAN_TO_PRINT) * RRM_CHAN_WEIGHT_CHAR_LEN)
 			    + 1;
 		chan_buff = qdf_mem_malloc(buff_len);
 		if (!chan_buff) {
+			qdf_mem_free(req);
+			wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
 			status = QDF_STATUS_E_NOMEM;
 			goto send_ind;
 		}
@@ -1518,6 +1533,11 @@ QDF_STATUS sme_rrm_process_beacon_report_req_ind(struct mac_context *mac,
 	     (beacon_req->channel_list.num_channels == 0))) {
 		/* Add all the channel in the regulatory domain. */
 		len = mac->mlme_cfg->reg.valid_channel_list_num;
+		if (!len) {
+			status = QDF_STATUS_E_INVAL;
+			sme_rrm_ctx->channelList.numOfChannels = 0;
+			goto cleanup;
+		}
 		if (sme_rrm_ctx->channelList.freq_list) {
 			qdf_mem_free(sme_rrm_ctx->channelList.freq_list);
 			sme_rrm_ctx->channelList.freq_list = NULL;
@@ -1727,6 +1747,10 @@ QDF_STATUS sme_rrm_neighbor_report_request(struct mac_context *mac, uint8_t
 	tpSirNeighborReportReqInd pMsg;
 
 	sme_debug("Request to send Neighbor report request received ");
+	if (!pNeighborReq || !callbackInfo) {
+		sme_err("Invalid pNeighborReq or callbackInfo");
+		return QDF_STATUS_E_INVAL;
+	}
 	if (!CSR_IS_SESSION_VALID(mac, sessionId)) {
 		sme_err("Invalid session %d", sessionId);
 		return QDF_STATUS_E_INVAL;
@@ -1957,6 +1981,12 @@ static QDF_STATUS sme_rrm_process_neighbor_report(struct mac_context *mac,
 	tpRrmNeighborReportDesc neighbor_rpt_desc;
 	uint8_t i = 0;
 	QDF_STATUS qdf_status = QDF_STATUS_SUCCESS;
+
+	if (!neighbor_rpt ||
+	    neighbor_rpt->measurement_idx >= MAX_MEASUREMENT_REQUEST) {
+		sme_err("Invalid neighbor_rpt or measurement_idx");
+		return QDF_STATUS_E_INVAL;
+	}
 
 	/* Purge the cache on reception of unsolicited neighbor report */
 	if (!mac->rrm.rrmSmeContext[neighbor_rpt->measurement_idx].
