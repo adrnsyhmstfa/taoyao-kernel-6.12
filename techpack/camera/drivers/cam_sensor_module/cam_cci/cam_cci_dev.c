@@ -497,7 +497,7 @@ static int cam_cci_component_bind(struct device *dev,
 	rc = cam_register_subdev(&(new_cci_dev->v4l2_dev_str));
 	if (rc < 0) {
 		CAM_ERR(CAM_CCI, "Fail with cam_register_subdev rc: %d", rc);
-		goto cci_no_resource;
+		goto cci_soc_remove;
 	}
 
 	platform_set_drvdata(pdev, &(new_cci_dev->v4l2_dev_str.sd));
