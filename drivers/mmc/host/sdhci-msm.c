@@ -518,6 +518,8 @@ static int msm_find_most_appropriate_phase(struct sdhci_host *host,
 	}
 
 	for (cnt = 0; cnt < total_phases; cnt++) {
+		if (row_index >= MAX_PHASES || col_index >= MAX_PHASES)
+			return -EINVAL;
 		ranges[row_index][col_index] = phase_table[cnt];
 		phases_per_row[row_index] += 1;
 		col_index++;
