@@ -2777,8 +2777,9 @@ lim_del_sta(struct mac_context *mac,
 		(sta->staType == STA_ENTRY_PEER) &&
 		!sta->mlmStaContext.vhtCapability &&
 		(pe_session->nss == 2)) {
-		pe_session->ht_client_cnt--;
-		if (pe_session->ht_client_cnt == 0) {
+		if (pe_session->ht_client_cnt) {
+			pe_session->ht_client_cnt--;
+			if (pe_session->ht_client_cnt == 0) {
 			pe_debug("clearing SMPS intolrent vdev_param");
 			wma_cli_set_command(pe_session->smeSessionId,
 				(int)wmi_vdev_param_smps_intolerant,
@@ -3072,6 +3073,12 @@ void lim_handle_cnf_wait_timeout(struct mac_context *mac, uint16_t staId)
 {
 	tpDphHashNode sta;
 	struct pe_session *pe_session = NULL;
+
+	if (!mac->lim.lim_timers.gpLimCnfWaitTimer ||
+	    staId > mac->lim.maxStation) {
+		pe_err("Invalid staId %u or cnf wait timer array", staId);
+		return;
+	}
 
 	pe_session = pe_find_session_by_session_id(mac,
 			mac->lim.lim_timers.gpLimCnfWaitTimer[staId].sessionId);
@@ -4902,7 +4909,10 @@ void lim_send_sme_unprotected_mgmt_frame_ind(struct mac_context *mac, uint8_t fr
 {
 	struct scheduler_msg mmhMsg = {0};
 	tSirSmeUnprotMgmtFrameInd *pSirSmeMgmtFrame = NULL;
-	uint16_t length;
+	uint32_t length;
+
+	if (!frame || frameLen > (UINT_MAX - sizeof(tSirSmeUnprotMgmtFrameInd)))
+		return;
 
 	length = sizeof(tSirSmeUnprotMgmtFrameInd) + frameLen;
 
