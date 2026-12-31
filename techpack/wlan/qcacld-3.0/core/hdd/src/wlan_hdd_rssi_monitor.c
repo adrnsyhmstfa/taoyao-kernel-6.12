@@ -69,8 +69,9 @@ __wlan_hdd_cfg80211_monitor_rssi(struct wiphy *wiphy,
 	struct net_device *dev = wdev->netdev;
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	/* COS17_R7_W1_RSSI_MON_FIX */
 	struct nlattr *tb[PARAM_MAX + 1];
-	struct rssi_monitor_param req;
+	struct rssi_monitor_param req = {0};
 	QDF_STATUS status;
 	int ret;
 	uint32_t control;
