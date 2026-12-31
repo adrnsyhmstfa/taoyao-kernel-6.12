@@ -7,7 +7,8 @@
 #include <asm/div64.h>
 #include <linux/interconnect-provider.h>
 #include <linux/list_sort.h>
-#include <linux/module.h>
+#include <linux/module.h> /* COS17_R12_W4_BCM_VOTER_FIX */
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 
@@ -21,6 +22,7 @@
 #include "trace.h"
 
 static LIST_HEAD(bcm_voters);
+static DEFINE_MUTEX(bcm_voters_lock);
 static DEFINE_MUTEX(bcm_voter_lock);
 
 /**
@@ -170,6 +172,10 @@ static void tcs_list_gen(struct bcm_voter *voter, int bucket,
 	memset(n, 0, sizeof(int) * (MAX_VCD + 1));
 
 	list_for_each_entry(bcm, bcm_list, list) {
+		if (idx >= MAX_BCMS || batch >= MAX_VCD - 1) {
+			pr_err_ratelimited("BCM TCS list overflow\n");
+			break;
+		}
 		commit = false;
 		cur_vcd_size++;
 		if ((list_is_last(&bcm->list, bcm_list)) ||
@@ -277,7 +283,7 @@ static bool qcom_icc_bcm_voter_exist(struct bcm_voter *voter)
  */
 void qcom_icc_bcm_voter_add(struct bcm_voter *voter, struct qcom_icc_bcm *bcm)
 {
-	if (!voter)
+	if (!voter || !bcm)
 		return;
 
 	if (!qcom_icc_bcm_voter_exist(voter))
@@ -649,7 +655,9 @@ static int qcom_icc_bcm_voter_probe(struct platform_device *pdev)
 	}
 
 	mutex_lock(&bcm_voter_lock);
+	mutex_lock(&bcm_voters_lock);
 	list_add_tail(&voter->voter_node, &bcm_voters);
+	mutex_unlock(&bcm_voters_lock);
 	mutex_unlock(&bcm_voter_lock);
 
 	return 0;
