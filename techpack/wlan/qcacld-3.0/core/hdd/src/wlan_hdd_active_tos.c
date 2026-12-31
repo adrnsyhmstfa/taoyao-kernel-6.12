@@ -183,8 +183,10 @@ __wlan_hdd_cfg80211_set_limit_offchan_param(struct wiphy *wiphy,
 		return -EINVAL;
 	}
 
+	/* COS17_R7_W1_ACTIVE_TOS_FIX */
 	if (!tb[QCA_WLAN_VENDOR_ATTR_ACTIVE_TOS]) {
 		hdd_err("attr tos failed");
+		ret = -EINVAL;
 		goto fail;
 	}
 
@@ -192,12 +194,14 @@ __wlan_hdd_cfg80211_set_limit_offchan_param(struct wiphy *wiphy,
 	if (tos >= QCA_WLAN_AC_ALL) {
 		hdd_err("tos value %d exceeded Max value %d",
 			tos, QCA_WLAN_AC_ALL);
+		ret = -EINVAL;
 		goto fail;
 	}
 	hdd_debug("tos %d", tos);
 
 	if (!tb[QCA_WLAN_VENDOR_ATTR_ACTIVE_TOS_START]) {
 		hdd_err("attr tos active failed");
+		ret = -EINVAL;
 		goto fail;
 	}
 	tos_status = nla_get_u8(tb[QCA_WLAN_VENDOR_ATTR_ACTIVE_TOS_START]);
