@@ -143,7 +143,7 @@ static void __qdf_flex_mem_free(struct qdf_flex_mem_pool *pool, void *ptr)
 		low_addr = seg->bytes;
 		high_addr = low_addr + pool->item_size * QDF_FM_BITMAP_BITS;
 
-		if (ptr < low_addr || ptr > high_addr)
+		if (ptr < low_addr || ptr >= high_addr) /* COS17_R3_QDF_FLEX_MEM_FIX */
 			continue;
 
 		index = (ptr - low_addr) / pool->item_size;
