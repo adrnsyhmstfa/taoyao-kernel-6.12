@@ -2977,7 +2977,8 @@ cds_get_cdp_vdev_stats(uint8_t vdev_id, struct cdp_vdev_stats *vdev_stats)
 {
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
 
-	if (!vdev_stats)
+	/* COS17_R7_W4_CDS_API_FIX */
+	if (!soc || !vdev_stats)
 		return false;
 
 	if (cdp_host_get_vdev_stats(soc, vdev_id, vdev_stats, true))
