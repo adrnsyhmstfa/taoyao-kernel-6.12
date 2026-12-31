@@ -160,9 +160,15 @@ QDF_STATUS rrm_set_max_tx_power_rsp(struct mac_context *mac,
 				    struct scheduler_msg *limMsgQ)
 {
 	QDF_STATUS retCode = QDF_STATUS_SUCCESS;
+	/* COS17_R7_W3_RRM_API_FIX */
 	tpMaxTxPowerParams pMaxTxParams = (tpMaxTxPowerParams) limMsgQ->bodyptr;
 	struct pe_session *pe_session;
 	uint8_t sessionId, i;
+
+	if (!pMaxTxParams) {
+		pe_err("pMaxTxParams is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 
 	if (qdf_is_macaddr_broadcast(&pMaxTxParams->bssId)) {
 		for (i = 0; i < mac->lim.maxBssId; i++) {
@@ -1152,7 +1158,8 @@ rrm_process_beacon_report_req(struct mac_context *mac,
 	uint8_t num_rpt, idx_rpt;
 	uint16_t measDuration, maxMeasduration;
 	tDot11fIEAPChannelReport *ie_ap_chan_rpt;
-	uint8_t tmp_idx, buf_left, buf_cons;
+	uint8_t tmp_idx;
+	int buf_left, buf_cons;
 	uint16_t ch_ctr = 0;
 	char ch_buf[RRM_CH_BUF_LEN];
 	char *tmp_buf = NULL;
@@ -1401,9 +1408,12 @@ rrm_process_beacon_report_req(struct mac_context *mac,
 	psbrr->channel_list.num_channels = ch_ctr;
 	buf_left = sizeof(ch_buf);
 	tmp_buf = ch_buf;
-	for (idx_rpt = 0; idx_rpt < ch_ctr; idx_rpt++) {
+	ch_buf[0] = '\0';
+	for (idx_rpt = 0; idx_rpt < ch_ctr && buf_left > 1; idx_rpt++) {
 		buf_cons = qdf_snprint(tmp_buf, buf_left, "%d ",
 				psbrr->channel_list.chan_freq_lst[idx_rpt]);
+		if (buf_cons <= 0 || buf_cons >= buf_left)
+			break;
 		buf_left -= buf_cons;
 		tmp_buf += buf_cons;
 	}
@@ -1981,15 +1991,11 @@ QDF_STATUS rrm_process_beacon_req(struct mac_context *mac_ctx, tSirMacAddr peer,
 				  uint8_t *num_report, int index)
 {
 	tRrmRetStatus rrm_status = eRRM_SUCCESS;
-	tpSirMacRadioMeasureReport report = NULL;
 	tpRRMReq curr_req;
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
-	if (index  >= MAX_MEASUREMENT_REQUEST) {
-		status = rrm_reject_req(&report, rrm_req, num_report, index,
-			       rrm_req->MeasurementRequest[0].
-							measurement_type);
-		return status;
+	if (index < 0 || index >= MAX_MEASUREMENT_REQUEST) {
+		pe_err("Invalid RRM meas index %d", index);
+		return QDF_STATUS_E_INVAL;
 	}
 
 	curr_req = qdf_mem_malloc(sizeof(*curr_req));
@@ -2576,6 +2582,7 @@ reject:
 			if (QDF_IS_STATUS_ERROR(status)) {
 				pe_debug("Fail to Reject rrm req for index: %d",
 					 i);
+				qdf_mem_free(report);
 				return status;
 			}
 		}
