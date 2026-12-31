@@ -30,7 +30,7 @@ struct dma_fence *kgsl_timelines_to_fence_array(struct kgsl_device *device,
 	struct dma_fence **fences;
 	int i, ret = 0;
 
-	if (!count || count > INT_MAX)
+	if (!count || count > 1024) /* COS17_R6_KGSL_TIMELINE_FIX */
 		return ERR_PTR(-EINVAL);
 
 	fences = kcalloc(count, sizeof(*fences),
@@ -406,7 +406,7 @@ long kgsl_ioctl_timeline_wait(struct kgsl_device_private *dev_priv,
 		param->flags != KGSL_TIMELINE_WAIT_ALL)
 		return -EINVAL;
 
-	if (param->padding)
+	if (param->padding || param->tv_sec < 0 || param->tv_nsec < 0)
 		return -EINVAL;
 
 	fence = kgsl_timelines_to_fence_array(device, param->timelines,
@@ -416,12 +416,18 @@ long kgsl_ioctl_timeline_wait(struct kgsl_device_private *dev_priv,
 	if (IS_ERR(fence))
 		return PTR_ERR(fence);
 
-	if (param->tv_sec >= KTIME_SEC_MAX)
+	if (param->tv_sec >= KTIME_SEC_MAX ||
+		(u64)param->tv_nsec >= (u64)KTIME_MAX -
+			(u64)param->tv_sec * NSEC_PER_SEC) {
 		timeout = MAX_SCHEDULE_TIMEOUT;
-	else {
+	} else {
 		ktime_t time = ktime_set(param->tv_sec, param->tv_nsec);
+		s64 ms = ktime_to_ms(time);
 
-		timeout = msecs_to_jiffies(ktime_to_ms(time));
+		if (ms >= UINT_MAX)
+			timeout = MAX_SCHEDULE_TIMEOUT;
+		else
+			timeout = msecs_to_jiffies((unsigned int)ms);
 	}
 
 	trace_kgsl_timeline_wait(param->flags, param->tv_sec, param->tv_nsec);
@@ -537,7 +543,7 @@ long kgsl_ioctl_timeline_signal(struct kgsl_device_private *dev_priv,
 		return -EAGAIN;
 	}
 
-	if (!param->count)
+	if (!param->count || param->count > 1024)
 		return -EINVAL;
 
 	timelines = param->timelines;
