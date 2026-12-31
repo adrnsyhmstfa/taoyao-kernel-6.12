@@ -232,12 +232,12 @@ target_if_extract_infra_cp_stats_event(struct wmi_unified *wmi_hdl,
 	status = wmi_unified_extract_cp_stats_more_pending(wmi_hdl, data,
 							   &more_flag);
 
-	status = wmi_unified_extract_infra_cp_stats(wmi_hdl, data,
+	status = wmi_unified_extract_infra_cp_stats(wmi_hdl, data, /* COS17_R3_TGT_CP_STATS_FIX */
 						    data_len, ev);
 
 	cp_stats_debug("request_id %d", ev->request_id);
 
-	return QDF_STATUS_SUCCESS;
+	return status;
 }
 
 /**
