@@ -845,8 +845,9 @@ static int init_deinit_service_ext_ready_event_handler(ol_scn_t scn_handle,
 				&(info->service_ext_param.chainmask_table[0]));
 		if (err_code)
 			goto exit;
-	} else if (status != QDF_STATUS_E_NOSUPPORT) {
+	} else if (status != QDF_STATUS_E_NOSUPPORT) { /* COS17_R3_INIT_EVENT_HANDLER_FIX */
 		target_if_err("Failed to init chainmask table");
+		err_code = -ENOMEM;
 		goto exit;
 	}
 
@@ -1240,7 +1241,7 @@ static int init_deinit_ready_event_handler(ol_scn_t scn_handle,
 	if (wmi_extract_fw_abi_version(wmi_handle, event, &fw_ver) ==
 				QDF_STATUS_SUCCESS) {
 		info->version.wlan_ver = fw_ver.sw_version;
-		info->version.wlan_ver = fw_ver.abi_version;
+		info->version.abi_ver = fw_ver.abi_version;
 	}
 
 	if (wmi_check_and_update_fw_version(wmi_handle, event) < 0) {
@@ -1298,6 +1299,10 @@ static int init_deinit_ready_event_handler(ol_scn_t scn_handle,
 		target_if_err("Host Requested %d peers. FW Supports %d peers",
 			       info->wlan_res_cfg.num_peers,
 			       ready_ev.num_total_peer);
+		if (!num_radios) {
+			target_if_err("num_radios is 0");
+			return -EINVAL;
+		}
 		info->wlan_res_cfg.num_peers = ready_ev.num_total_peer;
 		num_peers = info->wlan_res_cfg.num_peers / num_radios;
 
