@@ -85,7 +85,8 @@ static unsigned int regulator_stub_get_optimum_mode(struct regulator_dev *rdev,
 	struct regulator_stub *vreg = rdev_get_drvdata(rdev);
 	unsigned int mode;
 
-	if (load_uA + vreg->system_load_uA >= vreg->hpm_min_load_uA)
+	/* COS17_R12_W5_STUB_FIX */
+	if ((s64)load_uA + vreg->system_load_uA >= vreg->hpm_min_load_uA)
 		mode = REGULATOR_MODE_NORMAL;
 	else
 		mode = REGULATOR_MODE_IDLE;
