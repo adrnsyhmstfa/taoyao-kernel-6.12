@@ -736,9 +736,10 @@ static void nan_req_activated(void *in_req, uint32_t cmdtype)
 		return;
 	}
 
+	/* COS17_R7_W6_NAN_MAIN_FIX */
 	tx_ops = &psoc_nan_obj->tx_ops;
-	if (!tx_ops) {
-		nan_alert("tx_ops is null");
+	if (!tx_ops->nan_datapath_req_tx) {
+		nan_alert("nan_datapath_req_tx is null");
 		return;
 	}
 
