@@ -281,9 +281,9 @@ spectral_vdev_get_ch_width(struct wlan_objmgr_vdev *vdev)
 		return CH_WIDTH_INVALID;
 	}
 
-	if (!sc->legacy_cbacks.vdev_get_ch_width) {
+	if (!sc->legacy_cbacks.vdev_get_ch_width) { /* COS17_R3_SPECTRAL_UTILS_RET_FIX */
 		spectral_err("vdev_get_ch_width is not supported");
-		return -ENOTSUPP;
+		return CH_WIDTH_INVALID;
 	}
 
 	return sc->legacy_cbacks.vdev_get_ch_width(vdev);
