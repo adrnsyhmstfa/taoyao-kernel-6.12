@@ -1922,6 +1922,7 @@ QDF_STATUS reg_program_default_cc(struct wlan_objmgr_pdev *pdev,
 	psoc = wlan_pdev_get_psoc(pdev);
 	if (!psoc) {
 		reg_err("psoc is NULL");
+		qdf_mem_free(reg_info);
 		return QDF_STATUS_E_INVAL;
 	}
 
@@ -2032,12 +2033,12 @@ static QDF_STATUS reg_program_chan_list_po(struct wlan_objmgr_psoc *psoc,
 	}
 
 	err = reg_get_cur_reginfo(reg_info, country_index, regdmn_pair);
-	if (err == QDF_STATUS_E_FAILURE) {
+	if (QDF_IS_STATUS_ERROR(err)) {
 		reg_err("Unable to set country code\n");
 		qdf_mem_free(reg_info->reg_rules_2g_ptr);
 		qdf_mem_free(reg_info->reg_rules_5g_ptr);
 		qdf_mem_free(reg_info);
-		return QDF_STATUS_E_FAILURE;
+		return err;
 	}
 
 	reg_info->offload_enabled = false;
@@ -2330,6 +2331,8 @@ QDF_STATUS reg_update_hal_cap_wireless_modes(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_FAILURE;
 	}
 
+	if (phy_id >= PSOC_MAX_PHY_REG_CAP)
+		return QDF_STATUS_E_INVAL;
 	psoc_priv_obj->reg_cap[phy_id].wireless_modes |= wireless_modes;
 
 	return QDF_STATUS_SUCCESS;
@@ -4124,8 +4127,8 @@ reg_skip_invalid_chan_freq(struct wlan_objmgr_pdev *pdev,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	ucfg_mlme_get_etsi_srd_chan_in_master_mode(psoc,
-						   &enable_srd_chan);
+	status = ucfg_mlme_get_etsi_srd_chan_in_master_mode(psoc,
+							    &enable_srd_chan);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		reg_err("failed to get srd chan info");
 		return QDF_STATUS_E_FAILURE;
@@ -4299,8 +4302,9 @@ reg_get_usable_channel_coex_filter(struct wlan_objmgr_pdev *pdev,
 		return QDF_STATUS_E_FAILURE;
 	}
 	for (chan_enum = 0; chan_enum < *count; chan_enum++) {
-		for (i = 0; i <
-		    psoc_priv_obj->avoid_freq_list.ch_avoid_range_cnt; i++) {
+		for (i = 0;
+		     i < psoc_priv_obj->avoid_freq_list.ch_avoid_range_cnt &&
+		     i < CH_AVOID_MAX_RANGE; i++) {
 			freq_range =
 			psoc_priv_obj->avoid_freq_list.avoid_freq_range[i];
 
@@ -6757,7 +6761,7 @@ uint8_t  reg_get_max_tx_power(struct wlan_objmgr_pdev *pdev)
 
 	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
 		reg_err("reg pdev private obj is NULL");
-		return QDF_STATUS_E_FAILURE;
+		return 0;
 	}
 
 	cur_chan_list = pdev_priv_obj->cur_chan_list;
@@ -8623,7 +8627,11 @@ QDF_STATUS reg_get_client_power_for_connecting_ap(struct wlan_objmgr_pdev *pdev,
 		return QDF_STATUS_E_FAILURE;
 	}
 
+	if (ap_type >= REG_CURRENT_MAX_AP_TYPE)
+		return QDF_STATUS_E_INVAL;
 	reg_get_cur_6g_client_type(pdev, &client_type);
+	if (client_type >= REG_MAX_CLIENT_TYPE)
+		return QDF_STATUS_E_INVAL;
 
 	master_chan_list =
 		pdev_priv_obj->mas_chan_list_6g_client[ap_type][client_type];
