@@ -201,7 +201,9 @@ static int qpnp_tm_get_temp(struct thermal_zone_device *tz, int *temp)
 
 	if (!chip->adc) {
 		mutex_lock(&chip->lock);
-		ret = qpnp_tm_update_temp_no_adc(chip);
+		ret = qpnp_tm_update_temp_no_adc(chip); /* COS17_R12_W2_SPMI_TEMP_ALARM_FIX */
+		if (!ret)
+			*temp = chip->temp;
 		mutex_unlock(&chip->lock);
 		if (ret < 0)
 			return ret;
@@ -227,10 +229,11 @@ static int qpnp_tm_get_temp(struct thermal_zone_device *tz, int *temp)
 			mili_celsius = stage_temp_min;
 		}
 
+		mutex_lock(&chip->lock);
 		chip->temp = mili_celsius;
+		*temp = chip->temp;
+		mutex_unlock(&chip->lock);
 	}
-
-	*temp = chip->temp;
 
 	return 0;
 }
@@ -238,7 +241,15 @@ static int qpnp_tm_get_temp(struct thermal_zone_device *tz, int *temp)
 static int qpnp_tm_update_critical_trip_temp(struct qpnp_tm_chip *chip,
 					     int temp)
 {
-	long stage2_threshold_min = (*chip->temp_map)[THRESH_MIN][1];
+	long stage2_threshold_min;
+	long stage2_threshold_max;
+	bool disable_s2_shutdown = false;
+	bool require_s2_shutdown = false;
+	u8 reg;
+
+	if (!chip->temp_map)
+		return -EINVAL;
+	stage2_threshold_min = (*chip->temp_map)[THRESH_MIN][1];
 	long stage2_threshold_max = (*chip->temp_map)[THRESH_MAX][1];
 	bool disable_stage2_shutdown = false;
 	u8 reg;
@@ -306,7 +317,8 @@ static irqreturn_t qpnp_tm_isr(int irq, void *data)
 {
 	struct qpnp_tm_chip *chip = data;
 
-	thermal_zone_device_update(chip->tz_dev, THERMAL_EVENT_UNSPECIFIED);
+	if (chip->tz_dev)
+		thermal_zone_device_update(chip->tz_dev, THERMAL_EVENT_UNSPECIFIED);
 
 	return IRQ_HANDLED;
 }
