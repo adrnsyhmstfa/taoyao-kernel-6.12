@@ -34,7 +34,8 @@ wma_fips_event_handler(void *handle, uint8_t *event, uint32_t len)
 {
 	tp_wma_handle wma_handle;
 	wmi_unified_t wmi_handle;
-	struct wmi_host_fips_event_param param;
+	/* COS17_R7_W4_WMA_FIPS_FIX */
+	struct wmi_host_fips_event_param param = {0};
 	wma_fips_cb callback;
 	QDF_STATUS status;
 
