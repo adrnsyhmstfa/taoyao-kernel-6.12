@@ -127,8 +127,12 @@ static size_t a5xx_snapshot_cp_pm4(struct kgsl_device *device, u8 *buf,
 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
 	struct kgsl_snapshot_debug *header = (struct kgsl_snapshot_debug *)buf;
 	unsigned int *data = (unsigned int *)(buf + sizeof(*header));
-	struct adreno_firmware *fw = ADRENO_FW(adreno_dev, ADRENO_FW_PM4);
+	struct adreno_firmware *fw = ADRENO_FW(adreno_dev, ADRENO_FW_PM4); /* COS17_R6_A5XX_SNAP_FIX */
 	size_t size = fw->size;
+
+	if (IS_ERR_OR_NULL(fw->memdesc) || !fw->memdesc->hostptr || !size ||
+			(size * sizeof(uint32_t) > fw->memdesc->size))
+		return 0;
 
 	if (remain < DEBUG_SECTION_SZ(size)) {
 		SNAPSHOT_ERR_NOMEM(device, "CP PM4 RAM DEBUG");
@@ -151,7 +155,11 @@ static size_t a5xx_snapshot_cp_pfp(struct kgsl_device *device, u8 *buf,
 	struct kgsl_snapshot_debug *header = (struct kgsl_snapshot_debug *)buf;
 	unsigned int *data = (unsigned int *)(buf + sizeof(*header));
 	struct adreno_firmware *fw = ADRENO_FW(adreno_dev, ADRENO_FW_PFP);
-	int size = fw->size;
+	size_t size = fw->size;
+
+	if (IS_ERR_OR_NULL(fw->memdesc) || !fw->memdesc->hostptr || !size ||
+			(size * sizeof(uint32_t) > fw->memdesc->size))
+		return 0;
 
 	if (remain < DEBUG_SECTION_SZ(size)) {
 		SNAPSHOT_ERR_NOMEM(device, "CP PFP RAM DEBUG");
@@ -634,7 +642,8 @@ static void a5xx_snapshot_shader(struct kgsl_device *device,
 			info.block = &a5xx_shader_blocks[i];
 			info.bank = j;
 			info.offset = a5xx_shader_blocks[i].offset +
-				(j * a5xx_shader_blocks[i].sz);
+				(j * a5xx_shader_blocks[i].sz *
+					sizeof(unsigned int));
 
 			/* Shader working/shadow memory */
 			kgsl_snapshot_add_section(device,
@@ -681,14 +690,17 @@ static size_t a5xx_snapshot_registers(struct kgsl_device *device, u8 *buf,
 {
 	struct kgsl_snapshot_regs *header = (struct kgsl_snapshot_regs *)buf;
 	unsigned int *data = (unsigned int *)(buf + sizeof(*header));
-	unsigned int *src = (unsigned int *) registers->hostptr;
+	unsigned int *src;
 	struct registers *regs = (struct registers *)priv;
 	unsigned int j, k;
 	unsigned int count = 0;
 
-	if (!crash_dump_valid)
+	if (!crash_dump_valid || IS_ERR_OR_NULL(registers) ||
+			!registers->hostptr)
 		return a5xx_legacy_snapshot_registers(device, buf, remain,
 				regs->regs, regs->size);
+
+	src = (unsigned int *) registers->hostptr;
 
 	if (remain < sizeof(*header)) {
 		SNAPSHOT_ERR_NOMEM(device, "REGISTERS");
@@ -786,6 +798,10 @@ static size_t a5xx_snapshot_dump_hlsq_sp_tp_regs(struct kgsl_device *device,
 	unsigned int *data = (unsigned int *)(buf + sizeof(*header));
 	int count = 0, i;
 
+	if (!crash_dump_valid || IS_ERR_OR_NULL(registers) ||
+			!registers->hostptr)
+		return 0;
+
 	/* Figure out how many registers we are going to dump */
 	for (i = 0; i < ARRAY_SIZE(a5xx_hlsq_sp_tp_registers); i++)
 		count += a5xx_hlsq_sp_tp_registers[i].size;
@@ -834,7 +850,7 @@ static size_t a5xx_snapshot_cp_merciu(struct kgsl_device *device, u8 *buf,
 
 	kgsl_regwrite(device, A5XX_CP_MERCIU_DBG_ADDR, 0);
 
-	for (i = 0; i < size; i++) {
+	for (i = 0; i < (size >> 1); i++) {
 		kgsl_regread(device, A5XX_CP_MERCIU_DBG_DATA_1,
 			&data[(i * 2)]);
 		kgsl_regread(device, A5XX_CP_MERCIU_DBG_DATA_2,
@@ -1127,7 +1143,7 @@ void a5xx_crashdump_init(struct adreno_device *adreno_dev)
 	/* Now allocate the script and data buffers */
 
 	/* The script buffers needs 2 extra qwords on the end */
-	if (!IS_ERR_OR_NULL(capturescript))
+	if (IS_ERR_OR_NULL(capturescript))
 		capturescript = kgsl_allocate_global(device,
 			script_size + 16, 0, KGSL_MEMFLAGS_GPUREADONLY,
 			KGSL_MEMDESC_PRIVILEGED, "capturescript");
@@ -1135,7 +1151,7 @@ void a5xx_crashdump_init(struct adreno_device *adreno_dev)
 	if (IS_ERR(capturescript))
 		return;
 
-	if (!IS_ERR_OR_NULL(registers))
+	if (IS_ERR_OR_NULL(registers))
 		registers = kgsl_allocate_global(device, data_size, 0, 0,
 			KGSL_MEMDESC_PRIVILEGED, "capturescript_regs");
 
