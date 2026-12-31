@@ -54,7 +54,7 @@ static bool sdam_is_ro(unsigned int offset, size_t len)
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(sdam_ro_map); i++)
-		if (offset <= sdam_ro_map[i] && (offset + len) > sdam_ro_map[i])
+		if (offset <= sdam_ro_map[i] && len > sdam_ro_map[i] - offset)
 			return true;
 
 	return false;
