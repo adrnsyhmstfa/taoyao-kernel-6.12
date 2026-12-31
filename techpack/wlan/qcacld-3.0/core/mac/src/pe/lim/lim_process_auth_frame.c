@@ -1101,9 +1101,10 @@ static void lim_process_auth_frame_type1(struct mac_context *mac_ctx,
 			pe_debug("lim Del Sta Ctx associd: %d sta mac"
 				 QDF_MAC_ADDR_FMT, associd,
 				 QDF_MAC_ADDR_REF(sta_ds_ptr->staAddr));
+			/* COS17_R7_W3_LIM_AUTH_FRAME_FIX */
 			lim_send_deauth_mgmt_frame(mac_ctx,
 				REASON_UNSPEC_FAILURE,
-				(uint8_t *)auth_node->peerMacAddr,
+				(uint8_t *)sta_ds_ptr->staAddr,
 				pe_session, false);
 			lim_trigger_sta_deletion(mac_ctx, sta_ds_ptr,
 				pe_session);
@@ -1254,7 +1255,8 @@ static void lim_process_auth_frame_type2(struct mac_context *mac_ctx,
 		return;
 	}
 
-	if (qdf_mem_cmp((uint8_t *) mac_hdr->sa,
+	if (!mac_ctx->lim.gpLimMlmAuthReq ||
+	    qdf_mem_cmp((uint8_t *) mac_hdr->sa,
 			(uint8_t *) &mac_ctx->lim.gpLimMlmAuthReq->peerMacAddr,
 			sizeof(tSirMacAddr))) {
 		/*
@@ -1415,6 +1417,10 @@ static void lim_process_auth_frame_type2(struct mac_context *mac_ctx,
 							 key_id,
 							 defaultkey,
 							 &val);
+			if (QDF_IS_STATUS_ERROR(qdf_status)) {
+				pe_warn("could not retrieve AP Default key");
+				return;
+			}
 		} else {
 			qdf_status = mlme_get_wep_key(pe_session->vdev,
 						      wep_params,
@@ -1673,7 +1679,8 @@ static void lim_process_auth_frame_type4(struct mac_context *mac_ctx,
 		return;
 	}
 
-	if (qdf_mem_cmp((uint8_t *) mac_hdr->sa,
+	if (!mac_ctx->lim.gpLimMlmAuthReq ||
+	    qdf_mem_cmp((uint8_t *) mac_hdr->sa,
 			(uint8_t *) &mac_ctx->lim.gpLimMlmAuthReq->peerMacAddr,
 			sizeof(tSirMacAddr))) {
 		/*
@@ -2054,6 +2061,10 @@ lim_process_auth_frame(struct mac_context *mac_ctx, uint8_t *rx_pkt_info,
 							 key_id,
 							 defaultkey,
 							 &val);
+			if (QDF_IS_STATUS_ERROR(qdf_status)) {
+				pe_warn("could not retrieve AP Default key");
+				goto free;
+			}
 		} else {
 			qdf_status = mlme_get_wep_key(pe_session->vdev,
 						      wep_params,
