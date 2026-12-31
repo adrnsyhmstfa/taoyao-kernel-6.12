@@ -2152,7 +2152,7 @@ static int qseecom_scale_bus_bandwidth(struct qseecom_dev_handle *data,
 		pr_err("copy_from_user failed\n");
 		return ret;
 	}
-	if (req_mode > HIGH) {
+	if (req_mode < INACTIVE || req_mode > HIGH) { /* COS17_R5_QSEECOM_FIX */
 		pr_err("Invalid bandwidth mode (%d)\n", req_mode);
 		return -EINVAL;
 	}
@@ -2317,9 +2317,11 @@ static int __qseecom_process_incomplete_cmd(struct qseecom_dev_handle *data,
 	void *cmd_buf = NULL;
 	size_t cmd_len;
 	struct sglist_info *table = NULL;
+	bool clk_enabled = false;
 
 	qseecom.app_block_ref_cnt++;
-	while (resp->result == QSEOS_RESULT_INCOMPLETE) {
+	while (ret == 0 && resp->result == QSEOS_RESULT_INCOMPLETE) {
+		clk_enabled = false;
 		lstnr = resp->data;
 		/*
 		 * Wake up blocking lsitener service with the lstnr id
@@ -2447,6 +2449,7 @@ err_resp:
 			ret = __qseecom_enable_clk(CLK_QSEE);
 			if (ret)
 				goto exit;
+			clk_enabled = true;
 		}
 
 		if (ptr_svc) {
@@ -2486,7 +2489,7 @@ err_resp:
 		}
 exit:
 		mutex_unlock(&listener_access_lock);
-		if ((lstnr == RPMB_SERVICE) || (lstnr == SSD_SERVICE))
+		if (clk_enabled)
 			__qseecom_disable_clk(CLK_QSEE);
 
 	}
@@ -2644,8 +2647,10 @@ static int __qseecom_reentrancy_process_incomplete_cmd(
 	void *cmd_buf = NULL;
 	size_t cmd_len;
 	struct sglist_info *table = NULL;
+	bool clk_enabled = false;
 
 	while (ret == 0 && resp->result == QSEOS_RESULT_INCOMPLETE) {
+		clk_enabled = false;
 		lstnr = resp->data;
 		/*
 		 * Wake up blocking lsitener service with the lstnr id
@@ -2765,6 +2770,7 @@ err_resp:
 			ret = __qseecom_enable_clk(CLK_QSEE);
 			if (ret)
 				goto exit;
+			clk_enabled = true;
 		}
 
 		if (ptr_svc) {
@@ -2832,7 +2838,7 @@ err_resp:
 		}
 exit:
 		mutex_unlock(&listener_access_lock);
-		if (lstnr == RPMB_SERVICE)
+		if (clk_enabled)
 			__qseecom_disable_clk(CLK_QSEE);
 
 	}
@@ -3156,6 +3162,7 @@ static int qseecom_load_app(struct qseecom_dev_handle *data, void __user *argp)
 
 		entry = kmalloc(sizeof(*entry), GFP_KERNEL);
 		if (!entry) {
+			__qseecom_unload_app(data, app_id);
 			ret = -ENOMEM;
 			goto loadapp_err;
 		}
@@ -4451,6 +4458,8 @@ static int __qseecom_update_cmd_buf_64(void *msg, bool cleanup,
 			goto err;
 		}
 		if (sg_ptr->nents > QSEECOM_MAX_SG_ENTRY) {
+			if (data->type != QSEECOM_CLIENT_APP)
+				goto err;
 			pr_warn("Num of scattered entries\n");
 			pr_warn(" (%d) is greater than %d\n",
 				sg_ptr->nents, QSEECOM_MAX_SG_ENTRY);
@@ -4637,8 +4646,10 @@ static int __qseecom_send_modfd_cmd(struct qseecom_dev_handle *data,
 		if (ret)
 			goto out;
 		ret = __qseecom_send_cmd(data, &send_cmd_req, true);
-		if (ret)
+		if (ret) {
+			__qseecom_update_cmd_buf_64(&req, true, data);
 			goto out;
+		}
 		ret = __qseecom_update_cmd_buf_64(&req, true, data);
 		if (ret)
 			goto out;
@@ -4722,6 +4733,8 @@ static bool __qseecom_is_fw_image_valid(const struct firmware *fw_entry)
 	struct elf32_hdr *ehdr;
 	struct elf64_hdr *ehdr64;
 
+	if (fw_entry->size <= EI_CLASS)
+		return false;
 	app_arch = *(unsigned char *)(fw_entry->data + EI_CLASS);
 
 	switch (app_arch) {
@@ -4883,6 +4896,10 @@ static int __qseecom_get_fw_data(const char *appname, u8 *img_data,
 		goto err;
 	}
 
+	if (!__qseecom_is_fw_image_valid(fw_entry)) {
+		ret = -EIO;
+		goto err;
+	}
 	load_req->img_len = fw_entry->size;
 	if (load_req->img_len > fw_size) {
 		pr_err("app %s size %zu is larger than buf size %u\n",
@@ -5088,6 +5105,7 @@ static int __qseecom_load_fw(struct qseecom_dev_handle *data, char *appname,
 		break;
 	case QSEOS_RESULT_FAILURE:
 		pr_err("scm call failed with response QSEOS_RESULT FAILURE\n");
+		ret = -EINVAL;
 		break;
 	default:
 		pr_err("scm call return unknown response %d\n", resp.result);
@@ -5246,6 +5264,7 @@ static int qseecom_unload_commonlib_image(void)
 			break;
 		case QSEOS_RESULT_FAILURE:
 			pr_err("scm fail resp.result QSEOS_RESULT FAILURE\n");
+			ret = -EINVAL;
 			break;
 		default:
 			pr_err("scm call return unknown response %d\n",
@@ -5282,8 +5301,8 @@ static int __qseecom_start_app(struct qseecom_handle **handle,
 				atomic_read(&qseecom.qseecom_state));
 		return -EAGAIN;
 	}
-	if (!app_name) {
-		pr_err("failed to get the app name\n");
+	if (!handle || !app_name) {
+		pr_err("failed to get the app name or handle\n");
 		return -EINVAL;
 	}
 
@@ -5460,16 +5479,24 @@ static int __qseecom_shutdown_app(struct qseecom_handle **handle)
 	list_for_each_entry(kclient, &qseecom.registered_kclient_list_head,
 				list) {
 		if (kclient->handle == (*handle)) {
-			list_del(&kclient->list);
 			found_handle = true;
 			break;
 		}
 	}
 	spin_unlock_irqrestore(&qseecom.registered_kclient_list_lock, flags);
-	if (!found_handle)
+	if (!found_handle) {
 		pr_err("Unable to find the handle, exiting\n");
-	else
+		ret = -EINVAL;
+	} else {
 		ret = qseecom_unload_app(data, false);
+		if (ret == 0) {
+			spin_lock_irqsave(&qseecom.registered_kclient_list_lock,
+					  flags);
+			list_del(&kclient->list);
+			spin_unlock_irqrestore(&qseecom.registered_kclient_list_lock,
+					       flags);
+		}
+	}
 
 	mutex_unlock(&app_access_lock);
 	if (ret == 0) {
@@ -6584,8 +6611,10 @@ static int __qseecom_set_clear_ce_key(struct qseecom_dev_handle *data,
 
 	if (qseecom.qsee.instance != qseecom.ce_drv.instance) {
 		ret = __qseecom_enable_clk(CLK_CE_DRV);
-		if (ret)
+		if (ret) {
+			__qseecom_disable_clk(CLK_QSEE);
 			return ret;
+		}
 	}
 
 	ret = qseecom_scm_call(SCM_SVC_TZSCHEDULER, 1,
@@ -6799,7 +6828,7 @@ static int __qseecom_create_key_in_slot(uint8_t usage_code, uint8_t key_slot,
 	struct qseecom_create_key_req create_key_req;
 	struct qseecom_key_generate_ireq generate_key_ireq;
 	struct qseecom_key_select_ireq set_key_ireq;
-	uint32_t entries = 0;
+	int entries = 0;
 	bool new_key_generated = false;
 	static struct qseecom_dev_handle local_handle = {0};
 	static struct qseecom_dev_handle *data = &local_handle;
@@ -7600,13 +7629,15 @@ static int __qseecom_update_qteec_req_buf(struct qseecom_qteec_modfd_req *req,
 				pr_err("Invalid offset/req len 0x%x/0x%x\n",
 					req->req_len,
 					req->ifd_data[i].cmd_buf_offset);
-				return -EINVAL;
+				ret = -EINVAL;
+				goto err;
 			}
 			update = (uint32_t *)((char *) req->req_ptr +
 				req->ifd_data[i].cmd_buf_offset);
 			if (!update) {
 				pr_err("update pointer is NULL\n");
-				return -EINVAL;
+				ret = -EINVAL;
+				goto err;
 			}
 		} else {
 			continue;
@@ -7699,11 +7730,24 @@ clean:
 	}
 	return ret;
 err:
+	if (data->type == QSEECOM_CLIENT_APP) {
+		for (i = 0; i < MAX_ION_FD; i++) {
+			if (data->client.sec_buf_fd[i].is_sec_buf_fd &&
+			    data->client.sec_buf_fd[i].vbase) {
+				dma_free_coherent(qseecom.dev,
+					data->client.sec_buf_fd[i].size,
+					data->client.sec_buf_fd[i].vbase,
+					data->client.sec_buf_fd[i].pbase);
+				memset(&data->client.sec_buf_fd[i], 0,
+					sizeof(data->client.sec_buf_fd[i]));
+			}
+		}
+	}
 	if (!IS_ERR_OR_NULL(sg_ptr)) {
 		qseecom_dmabuf_unmap(sg_ptr, attach, dmabuf);
 		MAKE_NULL(sg_ptr, attach, dmabuf);
 	}
-	return -ENOMEM;
+	return ret ? ret : -ENOMEM;
 }
 
 static int __qseecom_qteec_issue_cmd(struct qseecom_dev_handle *data,
@@ -8277,12 +8321,12 @@ long qseecom_ioctl(struct file *file,
 			qsee_disable_clock_vote(data, CLK_DFAB);
 			qsee_disable_clock_vote(data, CLK_SFPB);
 		}
+		__qseecom_clean_data_sglistinfo(data);
 		atomic_dec(&data->ioctl_count);
 		wake_up_all(&data->abort_wq);
 		mutex_unlock(&app_access_lock);
 		if (ret)
 			pr_err("failed qseecom_send_cmd: %d\n", ret);
-		__qseecom_clean_data_sglistinfo(data);
 		break;
 	}
 	case QSEECOM_IOCTL_RECEIVE_REQ: {
@@ -8728,12 +8772,12 @@ long qseecom_ioctl(struct file *file,
 		/* Only one client allowed here at a time */
 		atomic_inc(&data->ioctl_count);
 		ret = qseecom_qteec_open_session(data, argp);
+		__qseecom_clean_data_sglistinfo(data);
 		atomic_dec(&data->ioctl_count);
 		wake_up_all(&data->abort_wq);
 		mutex_unlock(&app_access_lock);
 		if (ret)
 			pr_err("failed open_session_cmd: %d\n", ret);
-		__qseecom_clean_data_sglistinfo(data);
 		break;
 	}
 	case QSEECOM_QTEEC_IOCTL_CLOSE_SESSION_REQ: {
@@ -8781,12 +8825,12 @@ long qseecom_ioctl(struct file *file,
 		/* Only one client allowed here at a time */
 		atomic_inc(&data->ioctl_count);
 		ret = qseecom_qteec_invoke_modfd_cmd(data, argp);
+		__qseecom_clean_data_sglistinfo(data);
 		atomic_dec(&data->ioctl_count);
 		wake_up_all(&data->abort_wq);
 		mutex_unlock(&app_access_lock);
 		if (ret)
 			pr_err("failed Invoke cmd: %d\n", ret);
-		__qseecom_clean_data_sglistinfo(data);
 		break;
 	}
 	case QSEECOM_QTEEC_IOCTL_REQUEST_CANCELLATION_REQ: {
@@ -8932,11 +8976,20 @@ static int qseecom_release(struct inode *inode, struct file *file)
 			pr_debug("release app %d (%s)\n",
 				data->client.app_id, data->client.app_name);
 			if (data->client.app_id) {
-				free_private_data = false;
 				mutex_lock(&unload_app_pending_list_lock);
 				ret = qseecom_prepare_unload_app(data);
 				mutex_unlock(&unload_app_pending_list_lock);
-				__wakeup_unload_app_kthread();
+				if (!ret) {
+					free_private_data = false;
+					__wakeup_unload_app_kthread();
+				}
+			}
+			if (free_private_data && data->client.dmabuf) {
+				qseecom_vaddr_unmap(data->client.sb_virt,
+					data->client.sgt, data->client.attach,
+					data->client.dmabuf);
+				MAKE_NULL(data->client.sgt, data->client.attach,
+					data->client.dmabuf);
 			}
 			break;
 		case QSEECOM_SECURE_SERVICE:
