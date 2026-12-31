@@ -135,7 +135,7 @@ QDF_STATUS tgt_tdls_unregister_ev_handler(struct wlan_objmgr_psoc *psoc)
 	struct wlan_lmac_if_tdls_tx_ops *tdls_ops = NULL;
 
 	tdls_ops = wlan_psoc_get_tdls_txops(psoc);
-	if (tdls_ops->tdls_unreg_ev_handler)
+	if (tdls_ops && tdls_ops->tdls_unreg_ev_handler)
 		return tdls_ops->tdls_unreg_ev_handler(psoc, NULL);
 	else
 		return QDF_STATUS_SUCCESS;
@@ -145,11 +145,14 @@ static QDF_STATUS tgt_tdls_event_flush_cb(struct scheduler_msg *msg)
 {
 	struct tdls_event_notify *notify;
 
+	if (!msg || !msg->bodyptr)
+		return QDF_STATUS_E_INVAL;
+
 	notify = msg->bodyptr;
-	if (notify && notify->vdev) {
+	if (notify->vdev)
 		wlan_objmgr_vdev_release_ref(notify->vdev, WLAN_TDLS_SB_ID);
-		qdf_mem_free(notify);
-	}
+	qdf_mem_free(notify);
+	msg->bodyptr = NULL;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -180,6 +183,7 @@ tgt_tdls_event_handler(struct wlan_objmgr_psoc *psoc,
 						     vdev_id, WLAN_TDLS_SB_ID);
 	if (!notify->vdev) {
 		tdls_err("null vdev, vdev_id: %d, psoc: 0x%pK", vdev_id, psoc);
+		qdf_mem_free(notify);
 		return QDF_STATUS_E_INVAL;
 	}
 	qdf_mem_copy(&notify->event, info, sizeof(*info));
@@ -258,6 +262,12 @@ QDF_STATUS tgt_tdls_mgmt_frame_process_rx_cb(
 		vdev_id = wlan_vdev_get_id(vdev);
 	}
 
+	if (mgmt_rx_params->buf_len > qdf_nbuf_len(buf)) {
+		tdls_err("buf_len %u exceeds nbuf len %zu",
+			 mgmt_rx_params->buf_len, qdf_nbuf_len(buf));
+		return QDF_STATUS_E_INVAL;
+	}
+
 	rx_mgmt_event = qdf_mem_malloc_atomic(sizeof(*rx_mgmt_event));
 	if (!rx_mgmt_event)
 		return QDF_STATUS_E_NOMEM;
@@ -291,8 +301,6 @@ QDF_STATUS tgt_tdls_mgmt_frame_process_rx_cb(
 		qdf_mem_free(rx_mgmt);
 		qdf_mem_free(rx_mgmt_event);
 	}
-
-	qdf_nbuf_free(buf);
 
 	return status;
 }
@@ -330,9 +338,8 @@ QDF_STATUS tgt_tdls_mgmt_frame_rx_cb(
 
 	wlan_objmgr_peer_release_ref(peer, WLAN_TDLS_SB_ID);
 
-	if (QDF_STATUS_SUCCESS != status)
 release_nbuf:
-		qdf_nbuf_free(buf);
+	qdf_nbuf_free(buf);
 	return status;
 }
 
