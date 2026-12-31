@@ -177,10 +177,11 @@ QDF_STATUS ucfg_policy_mgr_psoc_open(struct wlan_objmgr_psoc *psoc)
 		return status;
 	}
 
+	/* COS17_R7_W5_POLICY_MGR_UCFG_FIX */
 	status = policy_mgr_psoc_open(psoc);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		policy_mgr_err("psoc open fail");
-		policy_mgr_psoc_close(psoc);
+		policy_mgr_deinit_cfg(psoc);
 		return status;
 	}
 
