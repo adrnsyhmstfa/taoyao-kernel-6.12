@@ -169,8 +169,11 @@ QDF_STATUS tdls_psoc_obj_destroy_notification(struct wlan_objmgr_psoc *psoc,
 						       WLAN_UMAC_COMP_TDLS,
 						       tdls_soc_obj);
 
+	/* COS17_R7_W5_TDLS_MAIN_FIX */
 	if (QDF_IS_STATUS_ERROR(status))
 		tdls_err("Failed to detach psoc tdls component");
+	if (tdls_soc_global == tdls_soc_obj)
+		tdls_soc_global = NULL;
 	qdf_mem_free(tdls_soc_obj);
 
 	return status;
@@ -289,6 +292,11 @@ QDF_STATUS tdls_vdev_obj_create_notification(struct wlan_objmgr_vdev *vdev,
 		goto err_event_create;
 
 	pdev = wlan_vdev_get_pdev(vdev);
+	if (!pdev) {
+		tdls_err("pdev is NULL");
+		status = QDF_STATUS_E_NULL_VALUE;
+		goto err_register;
+	}
 
 	status = ucfg_scan_register_event_handler(pdev,
 				tdls_scan_complete_event_handler,
@@ -327,6 +335,7 @@ QDF_STATUS tdls_vdev_obj_destroy_notification(struct wlan_objmgr_vdev *vdev,
 	QDF_STATUS status;
 	struct tdls_vdev_priv_obj *tdls_vdev_obj;
 	struct tdls_soc_priv_obj *tdls_soc_obj;
+	struct wlan_objmgr_pdev *pdev;
 	uint32_t tdls_feature_flags;
 
 	tdls_debug("tdls vdev mode %d", wlan_vdev_mlme_get_opmode(vdev));
@@ -365,8 +374,13 @@ QDF_STATUS tdls_vdev_obj_destroy_notification(struct wlan_objmgr_vdev *vdev,
 		}
 	}
 
-	qdf_event_destroy(&tdls_vdev_obj->tdls_teardown_comp);
+	pdev = wlan_vdev_get_pdev(vdev);
+	if (pdev)
+		ucfg_scan_unregister_event_handler(pdev,
+					tdls_scan_complete_event_handler,
+					tdls_soc_obj);
 	tdls_vdev_deinit(tdls_vdev_obj);
+	qdf_event_destroy(&tdls_vdev_obj->tdls_teardown_comp);
 
 	status = wlan_objmgr_vdev_component_obj_detach(vdev,
 						       WLAN_UMAC_COMP_TDLS,
@@ -404,6 +418,8 @@ static int __tdls_get_all_peers_from_list(
 
 	buf = get_tdls_peers->buf;
 	buf_len = get_tdls_peers->buf_len;
+	if (!buf || buf_len <= 0)
+		return 0;
 
 	if (wlan_vdev_is_up(get_tdls_peers->vdev) != QDF_STATUS_SUCCESS) {
 		len = qdf_scnprintf(buf, buf_len,
@@ -1539,19 +1555,25 @@ struct wlan_objmgr_vdev *tdls_get_vdev(struct wlan_objmgr_psoc *psoc,
 
 static QDF_STATUS tdls_post_msg_flush_cb(struct scheduler_msg *msg)
 {
-	void *ptr = msg->bodyptr;
+	void *ptr;
 	struct wlan_objmgr_vdev *vdev = NULL;
+
+	if (!msg || !msg->bodyptr)
+		return QDF_STATUS_E_INVAL;
+	ptr = msg->bodyptr;
 
 	switch (msg->type) {
 	case TDLS_NOTIFY_STA_DISCONNECTION:
 		vdev = ((struct tdls_sta_notify_params *)ptr)->vdev;
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_TDLS_NB_ID);
+		if (vdev)
+			wlan_objmgr_vdev_release_ref(vdev, WLAN_TDLS_NB_ID);
 		qdf_mem_free(ptr);
 		break;
 
 	case TDLS_DELETE_ALL_PEERS_INDICATION:
 		vdev = ((struct tdls_delete_all_peers_params *)ptr)->vdev;
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_TDLS_SB_ID);
+		if (vdev)
+			wlan_objmgr_vdev_release_ref(vdev, WLAN_TDLS_SB_ID);
 		qdf_mem_free(ptr);
 		break;
 
@@ -2520,6 +2542,8 @@ void tdls_scan_serialization_comp_info_cb(struct wlan_objmgr_vdev *vdev,
 
 	tdls_soc = tdls_soc_global;
 	comp_info->scan_info.is_tdls_in_progress = false;
+	if (!tdls_soc)
+		return;
 	status = tdls_scan_callback(tdls_soc);
 	if (QDF_STATUS_E_BUSY == status)
 		comp_info->scan_info.is_tdls_in_progress = true;
