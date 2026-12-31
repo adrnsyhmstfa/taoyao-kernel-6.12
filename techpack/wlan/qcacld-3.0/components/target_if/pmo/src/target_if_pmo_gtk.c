@@ -26,6 +26,7 @@
 #include "target_if_pmo.h"
 #include "wmi_unified_api.h"
 
+/* COS17_R7_W5_TARGET_IF_PMO_GTK_FIX */
 QDF_STATUS target_if_pmo_send_gtk_offload_req(struct wlan_objmgr_vdev *vdev,
 		struct pmo_gtk_req *gtk_req)
 {
@@ -35,8 +36,8 @@ QDF_STATUS target_if_pmo_send_gtk_offload_req(struct wlan_objmgr_vdev *vdev,
 	struct wlan_objmgr_psoc *psoc;
 	wmi_unified_t wmi_handle;
 
-	if (!vdev) {
-		target_if_err("vdev ptr passed is NULL");
+	if (!vdev || !gtk_req) {
+		target_if_err("vdev or gtk_req ptr passed is NULL");
 		return QDF_STATUS_E_INVAL;
 	}
 
@@ -114,6 +115,11 @@ int target_if_pmo_gtk_offload_status_event(void *scn_handle,
 	wmi_unified_t wmi_handle;
 
 	TARGET_IF_ENTER();
+	if (!event) {
+		target_if_err("event ptr is NULL");
+		ret = -EINVAL;
+		goto out;
+	}
 	psoc = target_if_get_psoc_from_scn_hdl(scn_handle);
 	if (!psoc) {
 		target_if_err("psoc ptr is NULL");
