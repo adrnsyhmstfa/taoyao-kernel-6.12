@@ -675,8 +675,9 @@ QDF_STATUS fwol_cfg_on_psoc_enable(struct wlan_objmgr_psoc *psoc)
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	struct wlan_fwol_psoc_obj *fwol_obj;
 	struct wlan_fwol_cfg *fwol_cfg;
-	qdf_size_t enable_fw_module_log_level_num;
-	qdf_size_t enable_fw_wow_mod_log_level_num;
+	/* COS17_R7_W6_FW_OFFLOAD_MAIN_FIX */
+	qdf_size_t enable_fw_module_log_level_num = 0;
+	qdf_size_t enable_fw_wow_mod_log_level_num = 0;
 
 	fwol_obj = fwol_get_psoc_obj(psoc);
 	if (!fwol_obj) {
