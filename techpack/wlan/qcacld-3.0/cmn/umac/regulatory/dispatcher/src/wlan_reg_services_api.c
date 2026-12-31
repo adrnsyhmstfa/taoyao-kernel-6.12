@@ -159,6 +159,9 @@ QDF_STATUS wlan_reg_get_dfs_region(struct wlan_objmgr_pdev *pdev,
 	/*
 	 * Get the current dfs region
 	 */
+	if (!pdev || !dfs_reg) /* COS17_R3_REG_DFS_REGION_RET_FIX */
+		return QDF_STATUS_E_INVAL;
+	*dfs_reg = DFS_UNINIT_REGION;
 	reg_get_current_dfs_region(pdev, dfs_reg);
 
 	return QDF_STATUS_SUCCESS;
