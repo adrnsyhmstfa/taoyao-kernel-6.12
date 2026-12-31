@@ -15,8 +15,7 @@
 #include "cam_debug_util.h"
 #include <dt-bindings/msm-camera.h>
 
-static  struct cam_isp_hw_intf_data cam_vfe_hw_list[CAM_VFE_HW_NUM_MAX];
-static char vfe_dev_name[8];
+static  struct cam_isp_hw_intf_data cam_vfe_hw_list[CAM_VFE_HW_NUM_MAX]; /* COS17_R10_W3B_CAM_VFE_DEV_FIX */
 static uint32_t g_num_ife_hws, g_num_ife_lite_hws;
 
 static int cam_vfe_component_bind(struct device *dev,
@@ -58,13 +57,15 @@ static int cam_vfe_component_bind(struct device *dev,
 		goto free_vfe_hw_intf;
 	}
 
-	memset(vfe_dev_name, 0, sizeof(vfe_dev_name));
-	snprintf(vfe_dev_name, sizeof(vfe_dev_name),
-		"vfe%1u", vfe_hw_intf->hw_idx);
+	vfe_hw->soc_info.dev_name = devm_kasprintf(&pdev->dev, GFP_KERNEL,
+		"vfe%u", vfe_hw_intf->hw_idx);
+	if (!vfe_hw->soc_info.dev_name) {
+		rc = -ENOMEM;
+		goto free_vfe_hw;
+	}
 
 	vfe_hw->soc_info.pdev = pdev;
 	vfe_hw->soc_info.dev = &pdev->dev;
-	vfe_hw->soc_info.dev_name = vfe_dev_name;
 	vfe_hw_intf->hw_priv = vfe_hw;
 	vfe_hw_intf->hw_idx = vfe_dev_idx;
 	vfe_hw_intf->hw_ops.get_hw_caps = cam_vfe_get_hw_caps;
@@ -125,17 +126,24 @@ static int cam_vfe_component_bind(struct device *dev,
 	spin_lock_init(&vfe_hw->hw_lock);
 	init_completion(&vfe_hw->hw_complete);
 
-	if (vfe_hw_intf->hw_idx < CAM_VFE_HW_NUM_MAX)
-		cam_vfe_hw_list[vfe_hw_intf->hw_idx].hw_intf = vfe_hw_intf;
-
 	vfe_soc_priv = vfe_hw->soc_info.soc_private;
-	cam_vfe_hw_list[vfe_hw_intf->hw_idx].num_hw_pid = vfe_soc_priv->num_pid;
-	for (i = 0; i < vfe_soc_priv->num_pid; i++)
-		cam_vfe_hw_list[vfe_hw_intf->hw_idx].hw_pid[i] =
-			vfe_soc_priv->pid[i];
+	if (vfe_hw_intf->hw_idx < CAM_VFE_HW_NUM_MAX) {
+		uint32_t num_pid = vfe_soc_priv ? vfe_soc_priv->num_pid : 0;
 
-	cam_vfe_init_hw(vfe_hw, NULL, 0);
-	cam_vfe_deinit_hw(vfe_hw, NULL, 0);
+		if (num_pid > CAM_ISP_HW_MAX_PID_VAL)
+			num_pid = CAM_ISP_HW_MAX_PID_VAL;
+		cam_vfe_hw_list[vfe_hw_intf->hw_idx].hw_intf = vfe_hw_intf;
+		cam_vfe_hw_list[vfe_hw_intf->hw_idx].num_hw_pid = num_pid;
+		for (i = 0; i < num_pid; i++)
+			cam_vfe_hw_list[vfe_hw_intf->hw_idx].hw_pid[i] =
+				vfe_soc_priv->pid[i];
+	} else {
+		CAM_ERR(CAM_ISP, "Invalid VFE hw_idx %u",
+			vfe_hw_intf->hw_idx);
+	}
+
+	if (!cam_vfe_init_hw(vfe_hw, NULL, 0))
+		cam_vfe_deinit_hw(vfe_hw, NULL, 0);
 
 	CAM_DBG(CAM_ISP, "VFE:%d component bound successfully",
 		vfe_hw_intf->hw_idx);
@@ -149,6 +157,7 @@ free_core_info:
 free_vfe_hw:
 	kfree(vfe_hw);
 free_vfe_hw_intf:
+	platform_set_drvdata(pdev, NULL);
 	kfree(vfe_hw_intf);
 end:
 	return rc;
@@ -172,8 +181,10 @@ static void cam_vfe_component_unbind(struct device *dev,
 	CAM_DBG(CAM_ISP, "VFE component unbind, type %d index %d",
 		vfe_hw_intf->hw_type, vfe_hw_intf->hw_idx);
 
-	if (vfe_hw_intf->hw_idx < CAM_VFE_HW_NUM_MAX)
+	if (vfe_hw_intf->hw_idx < CAM_VFE_HW_NUM_MAX) {
 		cam_vfe_hw_list[vfe_hw_intf->hw_idx].hw_intf = NULL;
+		cam_vfe_hw_list[vfe_hw_intf->hw_idx].num_hw_pid = 0;
+	}
 
 	vfe_hw = vfe_hw_intf->hw_priv;
 	if (!vfe_hw) {
@@ -204,6 +215,7 @@ deinit_soc:
 	CAM_DBG(CAM_ISP, "VFE%d component unbound", vfe_hw_intf->hw_idx);
 
 free_vfe_hw_intf:
+	platform_set_drvdata(pdev, NULL);
 	kfree(vfe_hw_intf);
 }
 
@@ -273,6 +285,16 @@ int cam_vfe_hw_init(struct cam_isp_hw_intf_data **vfe_hw_intf,
 	uint32_t hw_idx)
 {
 	int rc = 0;
+
+	if (!vfe_hw_intf) {
+		CAM_ERR(CAM_ISP, "Invalid vfe_hw_intf pointer");
+		return -EINVAL;
+	}
+	if (hw_idx >= CAM_VFE_HW_NUM_MAX) {
+		CAM_ERR(CAM_ISP, "Invalid hw_idx %u", hw_idx);
+		*vfe_hw_intf = NULL;
+		return -EINVAL;
+	}
 
 	if (cam_vfe_hw_list[hw_idx].hw_intf) {
 		*vfe_hw_intf = &cam_vfe_hw_list[hw_idx];
