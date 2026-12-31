@@ -187,7 +187,7 @@ static QDF_STATUS wifi_pos_get_host_pdev_id(
 static QDF_STATUS wifi_pos_process_data_req(struct wlan_objmgr_psoc *psoc,
 					struct wifi_pos_req_msg *req)
 {
-	uint8_t idx;
+	uint32_t idx; /* COS17_R3_UMAC_WIFI_POS_FIX */
 	uint32_t sub_type = 0;
 	uint32_t channel_mhz = 0;
 	uint32_t host_pdev_id = 0, tgt_pdev_id = 0;
@@ -307,7 +307,8 @@ static QDF_STATUS wifi_pos_process_data_req(struct wlan_objmgr_psoc *psoc,
 
 		data_req.data_len = req->buf_len;
 		data_req.data = req->buf;
-		tx_ops->data_req_tx(pdev, &data_req);
+		if (tx_ops->data_req_tx)
+			tx_ops->data_req_tx(pdev, &data_req);
 		wlan_objmgr_pdev_release_ref(pdev,
 					     WLAN_WIFI_POS_CORE_ID);
 		break;
@@ -330,6 +331,10 @@ static QDF_STATUS wifi_pos_process_set_cap_req(struct wlan_objmgr_psoc *psoc,
 
 	if (!wifi_pos_obj) {
 		wifi_pos_err("wifi_pos priv obj is null");
+		return QDF_STATUS_E_INVAL;
+	}
+	if (!caps || req->buf_len < sizeof(*caps)) {
+		wifi_pos_err("invalid set cap req buf_len %u", req->buf_len);
 		return QDF_STATUS_E_INVAL;
 	}
 
@@ -795,6 +800,8 @@ static void wifi_pos_vdev_iterator(struct wlan_objmgr_psoc *psoc,
 {
 	struct app_reg_rsp_vdev_info *vdev_info = arg;
 
+	if (vdev_idx >= WLAN_UMAC_PSOC_MAX_VDEVS)
+		return;
 	vdev_info[vdev_idx].dev_mode = wlan_vdev_mlme_get_opmode(vdev);
 	vdev_info[vdev_idx].vdev_id = wlan_vdev_get_id(vdev);
 	vdev_idx++;
@@ -877,7 +884,7 @@ static QDF_STATUS wifi_pos_process_app_reg_req(struct wlan_objmgr_psoc *psoc,
 
 	sign_str = (char *)req->buf;
 	/* Registration request is only allowed for QTI Application */
-	if ((OEM_APP_SIGNATURE_LEN != req->buf_len) ||
+	if (!sign_str || (OEM_APP_SIGNATURE_LEN != req->buf_len) ||
 		(strncmp(sign_str, OEM_APP_SIGNATURE_STR,
 			 OEM_APP_SIGNATURE_LEN))) {
 		wifi_pos_err("Invalid signature pid(%d)", req->pid);
