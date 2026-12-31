@@ -407,12 +407,13 @@ static struct kgsl_sync_fence *kgsl_sync_fence_create(
 	return kfence;
 }
 
+/* COS17_R6_KGSL_SYNC_FIX */
 static void kgsl_sync_fence_release(struct dma_fence *fence)
 {
 	struct kgsl_sync_fence *kfence = (struct kgsl_sync_fence *)fence;
 
 	kgsl_sync_timeline_put(kfence->parent);
-	kfree(kfence);
+	dma_fence_free(fence);
 }
 
 /* Called with ktimeline->lock held */
@@ -491,12 +492,18 @@ static int _add_fence_event(struct kgsl_device *device,
 /* Only to be used if creating a related event failed */
 static void kgsl_sync_cancel(struct kgsl_sync_fence *kfence)
 {
-	spin_lock(&kfence->parent->lock);
+	unsigned long flags;
+	bool put = false;
+
+	spin_lock_irqsave(&kfence->parent->lock, flags);
 	if (!list_empty(&kfence->child_list)) {
 		list_del_init(&kfence->child_list);
-		dma_fence_put(&kfence->fence);
+		put = true;
 	}
-	spin_unlock(&kfence->parent->lock);
+	spin_unlock_irqrestore(&kfence->parent->lock, flags);
+
+	if (put)
+		dma_fence_put(&kfence->fence);
 }
 
 /**
@@ -1253,7 +1260,7 @@ static void kgsl_syncsource_fence_release(struct dma_fence *fence)
 	/* Release the refcount on the syncsource */
 	kgsl_syncsource_put(sfence->parent);
 
-	kfree(sfence);
+	dma_fence_free(fence);
 }
 
 void kgsl_syncsource_process_release_syncsources(
