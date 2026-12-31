@@ -67,8 +67,10 @@ free_mem:
 		if (!oui_priv)
 			continue;
 
+		/* COS17_R7_W6_ACTION_OUI_MAIN_FIX */
 		qdf_list_destroy(&oui_priv->extension_list);
 		qdf_mutex_destroy(&oui_priv->extension_lock);
+		qdf_mem_free(oui_priv);
 		psoc_priv->oui_priv[j] = NULL;
 	}
 
