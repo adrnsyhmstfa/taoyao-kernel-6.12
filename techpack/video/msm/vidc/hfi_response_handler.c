@@ -848,7 +848,9 @@ static int hfi_process_session_ftb_done(
 			pkt->extra_data_buffer;
 		data_done.output_done.buffer_type = HAL_BUFFER_OUTPUT;
 		/* FBD packet is extended only when stats=1. */
-		if (pkt->stats == 1) {
+		if (pkt->stats == 1 && /* COS17_R6_VIDC_HFI_RESP_FIX */
+			pkt->size >= sizeof(*pkt) +
+			sizeof(struct hfi_ubwc_cr_stats)) {
 			struct hfi_ubwc_cr_stats *ubwc_stat =
 				(struct hfi_ubwc_cr_stats *)pkt->rgData;
 			data_done.output_done.ubwc_cr_stat.is_valid =
@@ -896,7 +898,9 @@ static int hfi_process_session_ftb_done(
 			pkt->extra_data_buffer;
 
 		/* FBD packet is extended only when view_id=1. */
-		if (pkt->view_id == 1) {
+		if (pkt->view_id == 1 &&
+			pkt->size >= sizeof(*pkt) +
+			sizeof(struct hfi_ubwc_cr_stats)) {
 			struct hfi_ubwc_cr_stats *ubwc_stat =
 				(struct hfi_ubwc_cr_stats *)pkt->rgData;
 			data_done.output_done.ubwc_cr_stat.is_valid =
@@ -1138,8 +1142,9 @@ static void hfi_process_sys_get_prop_image_version(
 
 	smem_table_ptr = qcom_smem_get(QCOM_SMEM_HOST_ANY,
 			SMEM_IMAGE_VERSION_TABLE, &smem_block_size);
-	if ((smem_image_index_venus + version_string_size) <= smem_block_size &&
-			smem_table_ptr)
+	if (!IS_ERR_OR_NULL(smem_table_ptr) &&
+			(smem_image_index_venus + version_string_size) <=
+			smem_block_size)
 		memcpy(smem_table_ptr + smem_image_index_venus,
 				str_image_version, version_string_size);
 }
@@ -1182,7 +1187,8 @@ int hfi_process_msg_packet(u32 device_id, struct vidc_hal_msg_pkt_hdr *msg_hdr,
 	typedef int (*pkt_func_def)(u32, void *, struct msm_vidc_cb_info *info);
 	pkt_func_def pkt_func = NULL;
 
-	if (!info || !msg_hdr || msg_hdr->size < VIDC_IFACEQ_MIN_PKT_SIZE) {
+	if (!info || !msg_hdr || msg_hdr->size < VIDC_IFACEQ_MIN_PKT_SIZE ||
+		msg_hdr->size > VIDC_IFACEQ_VAR_HUGE_PKT_SIZE) {
 		d_vpr_e("%s: bad packet/packet size\n", __func__);
 		return -EINVAL;
 	}
