@@ -183,6 +183,10 @@ static ssize_t ipa_gsb_debugfs_stats(struct file *file,
 	struct ipa_gsb_iface_info *iface = NULL;
 	struct stats iface_stats;
 
+	if (!ipa_gsb_ctx) /* COS17_R4_IPA_GSB_FIX */
+		return 0;
+
+	mutex_lock(&ipa_gsb_ctx->lock);
 	for (i = 0; i < MAX_SUPPORTED_IFACE; i++) {
 		iface = ipa_gsb_ctx->iface[i];
 		if (iface != NULL) {
@@ -208,6 +212,7 @@ static ssize_t ipa_gsb_debugfs_stats(struct file *file,
 				iface_stats.num_insufficient_headroom_packets);
 		}
 	}
+	mutex_unlock(&ipa_gsb_ctx->lock);
 	return simple_read_from_buffer(ubuf, count, ppos, dbg_buff, nbytes);
 }
 
@@ -712,9 +717,13 @@ static void ipa_gsb_cons_cb(void *priv, enum ipa_dp_evt_type evt,
 			pkt_size, pad_byte, hdl);
 
 		/* remove 4 byte mux header AND dummy header*/
+		if (skb->len < sizeof(*mux_hdr) + IPA_GSB_SKB_DUMMY_HEADER)
+			break;
 		skb_pull(skb, sizeof(*mux_hdr) + IPA_GSB_SKB_DUMMY_HEADER);
+		if (skb->len < pkt_size + ETH_HLEN)
+			break;
 
-		skb2 = skb_clone(skb, GFP_KERNEL);
+		skb2 = skb_clone(skb, GFP_ATOMIC);
 		if (!skb2) {
 			IPA_GSB_ERR("skb_clone failed\n");
 			WARN_ON(1);
@@ -727,6 +736,8 @@ static void ipa_gsb_cons_cb(void *priv, enum ipa_dp_evt_type evt,
 				ipa_gsb_ctx->iface[hdl]->priv, skb2);
 			ipa_gsb_ctx->iface[hdl]->iface_stats.num_dl_packets++;
 			spin_unlock_bh(&ipa_gsb_ctx->iface_spinlock[hdl]);
+			if (skb->len < pkt_size + ETH_HLEN + pad_byte)
+				break;
 			skb_pull(skb, pkt_size + ETH_HLEN + pad_byte);
 		} else {
 			IPA_GSB_ERR("Invalid hdl: %d, drop the skb\n", hdl);
@@ -889,6 +900,7 @@ int ipa_bridge_connect(u32 hdl)
 		ret = ipa_gsb_connect_sys_pipe();
 		if (ret) {
 			IPA_GSB_ERR("fail to connect pipe\n");
+			ipa_pm_deactivate_sync(ipa_gsb_ctx->pm_hdl);
 			mutex_unlock(&ipa_gsb_ctx->lock);
 			mutex_unlock(&ipa_gsb_ctx->iface_lock[hdl]);
 			return ret;
@@ -957,13 +969,13 @@ int ipa_bridge_disconnect(u32 hdl)
 	if (!ipa_gsb_ctx->iface[hdl]) {
 		IPA_GSB_ERR("fail to find interface, hdl: %d\n", hdl);
 		ret = -EFAULT;
-		goto fail;
+		goto fail_unlocked;
 	}
 
 	if (!ipa_gsb_ctx->iface[hdl]->is_connected) {
 		IPA_GSB_DBG("iface was not connected\n");
 		ret = 0;
-		goto fail;
+		goto fail_unlocked;
 	}
 
 	mutex_lock(&ipa_gsb_ctx->lock);
@@ -998,6 +1010,7 @@ int ipa_bridge_disconnect(u32 hdl)
 
 fail:
 	mutex_unlock(&ipa_gsb_ctx->lock);
+fail_unlocked:
 	atomic_set(&ipa_gsb_ctx->disconnect_in_progress, 0);
 	mutex_unlock(&ipa_gsb_ctx->iface_lock[hdl]);
 	return ret;
@@ -1055,6 +1068,7 @@ int ipa_bridge_resume(u32 hdl)
 			IPA_GSB_ERR(
 				"fail to start con ep %d\n",
 				ret);
+			ipa_pm_deactivate_sync(ipa_gsb_ctx->pm_hdl);
 			mutex_unlock(&ipa_gsb_ctx->lock);
 			mutex_unlock(&ipa_gsb_ctx->iface_lock[hdl]);
 			return ret;
