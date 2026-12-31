@@ -82,11 +82,18 @@ void ipa3_set_holb_client_by_ch(struct ipa_uc_holb_client_info client)
 	gsi_ch = client.gsi_chan_hdl;
 	client_idx = ipa3_get_holb_client_idx_by_ch(gsi_ch);
 
-	if (client_idx != -EINVAL) {
+	if (client_idx >= 0 && /* COS17_R4_IPA_HOLB_MON_FIX */
+	    client_idx < ARRAY_SIZE(ipa3_ctx->uc_ctx.holb_monitor.client)) {
 		holb_client =
 			&(ipa3_ctx->uc_ctx.holb_monitor.client[client_idx]);
 	} else {
 		num_clients = ipa3_ctx->uc_ctx.holb_monitor.num_holb_clients;
+		if (num_clients < 0 ||
+		    num_clients >= ARRAY_SIZE(ipa3_ctx->uc_ctx.holb_monitor.client)) {
+			IPAERR("HOLB client table full (%d)\n", num_clients);
+			mutex_unlock(&ipa3_ctx->uc_ctx.holb_monitor.uc_holb_lock);
+			return;
+		}
 		holb_client =
 			&(ipa3_ctx->uc_ctx.holb_monitor.client[num_clients]);
 		ipa3_ctx->uc_ctx.holb_monitor.num_holb_clients = ++num_clients;
@@ -126,11 +133,18 @@ int ipa3_uc_client_add_holb_monitor(uint16_t gsi_ch, uint32_t action_mask,
 	mutex_lock(&ipa3_ctx->uc_ctx.holb_monitor.uc_holb_lock);
 
 	client_idx = ipa3_get_holb_client_idx_by_ch(gsi_ch);
-	if (client_idx != -EINVAL) {
+	if (client_idx >= 0 &&
+	    client_idx < ARRAY_SIZE(ipa3_ctx->uc_ctx.holb_monitor.client)) {
 		holb_client =
 			&(ipa3_ctx->uc_ctx.holb_monitor.client[client_idx]);
 	} else {
 		num_clients = ipa3_ctx->uc_ctx.holb_monitor.num_holb_clients;
+		if (num_clients < 0 ||
+		    num_clients >= ARRAY_SIZE(ipa3_ctx->uc_ctx.holb_monitor.client)) {
+			IPAERR("HOLB client table full (%d)\n", num_clients);
+			mutex_unlock(&ipa3_ctx->uc_ctx.holb_monitor.uc_holb_lock);
+			return -ENOMEM;
+		}
 		holb_client =
 			&(ipa3_ctx->uc_ctx.holb_monitor.client[num_clients]);
 		ipa3_ctx->uc_ctx.holb_monitor.num_holb_clients = ++num_clients;
@@ -232,7 +246,7 @@ void ipa3_uc_holb_event_log(uint16_t gsi_ch, bool enable,
 		return;
 	}
 	holb_client = &(ipa3_ctx->uc_ctx.holb_monitor.client[client_idx]);
-	current_idx = holb_client->current_idx;
+	current_idx = holb_client->current_idx % IPA_HOLB_EVENT_LOG_MAX;
 
 	holb_client->events[current_idx].enable = enable;
 	holb_client->events[current_idx].qTimerLSB = qtimer_lsb;
