@@ -64,8 +64,13 @@ QDF_STATUS ucfg_mlme_init(void)
 			WLAN_UMAC_COMP_MLME,
 			mlme_peer_object_destroyed_notification,
 			NULL);
+	/* COS17_R7_W6_MLME_UCFG_API_FIX */
 	if (QDF_IS_STATUS_ERROR(status)) {
 		mlme_legacy_err("peer destroy register notification failed");
+		wlan_objmgr_unregister_peer_create_handler(
+			WLAN_UMAC_COMP_MLME,
+			mlme_peer_object_created_notification,
+			NULL);
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -179,6 +184,9 @@ static uint32_t ucfg_mlme_convert_power_cfg_chan_to_freq(
 {
 	uint32_t count = 0, rem_length = length, copied_length = 0, i = 0;
 	struct pwr_channel_info *pwr_cfg_data;
+
+	if (max_length < sizeof(tSirMacChanInfo))
+		return 0;
 
 	pwr_cfg_data = qdf_mem_malloc(max_length);
 	if (!pwr_cfg_data)
@@ -1479,6 +1487,12 @@ ucfg_mlme_get_latency_host_flags(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_INVAL;
 	}
 
+	if (latency_level >=
+	    QDF_ARRAY_SIZE(mlme_obj->cfg.wlm_config.latency_host_flags)) {
+		mlme_legacy_err("invalid latency_level %u", latency_level);
+		return QDF_STATUS_E_INVAL;
+	}
+
 	*value = mlme_obj->cfg.wlm_config.latency_host_flags[latency_level];
 	return QDF_STATUS_SUCCESS;
 }
@@ -1607,7 +1621,7 @@ ucfg_mlme_get_acs_avoid_freq_list(struct wlan_objmgr_psoc *psoc,
 				  uint16_t *freq_list, uint8_t *freq_list_num)
 {
 	struct wlan_mlme_psoc_ext_obj *mlme_obj;
-	qdf_size_t avoid_acs_freq_list_num;
+	qdf_size_t avoid_acs_freq_list_num = 0;
 
 	mlme_obj = mlme_get_psoc_ext_obj(psoc);
 	if (!mlme_obj) {
@@ -1615,13 +1629,18 @@ ucfg_mlme_get_acs_avoid_freq_list(struct wlan_objmgr_psoc *psoc,
 				cfg_default(CFG_SAP_AVOID_ACS_FREQ_LIST),
 				freq_list, CFG_VALID_CHANNEL_LIST_LEN,
 				&avoid_acs_freq_list_num);
+		if (avoid_acs_freq_list_num > CFG_VALID_CHANNEL_LIST_LEN)
+			avoid_acs_freq_list_num = CFG_VALID_CHANNEL_LIST_LEN;
 		*freq_list_num = avoid_acs_freq_list_num;
 
 		mlme_legacy_err("Failed to get MLME Obj");
 		return QDF_STATUS_E_INVAL;
 	}
 
-	*freq_list_num = mlme_obj->cfg.reg.avoid_acs_freq_list_num;
+	*freq_list_num = mlme_obj->cfg.reg.avoid_acs_freq_list_num >
+			 CFG_VALID_CHANNEL_LIST_LEN ?
+			 CFG_VALID_CHANNEL_LIST_LEN :
+			 mlme_obj->cfg.reg.avoid_acs_freq_list_num;
 	qdf_mem_copy(freq_list, mlme_obj->cfg.reg.avoid_acs_freq_list,
 		     *freq_list_num * sizeof(uint16_t));
 
