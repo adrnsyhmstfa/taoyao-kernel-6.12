@@ -489,24 +489,27 @@ wlan_hdd_sar_limits_policy[SAR_LIMITS_MAX + 1] = {
 	[SAR_LIMITS_SPEC_POWER_LIMIT_INDEX] = {.type = NLA_U32},
 };
 
+/* COS17_R7_W1_SAR_LIMITS_FIX */
 void hdd_store_sar_config(struct hdd_context *hdd_ctx,
 			  struct sar_limit_cmd_params *sar_limit_cmd)
 {
-	/* Free the previously stored sar_limit_cmd */
-	wlan_hdd_free_sar_config(hdd_ctx);
+	struct sar_limit_cmd_params *old;
 
-	hdd_ctx->sar_cmd_params = sar_limit_cmd;
+	old = xchg(&hdd_ctx->sar_cmd_params, sar_limit_cmd);
+	if (old) {
+		qdf_mem_free(old->sar_limit_row_list);
+		qdf_mem_free(old);
+	}
 }
 
 void wlan_hdd_free_sar_config(struct hdd_context *hdd_ctx)
 {
 	struct sar_limit_cmd_params *sar_limit_cmd;
 
-	if (!hdd_ctx->sar_cmd_params)
+	sar_limit_cmd = xchg(&hdd_ctx->sar_cmd_params, NULL);
+	if (!sar_limit_cmd)
 		return;
 
-	sar_limit_cmd = hdd_ctx->sar_cmd_params;
-	hdd_ctx->sar_cmd_params = NULL;
 	qdf_mem_free(sar_limit_cmd->sar_limit_row_list);
 	qdf_mem_free(sar_limit_cmd);
 }
@@ -858,6 +861,7 @@ static int __wlan_hdd_set_sar_power_limits(struct wiphy *wiphy,
 
 	if (num_limit_rows > MAX_SAR_LIMIT_ROWS_SUPPORTED) {
 		hdd_err("SAR Spec list exceed supported size");
+		ret = -EINVAL;
 		goto fail;
 	}
 
@@ -865,14 +869,17 @@ static int __wlan_hdd_set_sar_power_limits(struct wiphy *wiphy,
 		goto send_sar_limits;
 
 	row = qdf_mem_malloc(sizeof(*row) * num_limit_rows);
-	if (!row)
+	if (!row) {
+		ret = -ENOMEM;
 		goto fail;
+	}
 
 	sar_limit_cmd->num_limit_rows = num_limit_rows;
 	sar_limit_cmd->sar_limit_row_list = row;
 
 	if (!tb[SAR_LIMITS_SPEC]) {
 		hdd_err("Invalid SAR specification list");
+		ret = -EINVAL;
 		goto fail;
 	}
 
@@ -888,6 +895,7 @@ static int __wlan_hdd_set_sar_power_limits(struct wiphy *wiphy,
 					    nla_len(spec_list),
 					    wlan_hdd_sar_limits_policy)) {
 			hdd_err("nla_parse failed for SAR Spec list");
+			ret = -EINVAL;
 			goto fail;
 		}
 
@@ -914,6 +922,7 @@ send_sar_limits:
 	status = sme_set_sar_power_limits(hdd_ctx->mac_handle, sar_limit_cmd);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Failed to set sar power limits");
+		ret = qdf_status_to_os_return(status);
 		goto fail;
 	}
 
