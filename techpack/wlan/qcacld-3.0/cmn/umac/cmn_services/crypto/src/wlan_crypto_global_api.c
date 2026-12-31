@@ -931,6 +931,10 @@ QDF_STATUS wlan_crypto_setkey(struct wlan_objmgr_vdev *vdev,
 		return QDF_STATUS_CRYPTO_INVALID_KEYLEN;
 	}
 
+	if (req_key->type >= WLAN_CRYPTO_CIPHER_MAX) {
+		crypto_err("invalid cipher type %d", req_key->type);
+		return QDF_STATUS_E_INVAL;
+	}
 	cipher = wlan_crypto_cipher_ops[req_key->type];
 
 	if (!cipher && !IS_MGMT_CIPHER(req_key->type)) {
@@ -1940,6 +1944,7 @@ QDF_STATUS wlan_crypto_enmic(struct wlan_objmgr_vdev *vdev,
 	QDF_STATUS status;
 	struct wlan_crypto_cipher *cipher_table;
 	struct wlan_objmgr_psoc *psoc;
+	struct wlan_objmgr_peer *peer = NULL;
 	uint8_t bssid_mac[QDF_MAC_ADDR_SIZE];
 	uint8_t hdrlen;
 	enum QDF_OPMODE opmode;
@@ -2026,10 +2031,13 @@ QDF_STATUS wlan_crypto_demic(struct wlan_objmgr_vdev *vdev,
 	QDF_STATUS status;
 	struct wlan_crypto_cipher *cipher_table;
 	struct wlan_objmgr_psoc *psoc;
+	struct wlan_objmgr_peer *peer = NULL;
 	uint8_t bssid_mac[QDF_MAC_ADDR_SIZE];
 	uint8_t hdrlen;
 	enum QDF_OPMODE opmode;
 
+	if (keyid >= WLAN_CRYPTO_MAXKEYIDX)
+		return QDF_STATUS_E_INVAL;
 	opmode = wlan_vdev_mlme_get_opmode(vdev);
 
 	if (opmode == QDF_MONITOR_MODE)
@@ -2467,6 +2475,10 @@ bool wlan_crypto_is_mmie_valid(struct wlan_objmgr_vdev *vdev,
 			== WLAN_CRYPTO_CIPHER_AES_CMAC) ? 8 : 16;
 	hdrlen = sizeof(struct wlan_frame_hdr);
 
+	if (len < hdrlen + (mic_len == 8 ? (sizeof(*mmie) - 8) : sizeof(*mmie))) {
+		crypto_err("Frame too short for MMIE: %zu", len);
+		return false;
+	}
 	if (mic_len == 8)
 		mmie = (struct wlan_crypto_mmie *)(efrm - sizeof(*mmie) + 8);
 	else
@@ -3815,7 +3827,7 @@ QDF_STATUS wlan_crypto_wapiie_check(struct wlan_crypto_params *crypto_params,
 	/* unicast ciphers */
 	n = LE_READ_2(frm);
 	frm += 2, len -= 2;
-	if (len < n*4+2)
+	if (len < n * 4 + 4)
 		return QDF_STATUS_E_INVAL;
 
 	for (; n > 0; n--) {
