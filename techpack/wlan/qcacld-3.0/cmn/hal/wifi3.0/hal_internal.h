@@ -1720,7 +1720,7 @@ struct hal_soc {
 	uint32_t *shadow_wrptr_mem_vaddr;
 	qdf_dma_addr_t shadow_wrptr_mem_paddr;
 
-	uint8_t reo_res_bitmap;
+	unsigned long reo_res_bitmap; /* COS17_R3_HAL_REO_BITMAP_FIX */
 	uint8_t index;
 	uint32_t target_type;
 	uint32_t version;
