@@ -396,6 +396,8 @@ struct IpaHwEventLogInfoData_t *uc_event_top_mmio)
 		return;
 	}
 
+	if (ipa3_ctx->uc_wdi_ctx.wdi_uc_stats_mmio) /* COS17_R4_IPA_UC_WDI_FIX */
+		iounmap(ipa3_ctx->uc_wdi_ctx.wdi_uc_stats_mmio);
 	ipa3_ctx->uc_wdi_ctx.wdi_uc_stats_mmio =
 		ioremap(ipa3_ctx->ipa_wrapper_base +
 		ipa3_ctx->uc_wdi_ctx.wdi_uc_stats_ofst,
@@ -442,7 +444,7 @@ int ipa3_get_wdi_gsi_stats(struct ipa_uc_dbg_ring_stats *stats)
 {
 	int i;
 
-	if (!ipa3_ctx->wdi2_ctx.dbg_stats.uc_dbg_stats_mmio) {
+	if (!stats || !ipa3_ctx->wdi2_ctx.dbg_stats.uc_dbg_stats_mmio) {
 		IPAERR("bad NULL parms for wdi_gsi_stats\n");
 		return -EINVAL;
 	}
@@ -684,9 +686,14 @@ static int ipa_create_ap_smmu_mapping_sgt(struct sg_table *sgt,
 	return 0;
 
 bad_mapping:
-	for_each_sg(sgt->sgl, sg, count, i)
-		iommu_unmap(cb->iommu_domain, sg_dma_address(sg),
-				sg_dma_len(sg));
+	va = start_iova;
+	for_each_sg(sgt->sgl, sg, count, i) {
+		len = PAGE_ALIGN(sg->offset + sg->length);
+		iommu_unmap(cb->iommu_domain, va, len);
+		va += len;
+		if (ipa3_ctx->wdi_map_cnt > 0)
+			ipa3_ctx->wdi_map_cnt--;
+	}
 	return -EINVAL;
 }
 
@@ -735,9 +742,14 @@ static int ipa_create_uc_smmu_mapping_sgt(struct sg_table *sgt,
 	return 0;
 
 bad_mapping:
-	for_each_sg(sgt->sgl, sg, count, i)
-		iommu_unmap(cb->iommu_domain, sg_dma_address(sg),
-				sg_dma_len(sg));
+	va = start_iova;
+	for_each_sg(sgt->sgl, sg, count, i) {
+		len = PAGE_ALIGN(sg->offset + sg->length);
+		iommu_unmap(cb->iommu_domain, va, len);
+		va += len;
+		if (ipa3_ctx->wdi_map_cnt > 0)
+			ipa3_ctx->wdi_map_cnt--;
+	}
 	return -EINVAL;
 }
 
@@ -820,8 +832,11 @@ static void ipa_release_uc_smmu_mappings(enum ipa_client_type client)
 static void ipa_save_uc_smmu_mapping_pa(int res_idx, phys_addr_t pa,
 		unsigned long iova, size_t len)
 {
+	if (res_idx < 0 || res_idx >= ARRAY_SIZE(wdi_res))
+		return;
 	IPADBG("--res_idx=%d pa=0x%pa iova=0x%lx sz=0x%zx\n", res_idx,
 		&pa, iova, len);
+	kfree(wdi_res[res_idx].res);
 	wdi_res[res_idx].res = kzalloc(sizeof(*wdi_res[res_idx].res),
 		GFP_KERNEL);
 	if (!wdi_res[res_idx].res) {
@@ -846,11 +861,12 @@ static void ipa_save_uc_smmu_mapping_sgt(int res_idx, struct sg_table *sgt,
 	struct scatterlist *sg;
 	unsigned long curr_iova = iova;
 
-	if (!sgt) {
+	if (!sgt || res_idx < 0 || res_idx >= ARRAY_SIZE(wdi_res)) {
 		IPAERR("Bad parameters, scatter / gather list is NULL\n");
 		return;
 	}
 
+	kfree(wdi_res[res_idx].res);
 	wdi_res[res_idx].res = kcalloc(sgt->nents,
 		sizeof(*wdi_res[res_idx].res),
 			GFP_KERNEL);
@@ -2287,6 +2303,8 @@ int ipa3_disconnect_gsi_wdi_pipe(u32 clnt_hdl)
 	int result = 0;
 	struct ipa3_ep_context *ep;
 
+	if (clnt_hdl >= ipa3_ctx->ipa_num_pipes)
+		return -EINVAL;
 	ep = &ipa3_ctx->ep[clnt_hdl];
 
 	if (ep->gsi_offload_state != IPA_WDI_CONNECTED) {
@@ -2309,7 +2327,7 @@ int ipa3_disconnect_gsi_wdi_pipe(u32 clnt_hdl)
 				result);
 		goto fail_dealloc_channel;
 	}
-	ipa_release_ap_smmu_mappings(clnt_hdl);
+	ipa_release_ap_smmu_mappings(ep->client);
 
 	/* for AP+STA stats update */
 	if (ipa3_ctx->uc_wdi_ctx.stats_notify)
@@ -3138,6 +3156,7 @@ int ipa3_write_qmapid_gsi_wdi_pipe(u32 clnt_hdl, u8 qmap_id)
 	return 0;
 fail_write_channel_scratch:
 	ipa_assert();
+	IPA_ACTIVE_CLIENTS_DEC_EP(ipa3_get_client_mapping(clnt_hdl));
 	return result;
 }
 int ipa3_write_qmapid_wdi_pipe(u32 clnt_hdl, u8 qmap_id)
