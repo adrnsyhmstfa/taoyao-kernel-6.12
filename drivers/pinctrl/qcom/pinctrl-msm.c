@@ -274,7 +274,10 @@ static int msm_pinmux_set_mux(struct pinctrl_dev *pctldev,
 	u32 val, mask;
 	int i;
 
+	/* COS17_R12_W5_PINCTRL_MSM_FIX */
 	g = &pctrl->soc->groups[group];
+	if (!g->nfuncs || !g->funcs)
+		return -EINVAL;
 	mask = GENMASK(g->mux_bit + order_base_2(g->nfuncs) - 1, g->mux_bit);
 
 	for (i = 0; i < g->nfuncs; i++) {
@@ -956,8 +959,10 @@ static int msm_gpio_init_valid_mask(struct gpio_chip *gc,
 	}
 
 	bitmap_zero(valid_mask, ngpios);
-	for (i = 0; i < len; i++)
-		set_bit(tmp[i], valid_mask);
+	for (i = 0; i < len; i++) {
+		if (tmp[i] < ngpios)
+			set_bit(tmp[i], valid_mask);
+	}
 
 out:
 	kfree(tmp);
@@ -1462,7 +1467,8 @@ static int msm_gpio_irq_set_type(struct irq_data *d, unsigned int type)
 			break;
 		}
 	} else {
-		BUG();
+		raw_spin_unlock_irqrestore(&pctrl->lock, flags);
+		return -EINVAL;
 	}
 	msm_writel_intr_cfg(val, pctrl, g);
 
@@ -1852,6 +1858,8 @@ static struct msm_pinctrl *poweroff_pctrl;
 
 static void msm_ps_hold_poweroff(void)
 {
+	if (!poweroff_pctrl)
+		return;
 	msm_ps_hold_restart(&poweroff_pctrl->restart_nb, 0, NULL);
 }
 
@@ -1864,9 +1872,11 @@ static void msm_pinctrl_setup_pm_reset(struct msm_pinctrl *pctrl)
 		if (!strcmp(func[i].name, "ps_hold")) {
 			pctrl->restart_nb.notifier_call = msm_ps_hold_restart;
 			pctrl->restart_nb.priority = 128;
-			if (register_restart_handler(&pctrl->restart_nb))
+			if (register_restart_handler(&pctrl->restart_nb)) {
 				dev_err(pctrl->dev,
 					"failed to setup restart handler.\n");
+				pctrl->restart_nb.notifier_call = NULL;
+			}
 			poweroff_pctrl = pctrl;
 			pm_power_off = msm_ps_hold_poweroff;
 			break;
@@ -2180,9 +2190,17 @@ EXPORT_SYMBOL(msm_gpio_get_pin_address);
 
 int msm_qup_write(u32 mode, u32 val)
 {
-	int i;
-	struct pinctrl_qup *regs = msm_pinctrl_data->soc->qup_regs;
-	int num_regs =  msm_pinctrl_data->soc->nqup_regs;
+	int i, num_regs;
+	struct pinctrl_qup *regs;
+
+	if (!msm_pinctrl_data || !msm_pinctrl_data->soc ||
+	    !msm_pinctrl_data->regs[0])
+		return -ENOENT;
+
+	regs = msm_pinctrl_data->soc->qup_regs;
+	num_regs = msm_pinctrl_data->soc->nqup_regs;
+	if (!regs)
+		return -ENOENT;
 
 	/*Iterate over modes*/
 	for (i = 0; i < num_regs; i++) {
@@ -2199,9 +2217,17 @@ EXPORT_SYMBOL(msm_qup_write);
 
 int msm_qup_read(unsigned int mode)
 {
-	int i, val;
-	struct pinctrl_qup *regs = msm_pinctrl_data->soc->qup_regs;
-	int num_regs =  msm_pinctrl_data->soc->nqup_regs;
+	int i, val, num_regs;
+	struct pinctrl_qup *regs;
+
+	if (!msm_pinctrl_data || !msm_pinctrl_data->soc ||
+	    !msm_pinctrl_data->regs[0])
+		return -ENOENT;
+
+	regs = msm_pinctrl_data->soc->qup_regs;
+	num_regs = msm_pinctrl_data->soc->nqup_regs;
+	if (!regs)
+		return -ENOENT;
 
 	/*Iterate over modes*/
 	for (i = 0; i < num_regs; i++) {
@@ -2219,10 +2245,17 @@ EXPORT_SYMBOL(msm_qup_read);
 int msm_spare_write(int spare_reg, u32 val)
 {
 	u32 offset;
-	const struct msm_spare_tlmm *regs = msm_pinctrl_data->soc->spare_regs;
-	int num_regs =  msm_pinctrl_data->soc->nspare_regs;
+	const struct msm_spare_tlmm *regs;
+	int num_regs;
 
-	if (!regs || spare_reg >= num_regs)
+	if (!msm_pinctrl_data || !msm_pinctrl_data->soc ||
+	    !msm_pinctrl_data->regs[0])
+		return -ENOENT;
+
+	regs = msm_pinctrl_data->soc->spare_regs;
+	num_regs = msm_pinctrl_data->soc->nspare_regs;
+
+	if (!regs || spare_reg < 0 || spare_reg >= num_regs)
 		return -ENOENT;
 
 	offset = regs[spare_reg].offset;
@@ -2239,10 +2272,17 @@ EXPORT_SYMBOL_GPL(msm_spare_write);
 int msm_spare_read(int spare_reg)
 {
 	u32 offset, val;
-	const struct msm_spare_tlmm *regs = msm_pinctrl_data->soc->spare_regs;
-	int num_regs =  msm_pinctrl_data->soc->nspare_regs;
+	const struct msm_spare_tlmm *regs;
+	int num_regs;
 
-	if (!regs || spare_reg >= num_regs)
+	if (!msm_pinctrl_data || !msm_pinctrl_data->soc ||
+	    !msm_pinctrl_data->regs[0])
+		return -ENOENT;
+
+	regs = msm_pinctrl_data->soc->spare_regs;
+	num_regs = msm_pinctrl_data->soc->nspare_regs;
+
+	if (!regs || spare_reg < 0 || spare_reg >= num_regs)
 		return -ENOENT;
 
 	offset = regs[spare_reg].offset;
