@@ -100,8 +100,9 @@ int cam_sfe_init_soc_resources(struct cam_hw_soc_info *soc_info,
 
 release_soc:
 	cam_soc_util_release_platform_resource(soc_info);
-free_soc_private:
+free_soc_private: /* COS17_R10_W3A_CAM_SFE_SOC_FIX */
 	kfree(soc_private);
+	soc_info->soc_private = NULL;
 	return rc;
 }
 
@@ -131,6 +132,7 @@ int cam_sfe_deinit_soc_resources(struct cam_hw_soc_info *soc_info)
 			"Error Release platform resources failed rc=%d", rc);
 
 	kfree(soc_private);
+	soc_info->soc_private = NULL;
 	return rc;
 }
 
@@ -147,6 +149,10 @@ int cam_sfe_enable_soc_resources(struct cam_hw_soc_info *soc_info)
 		goto end;
 	}
 	soc_private = soc_info->soc_private;
+	if (!soc_private) {
+		rc = -EINVAL;
+		goto end;
+	}
 
 	ahb_vote.type       = CAM_VOTE_ABSOLUTE;
 	ahb_vote.vote.level = CAM_LOWSVS_VOTE;
@@ -204,6 +210,8 @@ int cam_sfe_disable_soc_resources(struct cam_hw_soc_info *soc_info)
 	}
 
 	soc_private = soc_info->soc_private;
+	if (!soc_private)
+		return -EINVAL;
 
 	rc = cam_soc_util_disable_platform_resource(soc_info, true, true);
 	if (rc)
