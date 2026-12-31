@@ -191,10 +191,11 @@ static const uint8_t *wlan_get_ie_ptr_from_eid_n_oui(uint8_t eid,
 			 * if oui is provided and oui_size is more than left
 			 * bytes, then we cannot have match
 			 */
-			if (oui_size > left)
+			if (oui_size > left) /* COS17_R3_WLAN_UTILITY_OUI_FIX */
 				return NULL;
 
-			if (qdf_mem_cmp(&ptr[2], oui, oui_size) == 0)
+			if (oui_size <= elem_len &&
+			    qdf_mem_cmp(&ptr[2], oui, oui_size) == 0)
 				return ptr;
 		}
 
