@@ -2264,6 +2264,10 @@ static inline void dp_process_htt_stat_msg(struct htt_stats_context *htt_stats,
 	/* Process node in the HTT message queue */
 	while ((htt_msg = qdf_nbuf_queue_remove(&htt_stats->msg))
 		!= NULL) {
+		if (qdf_nbuf_len(htt_msg) < 4 * sizeof(uint32_t)) { /* COS17_R3_DP_HTT_FIX */
+			qdf_nbuf_free(htt_msg);
+			continue;
+		}
 		msg_word = (uint32_t *) qdf_nbuf_data(htt_msg);
 		cookie_val = *(msg_word + 1);
 		htt_stats->msg_len = HTT_T2H_EXT_STATS_CONF_TLV_LENGTH_GET(
@@ -2279,6 +2283,10 @@ static inline void dp_process_htt_stat_msg(struct htt_stats_context *htt_stats,
 
 		cookie_msb = *(msg_word + 2);
 		pdev_id = *(msg_word + 2) & HTT_PID_BIT_MASK;
+		if (pdev_id >= MAX_PDEV_CNT || !soc->pdev_list[pdev_id]) {
+			qdf_nbuf_free(htt_msg);
+			continue;
+		}
 		pdev = soc->pdev_list[pdev_id];
 
 		if (!cookie_val && (cookie_msb & DBG_STATS_COOKIE_HTT_DBGFS)) {
@@ -2298,6 +2306,8 @@ static inline void dp_process_htt_stat_msg(struct htt_stats_context *htt_stats,
 		msg_word = msg_word + 4;
 		msg_remain_len = qdf_min(htt_stats->msg_len,
 				(uint32_t) DP_EXT_MSG_LENGTH);
+		msg_remain_len = qdf_min(msg_remain_len,
+				(uint32_t)(qdf_nbuf_len(htt_msg) - 4 * sizeof(uint32_t)));
 		/* Keep processing the node till node length is 0 */
 		while (msg_remain_len) {
 			/*
@@ -2397,6 +2407,8 @@ static inline void dp_process_htt_stat_msg(struct htt_stats_context *htt_stats,
 						msg_remain_len);
 				tlv_remain_len -= msg_remain_len;
 				tlv_buf_tail += msg_remain_len;
+				msg_remain_len = 0;
+				break;
 			}
 		}
 
@@ -2413,6 +2425,11 @@ static inline void dp_process_htt_stat_msg(struct htt_stats_context *htt_stats,
 	return;
 
 error:
+	if (tlv_buf_head) {
+		qdf_mem_free(tlv_buf_head);
+		tlv_buf_head = NULL;
+		tlv_buf_tail = NULL;
+	}
 	qdf_nbuf_free(htt_msg);
 	while ((htt_msg = qdf_nbuf_queue_remove(&htt_stats->msg))
 			!= NULL)
@@ -4594,6 +4611,8 @@ void dp_htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 			 * in this case just add the ast entry to the existing
 			 * peer ast_list.
 			 */
+			if (peer_id >= dpsoc->max_peers)
+				break;
 			is_wds = !!(dpsoc->peer_id_to_obj_map[peer_id]);
 			if (!dp_check_is_wds_valid(soc->dp_soc, peer_id,
 						   hw_peer_id, vdev_id,
