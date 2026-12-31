@@ -231,6 +231,10 @@ static int cpu_hot_probe(struct platform_device *pdev)
 		cpu_hot_cdev->np = subsys_np;
 
 		dev_phandle = of_parse_phandle(subsys_np, "qcom,cpu", 0);
+		if (!dev_phandle) {
+			dev_err(&pdev->dev, "Invalid CPU phandle\n");
+			continue;
+		}
 		for_each_possible_cpu(cpu) {
 			cpu_dev = get_cpu_device(cpu);
 			if (cpu_dev && cpu_dev->of_node == dev_phandle) {
@@ -255,7 +259,9 @@ static int cpu_hot_probe(struct platform_device *pdev)
 				cpu_hot_register_cdev);
 		INIT_WORK(&cpu_hot_cdev->exec_work,
 				cpu_hot_execute_cdev);
+		mutex_lock(&cpu_hot_lock);
 		list_add(&cpu_hot_cdev->node, &cpu_hot_cdev_list);
+		mutex_unlock(&cpu_hot_lock);
 	}
 
 	ret = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "cpu-hotplug/cdev:online",
