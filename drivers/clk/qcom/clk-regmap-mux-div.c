@@ -56,20 +56,25 @@ int mux_div_set_src_div(struct clk_regmap_mux_div *md, u32 src, u32 div)
 }
 EXPORT_SYMBOL_GPL(mux_div_set_src_div);
 
-static void mux_div_get_src_div(struct clk_regmap_mux_div *md, u32 *src,
-				u32 *div)
+static int mux_div_get_src_div(struct clk_regmap_mux_div *md, u32 *src,
+			       u32 *div)
 {
-	u32 val, d, s;
+	u32 val = 0, d, s;
+	int ret;
 	const char *name = clk_hw_get_name(&md->clkr.hw);
 
-	regmap_read(md->clkr.regmap, CMD_RCGR + md->reg_offset, &val);
+	ret = regmap_read(md->clkr.regmap, CMD_RCGR + md->reg_offset, &val);
+	if (ret)
+		return ret;
 
 	if (val & CMD_RCGR_DIRTY_CFG) {
 		pr_err("%s: RCG configuration is pending\n", name);
-		return;
+		return -EBUSY;
 	}
 
-	regmap_read(md->clkr.regmap, CFG_RCGR + md->reg_offset, &val);
+	ret = regmap_read(md->clkr.regmap, CFG_RCGR + md->reg_offset, &val);
+	if (ret)
+		return ret;
 	s = (val >> md->src_shift);
 	s &= BIT(md->src_width) - 1;
 	*src = s;
@@ -77,6 +82,7 @@ static void mux_div_get_src_div(struct clk_regmap_mux_div *md, u32 *src,
 	d = (val >> md->hid_shift);
 	d &= BIT(md->hid_width) - 1;
 	*div = d;
+	return 0;
 }
 
 static inline bool is_better_rate(unsigned long req, unsigned long best,
@@ -209,11 +215,12 @@ static int mux_div_set_rate_and_parent(struct clk_hw *hw,  unsigned long rate,
 static unsigned long mux_div_recalc_rate(struct clk_hw *hw, unsigned long prate)
 {
 	struct clk_regmap_mux_div *md = to_clk_regmap_mux_div(hw);
-	u32 div, src;
+	u32 div = 0, src = 0;
 	int i, num_parents = clk_hw_get_num_parents(hw);
 	const char *name = clk_hw_get_name(hw);
 
-	mux_div_get_src_div(md, &src, &div);
+	if (mux_div_get_src_div(md, &src, &div))
+		return 0;
 	for (i = 0; i < num_parents; i++)
 		if (src == md->parent_map[i]) {
 			struct clk_hw *p = clk_hw_get_parent_by_index(hw, i);
