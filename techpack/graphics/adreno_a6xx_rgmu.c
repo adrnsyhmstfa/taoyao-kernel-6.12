@@ -163,8 +163,12 @@ static void a6xx_rgmu_oob_clear(struct kgsl_device *device,
 {
 	struct a6xx_rgmu_device *rgmu = to_a6xx_rgmu(ADRENO_DEVICE(device));
 
-	if (req == oob_perfcntr && --rgmu->num_oob_perfcntr)
-		return;
+	if (req == oob_perfcntr) { /* COS17_R6_A6XX_RGMU_FIX */
+		if (!rgmu->num_oob_perfcntr)
+			return;
+		if (--rgmu->num_oob_perfcntr)
+			return;
+	}
 
 	gmu_core_regwrite(device, A6XX_GMU_HOST2GMU_INTR_SET, BIT(req + 24));
 	trace_kgsl_gmu_oob_clear(BIT(req + 24));
@@ -558,11 +562,19 @@ static int a6xx_rgmu_load_firmware(struct adreno_device *adreno_dev)
 	if (rgmu->fw_hostptr)
 		return 0;
 
+	if (!a6xx_core->gmufw_name)
+		return -EINVAL;
+
 	ret = request_firmware(&fw, a6xx_core->gmufw_name, &rgmu->pdev->dev);
 	if (ret < 0) {
 		dev_err(&rgmu->pdev->dev, "request_firmware (%s) failed: %d\n",
 				a6xx_core->gmufw_name, ret);
 		return ret;
+	}
+
+	if (fw->size < sizeof(u32)) {
+		release_firmware(fw);
+		return -EINVAL;
 	}
 
 	rgmu->fw_hostptr = devm_kmemdup(&rgmu->pdev->dev, fw->data,
@@ -669,7 +681,8 @@ static int a6xx_rgmu_clock_set(struct adreno_device *adreno_dev,
 	int ret;
 	unsigned long rate;
 
-	if (pwrlevel == INVALID_DCVS_IDX)
+	if (pwrlevel == INVALID_DCVS_IDX ||
+		pwrlevel >= device->pwrctrl.num_pwrlevels)
 		return -EINVAL;
 
 	rate = device->pwrctrl.pwrlevels[pwrlevel].gpu_freq;
