@@ -105,6 +105,11 @@ lim_calculate_svc_int(struct mac_context *mac,
 		return QDF_STATUS_E_FAILURE;
 	}
 
+	/* COS17_R7_W3_LIM_ADMIT_CTRL_FIX */
+	if (!LIM_CONVERT_RATE_MBPS(dataRate)) {
+		pe_err("DataRate too small: %u", dataRate);
+		return QDF_STATUS_E_FAILURE;
+	}
 	*pSvcInt =
 		LIM_CONVERT_SIZE_BITS(msduSz) / LIM_CONVERT_RATE_MBPS(dataRate);
 	return QDF_STATUS_E_FAILURE;
@@ -513,6 +518,7 @@ QDF_STATUS lim_tspec_add(struct mac_context *mac,
 		    lim_find_tspec(mac, assocId, &pTspec->tsinfo, pTspecList,
 				   ppInfo)) {
 			/* update this entry. */
+			pTspecList = *ppInfo;
 			pe_debug("updating TSPEC table entry: %d",
 				(*ppInfo)->idx);
 		} else {
