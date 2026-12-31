@@ -620,7 +620,7 @@ target_if_dump_adc_report_gen2(
 		return -EPERM;
 	}
 
-	qdf_mem_copy(&adc_summary, (uint8_t *)(ptlv + 4), sizeof(int));
+	qdf_mem_copy(&adc_summary, (uint8_t *)ptlv + 4, sizeof(int)); /* COS17_R3_TGT_SPECTRAL_PHYERR_FIX */
 
 	samp_fmt = ((adc_summary >> 28) & 0x1);
 	chn_idx = ((adc_summary >> 24) & 0x3);
@@ -1835,6 +1835,9 @@ target_if_process_phyerr_gen2(struct target_if_spectral *spectral,
 		spectral_debug_level = DEBUG_SPECTRAL;
 	}
 
+	if (datalen < sizeof(struct spectral_phyerr_tlv_gen2))
+		return -EPERM;
+
 	if (ptlv->signature != SPECTRAL_PHYERR_SIGNATURE_GEN2) {
 		/*
 		 * EV# 118023: We tentatively disable the below print
@@ -2046,6 +2049,8 @@ target_if_process_phyerr_gen2(struct target_if_spectral *spectral,
 			params.max_mag_sec80 = p_sfft_sec80->peak_mag;
 			params.max_index_sec80 = p_sfft_sec80->peak_inx;
 			/* XXX Does this definition of datalen *still hold? */
+			if (ptlv_sec80->length < sizeof(struct spectral_phyerr_hdr_gen2) + segid_skiplen)
+				return -EPERM;
 			params.datalen_sec80 = ptlv_sec80->length;
 			params.pwr_count_sec80 =
 			    ptlv_sec80->length -
@@ -2482,6 +2487,8 @@ target_if_dump_fft_report_gen3(struct target_if_spectral *spectral,
 				 SPECTRAL_REPORT_LTS_SIGNATURE_POS_GEN3);
 
 	report_len = (fft_hdr_length + 8);
+	if (fft_hdr_length < spectral->rparams.fft_report_hdr_len)
+		return;
 	fft_bin_len = fft_hdr_length - spectral->rparams.fft_report_hdr_len;
 	fft_bin_count = target_if_spectral_get_bin_count_after_len_adj(
 			fft_bin_len,
@@ -3856,7 +3863,8 @@ target_if_consume_spectral_report_gen3(
 				p_fft_report->fft_hdr_lts,
 				SPECTRAL_REPORT_LTS_HDR_LENGTH_SIZE_GEN3,
 				SPECTRAL_REPORT_LTS_HDR_LENGTH_POS_GEN3) * 4;
-		if (fft_hdr_length < 16) {
+		if (fft_hdr_length < 16 ||
+		    fft_hdr_length < spectral->rparams.fft_report_hdr_len) {
 			spectral_err("Wrong TLV length %u, detector id = %d",
 				     fft_hdr_length, detector_id);
 			goto fail;
@@ -4192,6 +4200,8 @@ int target_if_spectral_process_report_gen3(
 	spectral_dp_stats = &spectral->data_stats;
 	spectral_dp_stats->spectral_rx_events++;
 
+	if (!payload || !payload->vaddr || !payload->dbr_len)
+		return -EINVAL;
 	report.data = payload->vaddr;
 	if (payload->meta_data_valid) {
 		qdf_mem_copy(report.noisefloor, payload->meta_data.noisefloor,
@@ -4210,7 +4220,7 @@ int target_if_spectral_process_report_gen3(
 			       payload->dbr_len,
 			       payload->vaddr);
 		target_if_spectral_hexdump((unsigned char *)payload->vaddr,
-					   1024);
+					   qdf_min(payload->dbr_len, (size_t)1024));
 	}
 
 	samp_msg_index = spectral->spectral_sent_msg;
