@@ -490,6 +490,8 @@ static int kryo_cpu_panic_notify(struct notifier_block *this,
 
 static irqreturn_t kryo_l1_l2_handler(int irq, void *drvdata)
 {
+	if (!panic_handler_drvdata || !panic_handler_drvdata->edev_ctl)
+		return IRQ_NONE;
 	kryo_check_l1_l2_ecc(panic_handler_drvdata->edev_ctl);
 	return IRQ_HANDLED;
 }
@@ -497,8 +499,11 @@ static irqreturn_t kryo_l1_l2_handler(int irq, void *drvdata)
 static irqreturn_t kryo_l3_scu_handler(int irq, void *drvdata)
 {
 	struct erp_drvdata *drv = drvdata;
-	struct edac_device_ctl_info *edev_ctl = drv->edev_ctl;
+	struct edac_device_ctl_info *edev_ctl;
 
+	if (!drv || !drv->edev_ctl)
+		return IRQ_NONE;
+	edev_ctl = drv->edev_ctl;
 	kryo_check_l3_scu_error(edev_ctl);
 	return IRQ_HANDLED;
 }
@@ -572,8 +577,6 @@ static int kryo_cpu_erp_probe(struct platform_device *pdev)
 	drv->edev_ctl->panic_on_ue = ARM64_ERP_PANIC_ON_UE;
 	drv->nb_pm.notifier_call = kryo_pmu_cpu_pm_notify;
 	drv->nb_panic.notifier_call = kryo_cpu_panic_notify;
-	atomic_notifier_chain_register(&panic_notifier_list,
-				       &drv->nb_panic);
 	platform_set_drvdata(pdev, drv);
 
 	rc = edac_device_add_device(drv->edev_ctl);
