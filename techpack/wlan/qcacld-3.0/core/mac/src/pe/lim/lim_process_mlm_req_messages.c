@@ -797,6 +797,9 @@ static void lim_process_mlm_auth_req(struct mac_context *mac_ctx, uint32_t *msg)
 		return;
 	}
 
+	if (mac_ctx->lim.gpLimMlmAuthReq &&
+	    mac_ctx->lim.gpLimMlmAuthReq != (tLimMlmAuthReq *)msg)
+		qdf_mem_free(mac_ctx->lim.gpLimMlmAuthReq);
 	mac_ctx->lim.gpLimMlmAuthReq = (tLimMlmAuthReq *) msg;
 	session_id = mac_ctx->lim.gpLimMlmAuthReq->sessionId;
 	session = pe_find_session_by_session_id(mac_ctx, session_id);
