@@ -2861,6 +2861,7 @@ QDF_STATUS cfr_enh_init_pdev(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_NULL_VALUE;
 	}
 
+	qdf_spinlock_create(&pcfr->lut_lock);
 	target_type = target_if_cfr_get_target_type(psoc);
 
 #if DIRECT_BUF_RX_ENABLE
