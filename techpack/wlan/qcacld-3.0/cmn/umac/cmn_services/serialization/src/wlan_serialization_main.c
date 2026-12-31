@@ -121,17 +121,18 @@ static QDF_STATUS wlan_serialization_psoc_create_handler(
 	if (!soc_ser_obj)
 		goto error;
 
+	wlan_serialization_create_lock(&soc_ser_obj->timer_lock); /* COS17_R3_SERIALIZATION_MAIN_FIX */
 	status = wlan_objmgr_psoc_component_obj_attach(
 					psoc,
 					WLAN_UMAC_COMP_SERIALIZATION,
 					soc_ser_obj,
 					QDF_STATUS_SUCCESS);
 	if (QDF_IS_STATUS_ERROR(status)) {
+		wlan_serialization_destroy_lock(&soc_ser_obj->timer_lock);
 		qdf_mem_free(soc_ser_obj);
 		ser_err("Obj attach failed");
 		goto error;
 	}
-	wlan_serialization_create_lock(&soc_ser_obj->timer_lock);
 	ser_debug("ser psoc obj created");
 	status = QDF_STATUS_SUCCESS;
 
@@ -297,7 +298,9 @@ static QDF_STATUS wlan_serialization_pdev_create_handler(
 	return QDF_STATUS_SUCCESS;
 
 error_free:
-	for (free_index = 0; free_index <= index; free_index++) {
+	for (free_index = 0;
+	     free_index <= index && free_index < SER_PDEV_QUEUE_COMP_MAX;
+	     free_index++) {
 		pdev_queue = &ser_pdev_obj->pdev_q[free_index];
 
 		wlan_serialization_destroy_cmd_pool(pdev_queue);
@@ -305,6 +308,7 @@ error_free:
 		qdf_list_destroy(&pdev_queue->active_list);
 		wlan_serialization_destroy_lock(&pdev_queue->pdev_queue_lock);
 	}
+	qdf_mem_free(ser_pdev_obj);
 error:
 	return status;
 }
@@ -646,6 +650,24 @@ QDF_STATUS wlan_serialization_deinit(void)
 
 	if (status != QDF_STATUS_SUCCESS) {
 		ser_err("unreg fail for pdev ser destroy notf:%d", status);
+		ret_status = QDF_STATUS_E_FAILURE;
+	}
+
+	status = wlan_objmgr_unregister_vdev_create_handler(
+			WLAN_UMAC_COMP_SERIALIZATION,
+			wlan_serialization_vdev_create_handler,
+			NULL);
+	if (status != QDF_STATUS_SUCCESS) {
+		ser_err("unreg fail for vdev ser create notf:%d", status);
+		ret_status = QDF_STATUS_E_FAILURE;
+	}
+
+	status = wlan_objmgr_unregister_vdev_destroy_handler(
+			WLAN_UMAC_COMP_SERIALIZATION,
+			wlan_serialization_vdev_destroy_handler,
+			NULL);
+	if (status != QDF_STATUS_SUCCESS) {
+		ser_err("unreg fail for vdev ser destroy notf:%d", status);
 		ret_status = QDF_STATUS_E_FAILURE;
 	}
 
