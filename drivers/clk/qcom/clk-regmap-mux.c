@@ -21,15 +21,19 @@ static u8 mux_get_parent(struct clk_hw *hw)
 	struct clk_regmap_mux *mux = to_clk_regmap_mux(hw);
 	struct clk_regmap *clkr = to_clk_regmap(hw);
 	unsigned int mask = GENMASK(mux->width - 1, 0);
-	unsigned int val;
+	unsigned int val = 0; /* COS17_R12_W3_REGMAP_MUX_FIX */
+	int ret;
 
-	regmap_read(clkr->regmap, mux->reg, &val);
+	if (regmap_read(clkr->regmap, mux->reg, &val))
+		return 0;
 
 	val >>= mux->shift;
 	val &= mask;
 
-	if (mux->parent_map)
-		return qcom_find_cfg_index(hw, mux->parent_map, val);
+	if (mux->parent_map) {
+		ret = qcom_find_cfg_index(hw, mux->parent_map, val);
+		return ret < 0 ? 0 : ret;
+	}
 
 	return val;
 }
@@ -40,6 +44,9 @@ static int mux_set_parent(struct clk_hw *hw, u8 index)
 	struct clk_regmap *clkr = to_clk_regmap(hw);
 	unsigned int mask = GENMASK(mux->width + mux->shift - 1, mux->shift);
 	unsigned int val;
+
+	if (index >= clk_hw_get_num_parents(hw))
+		return -EINVAL;
 
 	if (mux->parent_map)
 		index = mux->parent_map[index].cfg;
