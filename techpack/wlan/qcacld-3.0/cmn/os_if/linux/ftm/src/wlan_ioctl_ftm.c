@@ -38,7 +38,7 @@ wlan_process_ftm_ioctl_cmd(struct wlan_objmgr_pdev *pdev, uint8_t *userdata)
 	if (get_user(length, (uint32_t *)userdata) != 0)
 		return QDF_STATUS_E_FAILURE;
 
-	if (length > WLAN_FTM_DATA_MAX_LEN)
+	if (length <= 0 || length > WLAN_FTM_DATA_MAX_LEN) /* COS17_R3_OSIF_FTM_IOCTL_FIX */
 		return QDF_STATUS_E_FAILURE;
 
 	buffer = qdf_mem_malloc(length);
@@ -69,9 +69,10 @@ wlan_process_ftm_ioctl_rsp(struct wlan_objmgr_pdev *pdev, uint8_t *userdata)
 		return QDF_STATUS_E_NOMEM;
 
 	error = ucfg_wlan_ftm_testmode_rsp(pdev, buffer);
-	if (!error)
-		error = copy_to_user((userdata - sizeof(int)), buffer, length);
-	else
+	if (!error) {
+		if (copy_to_user((userdata - sizeof(int)), buffer, length))
+			error = QDF_STATUS_E_FAULT;
+	} else
 		error = QDF_STATUS_E_AGAIN;
 
 	qdf_mem_free(buffer);
@@ -90,7 +91,7 @@ wlan_ioctl_ftm_testmode_cmd(struct wlan_objmgr_pdev *pdev, int cmd,
 			WLAN_UMAC_COMP_FTM);
 	if (!ftm_pdev_obj) {
 		ftm_err("Failed to get ftm pdev component");
-		return QDF_STATUS_E_FAILURE;
+		return qdf_status_to_os_return(QDF_STATUS_E_FAILURE);
 	}
 
 	ftm_pdev_obj->cmd_type = WIFI_FTM_CMD_IOCTL;
