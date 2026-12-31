@@ -298,8 +298,9 @@ static void reg_program_config_vars(struct hdd_context *hdd_ctx,
 	uint32_t band_capability = 0, scan_11d_interval = 0;
 	bool indoor_chan_enabled = false;
 	uint32_t restart_beaconing = 0;
-	uint8_t enable_srd_chan;
-	bool enable_5dot9_ghz_chan;
+	/* COS17_R7_W1_REGULATORY_FIX */
+	uint8_t enable_srd_chan = 0;
+	bool enable_5dot9_ghz_chan = false;
 	QDF_STATUS status;
 	bool country_priority = 0;
 	bool value = false;
@@ -725,7 +726,7 @@ void hdd_modify_indoor_channel_state_flags(
 	struct regulatory_channel *cds_chan,
 	enum channel_enum chan_enum, int chan_num, bool disable)
 {
-	bool indoor_support;
+	bool indoor_support = false;
 
 	ucfg_mlme_get_indoor_channel_support(hdd_ctx->psoc, &indoor_support);
 
@@ -1539,8 +1540,9 @@ void hdd_send_wiphy_regd_sync_event(struct hdd_context *hdd_ctx,
 	}
 
 	reg_rules = &reg_rules_struct;
-	if (!reg_rules->num_of_reg_rules) {
-		hdd_err("no reg rules %d", reg_rules->num_of_reg_rules);
+	if (!reg_rules->num_of_reg_rules ||
+	    reg_rules->num_of_reg_rules > MAX_REG_RULES) {
+		hdd_err("invalid reg rules %d", reg_rules->num_of_reg_rules);
 		return;
 	}
 
@@ -2174,7 +2176,7 @@ sync_chanlist:
 
 int hdd_update_regulatory_config(struct hdd_context *hdd_ctx)
 {
-	struct reg_config_vars config_vars;
+	struct reg_config_vars config_vars = {0};
 
 	reg_program_config_vars(hdd_ctx, &config_vars);
 	ucfg_reg_set_config_vars(hdd_ctx->psoc, config_vars);
@@ -2193,6 +2195,7 @@ int hdd_init_regulatory_update_event(struct hdd_context *hdd_ctx)
 	status = qdf_mutex_create(&hdd_ctx->regulatory_status_lock);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Failed to create regulatory status mutex");
+		qdf_event_destroy(&hdd_ctx->regulatory_update_event);
 		goto failure;
 	}
 	hdd_ctx->is_regulatory_update_in_progress = false;
