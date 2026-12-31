@@ -93,14 +93,19 @@ static int mux_div_determine_rate(struct clk_hw *hw,
 	unsigned long actual_rate, best_rate = 0;
 	unsigned long req_rate = req->rate;
 
-	for (i = 0; i < clk_hw_get_num_parents(hw); i++) {
+	for (i = 0; i < clk_hw_get_num_parents(hw); i++) { /* COS17_R12_W3_MUX_DIV_FIX */
 		struct clk_hw *parent = clk_hw_get_parent_by_index(hw, i);
-		unsigned long parent_rate = clk_hw_get_rate(parent);
+		unsigned long parent_rate;
+
+		if (!parent)
+			continue;
 
 		max_div = BIT(md->hid_width) - 1;
 		for (div = 1; div < max_div; div++) {
 			parent_rate = mult_frac(req_rate, div, 2);
 			parent_rate = clk_hw_round_rate(parent, parent_rate);
+			if (req_rate && !parent_rate)
+				continue;
 			actual_rate = mult_frac(parent_rate, 2, div);
 
 			if (is_better_rate(req_rate, best_rate, actual_rate)) {
@@ -164,9 +169,10 @@ static u8 mux_div_get_parent(struct clk_hw *hw)
 {
 	struct clk_regmap_mux_div *md = to_clk_regmap_mux_div(hw);
 	const char *name = clk_hw_get_name(hw);
-	u32 i, div, src = 0;
+	u32 i, div = 0, src = 0;
 
-	mux_div_get_src_div(md, &src, &div);
+	if (mux_div_get_src_div(md, &src, &div))
+		return 0;
 
 	for (i = 0; i < clk_hw_get_num_parents(hw); i++)
 		if (src == md->parent_map[i])
