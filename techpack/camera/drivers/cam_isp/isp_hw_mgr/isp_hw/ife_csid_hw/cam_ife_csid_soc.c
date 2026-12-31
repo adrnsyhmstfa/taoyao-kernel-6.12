@@ -33,8 +33,9 @@ static int cam_ife_csid_get_dt_properties(struct cam_hw_soc_info *soc_info)
 	}
 
 	soc_private->is_ife_csid_lite = false;
-	if (strnstr(soc_info->compatible, "lite",
-		strlen(soc_info->compatible)) != NULL) {
+	if (soc_info->compatible && /* COS17_R10_W3A_CAM_IFE_CSID_SOC_FIX */
+		strnstr(soc_info->compatible, "lite",
+			strlen(soc_info->compatible)) != NULL) {
 		soc_private->is_ife_csid_lite = true;
 	}
 
@@ -71,7 +72,7 @@ int cam_ife_csid_init_soc_resources(struct cam_hw_soc_info *soc_info,
 
 	rc = cam_ife_csid_get_dt_properties(soc_info);
 	if (rc < 0)
-		return rc;
+		goto free_soc_private;
 
 	/* Need to see if we want post process the clock list */
 
@@ -107,6 +108,7 @@ release_soc:
 	cam_soc_util_release_platform_resource(soc_info);
 free_soc_private:
 	kfree(soc_private);
+	soc_info->soc_private = NULL;
 
 	return rc;
 }
@@ -116,6 +118,9 @@ int cam_ife_csid_deinit_soc_resources(
 {
 	int rc = 0;
 	struct cam_csid_soc_private       *soc_private;
+
+	if (!soc_info)
+		return -EINVAL;
 
 	soc_private = soc_info->soc_private;
 	if (!soc_private) {
@@ -132,6 +137,9 @@ int cam_ife_csid_deinit_soc_resources(
 		CAM_WARN(CAM_ISP,
 			"soc release platform resource fail rc: %d", rc);
 
+	kfree(soc_private);
+	soc_info->soc_private = NULL;
+
 	return rc;
 }
 
@@ -142,6 +150,9 @@ int cam_ife_csid_enable_soc_resources(
 	struct cam_csid_soc_private       *soc_private;
 	struct cam_ahb_vote ahb_vote;
 	struct cam_axi_vote axi_vote = {0};
+
+	if (!soc_info || !soc_info->soc_private)
+		return -EINVAL;
 
 	soc_private = soc_info->soc_private;
 
@@ -192,6 +203,8 @@ int cam_ife_csid_disable_soc_resources(struct cam_hw_soc_info *soc_info)
 		return -EINVAL;
 	}
 	soc_private = soc_info->soc_private;
+	if (!soc_private)
+		return -EINVAL;
 
 	rc = cam_soc_util_disable_platform_resource(soc_info, true, true);
 	if (rc)
@@ -219,6 +232,8 @@ int cam_ife_csid_enable_ife_force_clock_on(struct cam_hw_soc_info  *soc_info,
 	}
 
 	soc_private = soc_info->soc_private;
+	if (!soc_private)
+		return -EINVAL;
 	cpass_ife_force_clk_offset =
 		cpas_ife_base_offset + (0x4 * soc_info->index);
 	rc = cam_cpas_reg_write(soc_private->cpas_handle, CAM_CPAS_REG_CPASTOP,
@@ -247,6 +262,8 @@ int cam_ife_csid_disable_ife_force_clock_on(struct cam_hw_soc_info *soc_info,
 	}
 
 	soc_private = soc_info->soc_private;
+	if (!soc_private)
+		return -EINVAL;
 	cpass_ife_force_clk_offset =
 		cpas_ife_base_offset + (0x4 * soc_info->index);
 	rc = cam_cpas_reg_write(soc_private->cpas_handle, CAM_CPAS_REG_CPASTOP,
