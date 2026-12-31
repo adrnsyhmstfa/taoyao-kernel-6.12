@@ -109,6 +109,10 @@ int incfs_realloc_mount_info(struct mount_info *mi,
 		 * the buffer size anyway.
 		 */
 		if (options->read_log_pages > 0) {
+			/* COS17_R13_W3_DMGMT_REALLOC_FIX */
+			if (options->read_log_pages >
+			    KMALLOC_MAX_SIZE / PAGE_SIZE)
+				return -ENOMEM;
 			new_buffer_size = PAGE_SIZE * options->read_log_pages;
 			new_buffer = kzalloc(new_buffer_size, GFP_NOFS);
 			if (!new_buffer)
@@ -307,6 +311,13 @@ struct data_file *incfs_open_data_file(struct mount_info *mi, struct file *bf)
 	if (error)
 		goto out;
 
+	/* COS17_R13_W3_DMGMT_SIZE_OVF_FIX */
+	if (size > (u64)mi->mi_sb->s_maxbytes ||
+	    (size > 0 && (size - 1) / INCFS_DATA_FILE_BLOCK_SIZE >= INT_MAX)) {
+		error = -EFBIG;
+		goto out;
+	}
+
 	df->df_size = size;
 	if (size > 0)
 		df->df_data_block_count = get_blocks_count_for_size(size);
@@ -378,6 +389,10 @@ int make_inode_ready_for_data_ops(struct mount_info *mi,
 	struct inode_info *node = get_incfs_node(inode);
 	struct data_file *df = NULL;
 	int err = 0;
+
+	/* COS17_R13_W3_DMGMT_READY_NODE_FIX */
+	if (!node)
+		return -EBADF;
 
 	inode_lock(inode);
 	if (S_ISREG(inode->i_mode)) {
@@ -694,12 +709,14 @@ static int validate_hash_tree(struct backing_file_context *bfc, struct file *f,
 	hash_per_block = INCFS_DATA_FILE_BLOCK_SIZE / digest_size;
 	for (lvl = 0; lvl < tree->depth; lvl++) {
 		loff_t lvl_off = tree->hash_level_suboffset[lvl];
+		/* COS17_R13_W3_DMGMT_HASH_TREE_FIX */
+		loff_t byte_off = (loff_t)hash_block_index * digest_size;
 
 		hash_block_offset[lvl] =
-			lvl_off + round_down(hash_block_index * digest_size,
+			lvl_off + round_down(byte_off,
 					     INCFS_DATA_FILE_BLOCK_SIZE);
-		hash_offset_in_block[lvl] = hash_block_index * digest_size %
-					    INCFS_DATA_FILE_BLOCK_SIZE;
+		hash_offset_in_block[lvl] =
+			(size_t)byte_off % INCFS_DATA_FILE_BLOCK_SIZE;
 		hash_block_index /= hash_per_block;
 	}
 
@@ -765,6 +782,7 @@ static int validate_hash_tree(struct backing_file_context *bfc, struct file *f,
 
 			memcpy(addr, buf, INCFS_DATA_FILE_BLOCK_SIZE);
 			kunmap_atomic(addr);
+			smp_wmb();
 			SetPageChecked(page);
 			SetPageUptodate(page);
 			unlock_page(page);
@@ -1316,8 +1334,9 @@ ssize_t incfs_read_data_file_block(struct mem_range dst, struct file *f,
 		}
 	}
 
-	if (result > 0) {
-		int err = validate_hash_tree(bfc, f, index, dst, tmp.data);
+	if (result >= 0) {
+		int err = validate_hash_tree(bfc, f, index,
+					     range(dst.data, result), tmp.data);
 
 		if (err < 0)
 			result = err;
@@ -1500,10 +1519,14 @@ int incfs_process_new_hash_block(struct data_file *df,
 	if (!hash_tree || !sig || sig->hash_offset == 0)
 		return -ENOTSUPP;
 
+	/* COS17_R13_W3_DMGMT_NEW_HASH_FIX */
+	if (block->data_len > INCFS_DATA_FILE_BLOCK_SIZE)
+		return -EINVAL;
+
 	hash_area_base = sig->hash_offset;
 	hash_area_size = sig->hash_size;
-	if (hash_area_size < block->block_index * INCFS_DATA_FILE_BLOCK_SIZE
-				+ block->data_len) {
+	if ((u64)block->block_index * INCFS_DATA_FILE_BLOCK_SIZE +
+	    block->data_len > (u64)hash_area_size) {
 		/* Hash block goes beyond dedicated hash area of this file. */
 		return -ERANGE;
 	}
@@ -1532,7 +1555,12 @@ static int process_blockmap_md(struct incfs_blockmap *bm,
 	if (!df)
 		return -EFAULT;
 
-	if (df->df_data_block_count > block_count)
+	/* COS17_R13_W3_DMGMT_BM_MD_FIX */
+	if (block_count > INT_MAX ||
+	    (u32)df->df_data_block_count > block_count ||
+	    base_off < 0 ||
+	    (block_count > 0 &&
+	     base_off < (loff_t)sizeof(struct incfs_file_header)))
 		return -EBADMSG;
 
 	df->df_total_block_count = block_count;
@@ -1560,10 +1588,34 @@ static int process_file_signature_md(struct incfs_file_signature *sg,
 		goto out;
 	}
 
+	/* COS17_R13_W3_DMGMT_SIG_MD_FIX */
+	if (df->df_hash_tree || df->df_signature) {
+		error = -EBADMSG;
+		goto out;
+	}
+
 	signature->hash_offset = le64_to_cpu(sg->sg_hash_tree_offset);
 	signature->hash_size = le32_to_cpu(sg->sg_hash_tree_size);
 	signature->sig_offset = le64_to_cpu(sg->sg_sig_offset);
 	signature->sig_size = le32_to_cpu(sg->sg_sig_size);
+
+	if (signature->sig_size == 0 ||
+	    signature->sig_size > INCFS_MAX_SIGNATURE_SIZE ||
+	    signature->sig_offset < sizeof(struct incfs_file_header) ||
+	    signature->sig_offset > (u64)handler->md_record_offset ||
+	    signature->sig_size >
+		(u64)handler->md_record_offset - signature->sig_offset) {
+		error = -EINVAL;
+		goto out;
+	}
+	if (signature->hash_size > 0 &&
+	    (signature->hash_offset < sizeof(struct incfs_file_header) ||
+	     signature->hash_offset > (u64)handler->md_record_offset ||
+	     signature->hash_size >
+		(u64)handler->md_record_offset - signature->hash_offset)) {
+		error = -EINVAL;
+		goto out;
+	}
 
 	buf = kzalloc(signature->sig_size, GFP_NOFS);
 	if (!buf) {
