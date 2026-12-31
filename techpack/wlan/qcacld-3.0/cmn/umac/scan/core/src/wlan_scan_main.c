@@ -41,9 +41,10 @@ QDF_STATUS wlan_scan_psoc_created_notification(struct wlan_objmgr_psoc *psoc,
 	status = wlan_objmgr_psoc_component_obj_attach(psoc,
 		WLAN_UMAC_COMP_SCAN, (void *)scan_obj,
 		QDF_STATUS_SUCCESS);
-	if (QDF_IS_STATUS_ERROR(status))
+	if (QDF_IS_STATUS_ERROR(status)) { /* COS17_R3_SCAN_MAIN_LEAK_FIX */
 		scm_err("Failed to attach psoc scan component");
-	else
+		qdf_mem_free(scan_obj);
+	} else
 		scm_debug("Scan object attach to psoc successful");
 
 	return status;
