@@ -90,6 +90,11 @@ static int cam_top_tpg_ver1_reserve(
 		return -EINVAL;
 	}
 
+	if (!reserv->in_port[0]) { /* COS17_R10_W3A_CAM_TOP_TPG_VER1_FIX */
+		mutex_unlock(&tpg_hw->hw_info->hw_mutex);
+		return -EINVAL;
+	}
+
 	if ((reserv->in_port[0]->vc > 0xF) ||
 		(reserv->in_port[0]->lane_num <= 0 ||
 		reserv->in_port[0]->lane_num > 4) ||
@@ -119,10 +124,16 @@ static int cam_top_tpg_ver1_reserve(
 	tpg_data->pix_pattern = reserv->in_port[0]->pix_pattern;
 	tpg_data->dt_cfg[0].data_type = reserv->in_port[0]->dt;
 	tpg_data->dt_cfg[0].frame_height = reserv->in_port[0]->height;
-	if (reserv->in_port[0]->usage_type)
+	if (reserv->in_port[0]->usage_type) {
+		if (reserv->in_port[0]->right_end <
+			reserv->in_port[0]->left_start) {
+			rc = -EINVAL;
+			goto error;
+		}
 		tpg_data->dt_cfg[0].frame_width =
 			((reserv->in_port[0]->right_end -
 				reserv->in_port[0]->left_start) + 1);
+	}
 	else
 		tpg_data->dt_cfg[0].frame_width =
 			reserv->in_port[0]->left_width;
@@ -148,6 +159,10 @@ static int cam_top_tpg_ver1_reserve(
 		goto end;
 
 	for (i = 1; i < reserv->num_inport; i++) {
+		if (!reserv->in_port[i]) {
+			rc = -EINVAL;
+			goto error;
+		}
 		if ((tpg_data->vc_num[0] != reserv->in_port[i]->vc) ||
 			(tpg_data->phy_sel != reserv->in_port[i]->lane_type) ||
 			(tpg_data->num_active_lanes !=
@@ -229,6 +244,12 @@ static int cam_top_tpg_ver1_start(
 	}
 	cam_io_w_mb(0x12345678, soc_info->reg_map[0].mem_base +
 		tpg_reg->tpg_lfsr_seed);
+
+	if (!tpg_data || !tpg_data->num_active_dts ||
+		tpg_data->num_active_dts > CAM_TOP_TPG_MAX_SUPPORTED_DT) {
+		rc = -EINVAL;
+		goto end;
+	}
 
 	for (i = 0; i < tpg_data->num_active_dts; i++) {
 		val = (((tpg_data->dt_cfg[i].frame_width & 0xFFFF) << 16) |
