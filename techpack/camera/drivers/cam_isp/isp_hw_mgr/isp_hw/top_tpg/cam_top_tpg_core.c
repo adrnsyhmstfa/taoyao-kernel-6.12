@@ -84,7 +84,8 @@ static int cam_top_tpg_release(void *hw_priv,
 
 	tpg_res->res_state = CAM_ISP_RESOURCE_STATE_AVAILABLE;
 	tpg_data = (struct cam_top_tpg_cfg *)tpg_res->res_priv;
-	memset(tpg_data, 0, sizeof(struct cam_top_tpg_cfg));
+	if (tpg_data) /* COS17_R10_W3A_CAM_TOP_TPG_CORE_FIX */
+		memset(tpg_data, 0, sizeof(struct cam_top_tpg_cfg));
 
 end:
 	mutex_unlock(&tpg_hw->hw_info->hw_mutex);
@@ -140,6 +141,11 @@ static int cam_top_tpg_init_hw(void *hw_priv,
 
 	rc = cam_soc_util_get_clk_level(soc_info, tpg_hw->clk_rate,
 		soc_info->src_clk_idx, &clk_lvl);
+	if (rc) {
+		CAM_ERR(CAM_ISP, "TPG:%d get clk level failed rc=%d",
+			tpg_hw->hw_intf->hw_idx, rc);
+		goto err;
+	}
 	CAM_DBG(CAM_ISP, "TPG phy clock level %u", clk_lvl);
 
 	rc = cam_top_tpg_enable_soc_resources(soc_info, clk_lvl);
@@ -261,6 +267,9 @@ irqreturn_t cam_top_tpg_irq(int irq_num, void *data)
 
 
 	tpg_hw = (struct cam_top_tpg_hw *) data;
+	if (!tpg_hw->hw_info || !tpg_hw->tpg_info ||
+		!tpg_hw->tpg_info->tpg_reg)
+		return IRQ_HANDLED;
 	CAM_DBG(CAM_ISP, "CPHY TPG %d IRQ Handling", tpg_hw->hw_intf->hw_idx);
 
 	soc_info = &tpg_hw->hw_info->soc_info;
@@ -312,9 +321,13 @@ static int cam_top_tpg_process_cmd(void *hw_priv,
 
 	switch (cmd_type) {
 	case CAM_ISP_HW_CMD_TPG_PHY_CLOCK_UPDATE:
+		if (arg_size != sizeof(struct cam_top_tpg_clock_update_args))
+			return -EINVAL;
 		rc = cam_top_tpg_set_phy_clock(tpg_hw, cmd_args);
 		break;
 	case CAM_ISP_HW_CMD_TPG_SET_PATTERN:
+		if (arg_size != sizeof(uint32_t))
+			return -EINVAL;
 		rc = cam_top_tpg_set_top_tpg_pattern(tpg_hw, cmd_args);
 		break;
 	default:
@@ -324,7 +337,7 @@ static int cam_top_tpg_process_cmd(void *hw_priv,
 		break;
 	}
 
-	return 0;
+	return rc;
 }
 
 int cam_top_tpg_probe_init(struct cam_hw_intf  *tpg_hw_intf,
@@ -385,15 +398,15 @@ int cam_top_tpg_probe_init(struct cam_hw_intf  *tpg_hw_intf,
 	tpg_hw->tpg_res.hw_intf = tpg_hw->hw_intf;
 	tpg_data = kzalloc(sizeof(*tpg_data), GFP_KERNEL);
 	if (!tpg_data) {
+		cam_top_tpg_deinit_soc_resources(&tpg_hw->hw_info->soc_info);
 		rc = -ENOMEM;
 		goto err;
 	}
 	tpg_hw->tpg_res.res_priv = tpg_data;
 
-	cam_top_tpg_enable_soc_resources(&tpg_hw->hw_info->soc_info,
-		CAM_SVS_VOTE);
-
-	cam_top_tpg_disable_soc_resources(&tpg_hw->hw_info->soc_info);
+	if (!cam_top_tpg_enable_soc_resources(&tpg_hw->hw_info->soc_info,
+		CAM_SVS_VOTE))
+		cam_top_tpg_disable_soc_resources(&tpg_hw->hw_info->soc_info);
 
 err:
 	return rc;
@@ -410,7 +423,9 @@ int cam_top_tpg_deinit(struct cam_top_tpg_hw *top_tpg_hw)
 
 	/* release the privdate data memory from resources */
 	kfree(top_tpg_hw->tpg_res.res_priv);
-	cam_top_tpg_deinit_soc_resources(&top_tpg_hw->hw_info->soc_info);
+	top_tpg_hw->tpg_res.res_priv = NULL;
+	if (top_tpg_hw->hw_info)
+		cam_top_tpg_deinit_soc_resources(&top_tpg_hw->hw_info->soc_info);
 
 	return 0;
 }
