@@ -256,7 +256,8 @@ static void limits_isens_qref_init(struct platform_device *pdev,
 	hw->isens_reg[idx] = devm_regulator_get(&pdev->dev, reg_name);
 	if (IS_ERR_OR_NULL(hw->isens_reg[idx])) {
 		pr_err("Regulator:isens_vref init error:%ld\n",
-			PTR_ERR(hw->isens_reg[idx]));
+			hw->isens_reg[idx] ? PTR_ERR(hw->isens_reg[idx]) : -ENODEV);
+		hw->isens_reg[idx] = NULL;
 		return;
 	}
 	ret = regulator_set_voltage(hw->isens_reg[idx], settings[0],
@@ -293,13 +294,13 @@ lmh_freq_limit_show(struct device *dev, struct device_attribute *devattr,
 						struct limits_dcvs_hw,
 						lmh_freq_attr);
 
-	return scnprintf(buf, PAGE_SIZE, "%lu\n", hw->hw_freq_limit);
+	return scnprintf(buf, PAGE_SIZE, "%lu\n", READ_ONCE(hw->hw_freq_limit));
 }
 
 static int limits_dcvs_probe(struct platform_device *pdev)
 {
 	int ret;
-	int affinity = -1;
+	u32 affinity = 0;
 	struct limits_dcvs_hw *hw;
 	struct device_node *dn = pdev->dev.of_node;
 	struct device_node *cpu_node, *lmh_node;
@@ -346,6 +347,8 @@ static int limits_dcvs_probe(struct platform_device *pdev)
 	cpumask_copy(&hw->core_map, &mask);
 	hw->cdev_registered = 0;
 	for_each_cpu(cpu, &hw->core_map) {
+		if (idx >= NR_CPUS)
+			break;
 		hw->cdev_data[idx].cdev = NULL;
 		hw->cdev_data[idx].max_freq = U32_MAX;
 		hw->max_freq[idx] = U32_MAX;
@@ -379,7 +382,7 @@ static int limits_dcvs_probe(struct platform_device *pdev)
 	request_reg = be32_to_cpu(addr[0]) + LIMITS_CLUSTER_REQ_OFFSET;
 
 	hw->hw_freq_limit = U32_MAX;
-	snprintf(hw->sensor_name, sizeof(hw->sensor_name), "limits_sensor-%02d",
+	scnprintf(hw->sensor_name, sizeof(hw->sensor_name), "limits_sensor-%02u",
 			affinity);
 
 	mutex_init(&hw->access_lock);
@@ -414,7 +417,11 @@ static int limits_dcvs_probe(struct platform_device *pdev)
 	hw->lmh_freq_attr.attr.name = "lmh_freq_limit";
 	hw->lmh_freq_attr.show = lmh_freq_limit_show;
 	hw->lmh_freq_attr.attr.mode = 0444;
-	device_create_file(&pdev->dev, &hw->lmh_freq_attr);
+	ret = device_create_file(&pdev->dev, &hw->lmh_freq_attr);
+	if (ret) {
+		pr_err("Failed to create lmh_freq_limit sysfs err:%d\n", ret);
+		ret = 0;
+	}
 
 probe_exit:
 	mutex_lock(&lmh_dcvs_list_access);
