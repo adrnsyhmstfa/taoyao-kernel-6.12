@@ -696,6 +696,9 @@ static vm_fault_t kgsl_contiguous_vmfault(struct kgsl_memdesc *memdesc,
 	offset = ((unsigned long) vmf->address - vma->vm_start) >>
 		PAGE_SHIFT;
 
+	if (offset >= (memdesc->size >> PAGE_SHIFT))
+		return VM_FAULT_SIGBUS;
+
 	pfn = (memdesc->physaddr >> PAGE_SHIFT) + offset;
 	return vmf_insert_pfn(vma, vmf->address, pfn);
 }
@@ -884,8 +887,8 @@ kgsl_sharedmem_readl(const struct kgsl_memdesc *memdesc,
 	if (offsetbytes % sizeof(uint32_t) != 0)
 		return -EINVAL;
 
-	WARN_ON(offsetbytes > (memdesc->size - sizeof(uint32_t)));
-	if (offsetbytes > (memdesc->size - sizeof(uint32_t)))
+	if (WARN_ON(memdesc->size < sizeof(uint32_t) ||
+			offsetbytes > (memdesc->size - sizeof(uint32_t))))
 		return -ERANGE;
 
 	/*
@@ -910,7 +913,8 @@ kgsl_sharedmem_writel(const struct kgsl_memdesc *memdesc,
 	if (WARN_ON(!IS_ALIGNED(offsetbytes, sizeof(u32))))
 		return;
 
-	if (WARN_ON(offsetbytes > (memdesc->size - sizeof(u32))))
+	if (WARN_ON(memdesc->size < sizeof(u32) ||
+			offsetbytes > (memdesc->size - sizeof(u32))))
 		return;
 
 	*((u32 *) (memdesc->hostptr + offsetbytes)) = src;
@@ -934,8 +938,8 @@ kgsl_sharedmem_readq(const struct kgsl_memdesc *memdesc,
 	if (offsetbytes % sizeof(uint32_t) != 0)
 		return -EINVAL;
 
-	WARN_ON(offsetbytes > (memdesc->size - sizeof(uint32_t)));
-	if (offsetbytes > (memdesc->size - sizeof(uint32_t)))
+	if (WARN_ON(memdesc->size < sizeof(uint64_t) ||
+			offsetbytes > (memdesc->size - sizeof(uint64_t))))
 		return -ERANGE;
 
 	/*
@@ -960,7 +964,8 @@ kgsl_sharedmem_writeq(const struct kgsl_memdesc *memdesc,
 	if (WARN_ON(!IS_ALIGNED(offsetbytes, sizeof(u64))))
 		return;
 
-	if (WARN_ON(offsetbytes > (memdesc->size - sizeof(u64))))
+	if (WARN_ON(memdesc->size < sizeof(u64) ||
+			offsetbytes > (memdesc->size - sizeof(u64))))
 		return;
 
 	*((u64 *) (memdesc->hostptr + offsetbytes)) = src;
@@ -2022,8 +2027,13 @@ static int _kgsl_alloc_contiguous(struct device *dev,
 	memdesc->attrs = attrs;
 
 	ret = kgsl_memdesc_sg_dma(memdesc, phys, size);
-	if (ret)
+	if (ret) {
 		dma_free_attrs(dev, (size_t) size, ptr, phys, attrs);
+		memdesc->hostptr = NULL;
+		memdesc->size = 0;
+		memdesc->physaddr = 0;
+		memdesc->gpuaddr = 0;
+	}
 
 	return ret;
 }
