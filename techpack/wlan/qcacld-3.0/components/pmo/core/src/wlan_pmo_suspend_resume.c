@@ -214,13 +214,15 @@ static void pmo_configure_vdev_suspend_params(
 
 	non_wow_inactivity_time = PMO_PS_DATA_INACTIVITY_TIMEOUT;
 	wow_inactivity_time = psoc_cfg->wow_data_inactivity_timeout;
+	/* COS17_R7_W5_PMO_SUSPEND_RESUME_FIX */
 	/*
 	 * To keep ito repeat count same in wow mode as in non wow mode,
 	 * modulating ito repeat count value.
 	 */
-	ito_repeat_count_value = (non_wow_inactivity_time /
-				  wow_inactivity_time) *
-					psoc_cfg->ito_repeat_count;
+	if (wow_inactivity_time)
+		ito_repeat_count_value = (non_wow_inactivity_time /
+					  wow_inactivity_time) *
+						psoc_cfg->ito_repeat_count;
 	if (ito_repeat_count_value)
 		ret = pmo_tgt_send_vdev_sta_ps_param(vdev,
 					pmo_sta_ps_param_ito_repeat_count,
@@ -1781,7 +1783,7 @@ QDF_STATUS pmo_core_config_listen_interval(struct wlan_objmgr_vdev *vdev,
 	uint32_t listen_interval;
 	struct pmo_vdev_priv_obj *vdev_ctx;
 	struct pmo_psoc_priv_obj *psoc_ctx;
-	struct wlan_objmgr_psoc *psoc = wlan_vdev_get_psoc(vdev);
+	struct wlan_objmgr_psoc *psoc;
 
 	pmo_enter();
 
@@ -1789,6 +1791,7 @@ QDF_STATUS pmo_core_config_listen_interval(struct wlan_objmgr_vdev *vdev,
 	if (QDF_IS_STATUS_ERROR(status))
 		goto out;
 
+	psoc = wlan_vdev_get_psoc(vdev);
 	vdev_ctx = pmo_vdev_get_priv(vdev);
 	vdev_id =  pmo_vdev_get_id(vdev);
 
@@ -1859,6 +1862,11 @@ pmo_core_enable_igmp_offload(struct wlan_objmgr_vdev *vdev,
 	enum QDF_OPMODE op_mode;
 	struct pmo_vdev_priv_obj *vdev_ctx;
 	uint32_t version_support;
+
+	if (!vdev || !pmo_igmp_req) {
+		pmo_err("vdev or pmo_igmp_req is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
 
 	if (wlan_vdev_is_up(vdev) != QDF_STATUS_SUCCESS)
 		return QDF_STATUS_E_INVAL;
