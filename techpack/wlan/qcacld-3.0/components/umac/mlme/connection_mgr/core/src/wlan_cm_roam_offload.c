@@ -158,11 +158,12 @@ cm_roam_scan_bmiss_timeout(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 	params->bmiss_timeout_onsleep = bmiss_timeout;
 }
 
+/* COS17_R7_W6_CM_ROAM_OFFLOAD_FIX */
 QDF_STATUS
 cm_roam_fill_rssi_change_params(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 				struct wlan_roam_rssi_change_params *params)
 {
-	struct cm_roam_values_copy temp;
+	struct cm_roam_values_copy temp = {0};
 	struct wlan_objmgr_vdev *vdev;
 	struct rso_config *rso_cfg;
 	enum roam_cfg_param reason;
@@ -1174,6 +1175,11 @@ cm_roam_scan_offload_add_fils_params(struct wlan_objmgr_psoc *psoc,
 	fils_roam_config->rrk_length = fils_info->r_rk_length;
 	fils_roam_config->realm_len = fils_info->key_nai_length -
 				fils_roam_config->username_length - 1;
+	if (fils_roam_config->realm_len > sizeof(fils_roam_config->realm)) {
+		mlme_err("Fils info len error: realm len %u",
+			 fils_roam_config->realm_len);
+		return QDF_STATUS_E_INVAL;
+	}
 	qdf_mem_copy(fils_roam_config->realm,
 		     (fils_info->keyname_nai +
 		     fils_roam_config->username_length + 1),
@@ -1196,6 +1202,16 @@ cm_roam_scan_offload_add_fils_params(struct wlan_objmgr_psoc *psoc,
 					     fils_info->r_rk_length,
 					     fils_info->rik,
 					     &fils_info->rik_length);
+	if (QDF_IS_STATUS_ERROR(status))
+		return status;
+
+	if (fils_info->rik_length > sizeof(fils_roam_config->rik) ||
+	    fils_info->fils_ft_len > sizeof(fils_roam_config->fils_ft)) {
+		mlme_err("Fils info len error: rik len %u fils_ft len %u",
+			 fils_info->rik_length, fils_info->fils_ft_len);
+		return QDF_STATUS_E_INVAL;
+	}
+
 	qdf_mem_copy(fils_roam_config->rik, fils_info->rik,
 		     fils_info->rik_length);
 	fils_roam_config->rik_length = fils_info->rik_length;
@@ -4679,7 +4695,7 @@ cm_roam_switch_to_init(struct wlan_objmgr_pdev *pdev,
 	enum roam_offload_state cur_state;
 	uint8_t temp_vdev_id, roam_enabled_vdev_id;
 	uint32_t roaming_bitmap;
-	bool dual_sta_roam_active, usr_disabled_roaming;
+	bool dual_sta_roam_active, usr_disabled_roaming = false;
 	bool sta_concurrency_is_with_different_mac;
 	QDF_STATUS status;
 	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
