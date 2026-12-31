@@ -173,9 +173,10 @@ static bool lim_create_non_ap_timers(struct mac_context *mac)
  * @return : status of operation
  */
 
+/* COS17_R7_W3_LIM_TIMER_UTILS_FIX */
 uint32_t lim_create_timers(struct mac_context *mac)
 {
-	uint32_t cfgValue, i = 0;
+	uint32_t cfgValue, i = 0, cnf_timers_created = 0;
 
 	pe_debug("Creating Timers used by LIM module in Role: %d",
 	       mac->lim.gLimSystemRole);
@@ -199,6 +200,7 @@ uint32_t lim_create_timers(struct mac_context *mac)
 			pe_err("Cannot create CNF wait timer");
 			goto err_timer;
 		}
+		cnf_timers_created++;
 	}
 
 	/* Alloc and init table for the preAuth timer list */
@@ -214,7 +216,7 @@ uint32_t lim_create_timers(struct mac_context *mac)
 		mac->lim.gLimPreAuthTimerTable.pTable[i] =
 					qdf_mem_malloc(sizeof(tLimPreAuthNode));
 		if (!mac->lim.gLimPreAuthTimerTable.pTable[i]) {
-			mac->lim.gLimPreAuthTimerTable.numEntry = 0;
+			mac->lim.gLimPreAuthTimerTable.numEntry = i;
 			goto err_timer;
 		}
 	}
@@ -272,8 +274,9 @@ err_timer:
 	tx_timer_delete(&mac->lim.lim_timers.gLimDeauthAckTimer);
 	tx_timer_delete(&mac->lim.lim_timers.gLimDisassocAckTimer);
 	tx_timer_delete(&mac->lim.lim_timers.gLimUpdateOlbcCacheTimer);
-	while (((int32_t)-- i) >= 0) {
-		tx_timer_delete(&mac->lim.lim_timers.gpLimCnfWaitTimer[i]);
+	if (mac->lim.lim_timers.gpLimCnfWaitTimer) {
+		for (i = 0; i < cnf_timers_created; i++)
+			tx_timer_delete(&mac->lim.lim_timers.gpLimCnfWaitTimer[i]);
 	}
 	tx_timer_delete(&mac->lim.lim_timers.gLimAuthFailureTimer);
 	tx_timer_delete(&mac->lim.lim_timers.gLimAddtsRspTimer);
