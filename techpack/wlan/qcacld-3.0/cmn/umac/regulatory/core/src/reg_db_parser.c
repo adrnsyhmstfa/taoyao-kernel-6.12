@@ -293,12 +293,19 @@ static inline QDF_STATUS reg_get_reginfo_from_country_code_and_regdmn_pair(
 		reg_info->num_5g_reg_rules =
 			regdomains_5g[dmn_id_5g].num_reg_rules;
 
-		reg_info->reg_rules_2g_ptr = (struct cur_reg_rule *)
+		reg_info->reg_rules_2g_ptr = (struct cur_reg_rule *) /* COS17_R3_REG_DB_PARSER_ALLOC_FIX */
 			qdf_mem_malloc((reg_info->num_2g_reg_rules) *
 					sizeof(struct cur_reg_rule));
+		if (reg_info->num_2g_reg_rules && !reg_info->reg_rules_2g_ptr)
+			return QDF_STATUS_E_NOMEM;
 		reg_info->reg_rules_5g_ptr = (struct cur_reg_rule *)
 			qdf_mem_malloc((reg_info->num_5g_reg_rules) *
 					sizeof(struct cur_reg_rule));
+		if (reg_info->num_5g_reg_rules && !reg_info->reg_rules_5g_ptr) {
+			qdf_mem_free(reg_info->reg_rules_2g_ptr);
+			reg_info->reg_rules_2g_ptr = NULL;
+			return QDF_STATUS_E_NOMEM;
+		}
 
 		err = reg_regrules_assign(dmn_id_2g, dmn_id_5g,
 				ant_gain_2g, ant_gain_5g, reg_info);
@@ -365,9 +372,16 @@ static inline QDF_STATUS reg_get_reginfo_from_regdmn_pair(
 		reg_info->reg_rules_2g_ptr = (struct cur_reg_rule *)
 			qdf_mem_malloc((reg_info->num_2g_reg_rules) *
 					sizeof(struct cur_reg_rule));
+		if (reg_info->num_2g_reg_rules && !reg_info->reg_rules_2g_ptr)
+			return QDF_STATUS_E_NOMEM;
 		reg_info->reg_rules_5g_ptr = (struct cur_reg_rule *)
 			qdf_mem_malloc((reg_info->num_5g_reg_rules) *
 					sizeof(struct cur_reg_rule));
+		if (reg_info->num_5g_reg_rules && !reg_info->reg_rules_5g_ptr) {
+			qdf_mem_free(reg_info->reg_rules_2g_ptr);
+			reg_info->reg_rules_2g_ptr = NULL;
+			return QDF_STATUS_E_NOMEM;
+		}
 
 		err = reg_regrules_assign(dmn_id_2g, dmn_id_5g,
 			ant_gain_2g, ant_gain_5g, reg_info);
