@@ -25,7 +25,8 @@ static bool clk_branch_in_hwcg_mode(const struct clk_branch *br)
 	if (!br->hwcg_reg)
 		return false;
 
-	regmap_read(br->clkr.regmap, br->hwcg_reg, &val);
+	if (regmap_read(br->clkr.regmap, br->hwcg_reg, &val)) /* COS17_R12_W3_BRANCH_FIX */
+		return false;
 
 	return !!(val & BIT(br->hwcg_bit));
 }
@@ -35,7 +36,8 @@ static bool clk_branch_check_halt(const struct clk_branch *br, bool enabling)
 	bool invert = (br->halt_check == BRANCH_HALT_ENABLE);
 	u32 val;
 
-	regmap_read(br->clkr.regmap, br->halt_reg, &val);
+	if (regmap_read(br->clkr.regmap, br->halt_reg, &val))
+		return false;
 
 	val &= BIT(br->halt_bit);
 	if (invert)
@@ -55,7 +57,8 @@ static bool clk_branch2_check_halt(const struct clk_branch *br, bool enabling)
 	mask = CBCR_NOC_FSM_STATUS;
 	mask |= CBCR_CLK_OFF;
 
-	regmap_read(br->clkr.regmap, br->halt_reg, &val);
+	if (regmap_read(br->clkr.regmap, br->halt_reg, &val))
+		return false;
 
 	if (enabling) {
 		val &= mask;
@@ -236,7 +239,8 @@ static void clk_branch2_list_registers(struct seq_file *f, struct clk_hw *hw)
 {
 	struct clk_branch *br = to_clk_branch(hw);
 	struct clk_regmap *rclk = to_clk_regmap(hw);
-	int size, i, val;
+	int size, i;
+	u32 val = 0;
 
 	static struct clk_register_data data[] = {
 		{"CBCR", 0x0},
@@ -441,13 +445,18 @@ static int clk_branch2_hw_ctl_determine_rate(struct clk_hw *hw,
 		struct clk_rate_request *req)
 {
 	struct clk_hw *clkp;
+	unsigned long rrate;
 
 	clkp = clk_hw_get_parent(hw);
 	if (!clkp)
 		return -EINVAL;
 
+	rrate = clk_hw_round_rate(clkp, req->rate);
+	if (req->rate && !rrate)
+		return -EINVAL;
+
 	req->best_parent_hw = clkp;
-	req->best_parent_rate = clk_round_rate(clkp->clk, req->rate);
+	req->best_parent_rate = rrate;
 
 	return 0;
 }
