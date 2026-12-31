@@ -268,9 +268,11 @@ struct tdls_peer *tdls_add_peer(struct tdls_vdev_priv_obj *vdev_obj,
 	if (!peer)
 		return NULL;
 
+	/* COS17_R7_W5_TDLS_PEER_FIX */
 	soc_obj = wlan_vdev_get_tdls_soc_obj(vdev_obj->vdev);
 	if (!soc_obj) {
 		tdls_err("NULL tdls soc object");
+		qdf_mem_free(peer);
 		return NULL;
 	}
 
