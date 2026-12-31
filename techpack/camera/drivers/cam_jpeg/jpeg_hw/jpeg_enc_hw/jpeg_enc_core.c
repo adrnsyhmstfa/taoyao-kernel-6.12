@@ -315,9 +315,13 @@ int cam_jpeg_enc_reset_hw(void *data,
 
 	rem_jiffies = wait_for_completion_timeout(&jpeg_enc_dev->hw_complete,
 		CAM_JPEG_ENC_RESET_TIMEOUT);
-	if (!rem_jiffies) {
+	if (!rem_jiffies) { /* COS17_R10_W4_JPEG_ENC_CORE_FIX */
 		CAM_ERR(CAM_JPEG, "error Reset Timeout");
+		spin_lock_irqsave(&jpeg_enc_dev->hw_lock, flags);
 		core_info->core_state = CAM_JPEG_ENC_CORE_NOT_READY;
+		spin_unlock_irqrestore(&jpeg_enc_dev->hw_lock, flags);
+		mutex_unlock(&core_info->core_mutex);
+		return -ETIMEDOUT;
 	}
 
 	mutex_unlock(&core_info->core_mutex);
@@ -412,7 +416,11 @@ int cam_jpeg_enc_stop_hw(void *data,
 		CAM_JPEG_ENC_RESET_TIMEOUT);
 	if (!rem_jiffies) {
 		CAM_ERR(CAM_JPEG, "error Reset Timeout");
+		spin_lock_irqsave(&jpeg_enc_dev->hw_lock, flags);
 		core_info->core_state = CAM_JPEG_ENC_CORE_NOT_READY;
+		spin_unlock_irqrestore(&jpeg_enc_dev->hw_lock, flags);
+		mutex_unlock(&core_info->core_mutex);
+		return -ETIMEDOUT;
 	}
 
 	mutex_unlock(&core_info->core_mutex);
@@ -451,6 +459,12 @@ int cam_jpeg_enc_hw_dump(
 
 	spin_unlock(&jpeg_enc_dev->hw_lock);
 
+	if (!dump_args || !dump_args->cpu_addr ||
+		!soc_info->mem_block[0] ||
+		hw_info->reg_dump.end_offset < hw_info->reg_dump.start_offset) {
+		mutex_unlock(&core_info->core_mutex);
+		return -EINVAL;
+	}
 	if (dump_args->buf_len <= dump_args->offset) {
 		CAM_WARN(CAM_JPEG, "dump buffer overshoot %zu %zu",
 			dump_args->buf_len, dump_args->offset);
@@ -458,9 +472,15 @@ int cam_jpeg_enc_hw_dump(
 		return -ENOSPC;
 	}
 
+	num_reg = (hw_info->reg_dump.end_offset -
+		hw_info->reg_dump.start_offset) / 4;
+	if ((num_reg * 4) > soc_info->reg_map[0].size) {
+		mutex_unlock(&core_info->core_mutex);
+		return -EINVAL;
+	}
 	remain_len = dump_args->buf_len - dump_args->offset;
-	min_len =  sizeof(struct cam_jpeg_hw_dump_header) +
-		    soc_info->reg_map[0].size + sizeof(uint32_t);
+	min_len = sizeof(struct cam_jpeg_hw_dump_header) +
+		sizeof(uint32_t) + (num_reg * 2 * sizeof(uint32_t));
 	if (remain_len < min_len) {
 		CAM_WARN(CAM_JPEG, "dump buffer exhaust %zu %u",
 			remain_len, min_len);
@@ -470,14 +490,12 @@ int cam_jpeg_enc_hw_dump(
 
 	dst = (uint8_t *)dump_args->cpu_addr + dump_args->offset;
 	hdr = (struct cam_jpeg_hw_dump_header *)dst;
-	snprintf(hdr->tag, CAM_JPEG_HW_DUMP_TAG_MAX_LEN,
+	scnprintf(hdr->tag, CAM_JPEG_HW_DUMP_TAG_MAX_LEN,
 		"JPEG_REG:");
 	hdr->word_size = sizeof(uint32_t);
 	addr = (uint32_t *)(dst + sizeof(struct cam_jpeg_hw_dump_header));
 	start = addr;
 	*addr++ = soc_info->index;
-	num_reg = (hw_info->reg_dump.end_offset -
-		hw_info->reg_dump.start_offset)/4;
 	reg_start_offset = hw_info->reg_dump.start_offset;
 	for (i = 0; i < num_reg; i++) {
 		*addr++ = soc_info->mem_block[0]->start +
@@ -485,10 +503,10 @@ int cam_jpeg_enc_hw_dump(
 		*addr++ = cam_io_r(soc_info->reg_map[0].mem_base + (i*4));
 	}
 
-	mutex_unlock(&core_info->core_mutex);
 	hdr->size = hdr->word_size * (addr - start);
 	dump_args->offset += hdr->size +
 		sizeof(struct cam_jpeg_hw_dump_header);
+	mutex_unlock(&core_info->core_mutex);
 	CAM_DBG(CAM_JPEG, "offset %zu", dump_args->offset);
 
 	return 0;
@@ -522,6 +540,9 @@ int cam_jpeg_enc_dump_camnoc_misr_val(struct cam_jpeg_enc_device_hw_info *hw_inf
 	val = cam_io_r_mb(enc_mem_base + hw_info->reg_offset.core_cfg);
 	index = (val >> hw_info->int_status.scale_enable_shift) &
 		hw_info->int_status.scale_enable;
+	if (index >= CAM_JPEG_CAMNOC_MISR_VAL_ROW ||
+		hw_info->camnoc_misr_sigdata > CAM_JPEG_CAMNOC_MISR_VAL_COL)
+		return -EINVAL;
 	CAM_DBG(CAM_JPEG, "index %d", index);
 
 	for (i = 0; i < hw_info->camnoc_misr_sigdata; i++) {
@@ -586,6 +607,10 @@ int cam_jpeg_enc_dump_hw_misr_val(struct cam_jpeg_enc_device_hw_info *hw_info,
 	val = cam_io_r_mb(enc_mem_base + hw_info->reg_offset.core_cfg);
 	index = (val >> hw_info->int_status.scale_enable_shift) &
 		hw_info->int_status.scale_enable;
+	if (index >= CAM_JPEG_CAMNOC_MISR_VAL_ROW ||
+		hw_info->max_misr > CAM_JPEG_ENC_MISR_VAL_NUM ||
+		hw_info->max_misr_rd > CAM_JPEG_CAMNOC_MISR_VAL_COL)
+		return -EINVAL;
 	CAM_DBG(CAM_JPEG, "index %d", index);
 
 	for (i = 0; i < hw_info->max_misr; i++) {
@@ -711,11 +736,13 @@ int cam_jpeg_enc_process_cmd(void *device_priv, uint32_t cmd_type,
 	case CAM_JPEG_CMD_SET_IRQ_CB:
 	{
 		struct cam_jpeg_set_irq_cb *irq_cb = cmd_args;
+		unsigned long flags;
 
 		if (!cmd_args) {
 			CAM_ERR(CAM_JPEG, "cmd args NULL");
 			return -EINVAL;
 		}
+		spin_lock_irqsave(&jpeg_enc_dev->hw_lock, flags);
 		if (irq_cb->b_set_cb) {
 			core_info->irq_cb.jpeg_hw_mgr_cb =
 				irq_cb->jpeg_hw_mgr_cb;
@@ -724,6 +751,7 @@ int cam_jpeg_enc_process_cmd(void *device_priv, uint32_t cmd_type,
 			core_info->irq_cb.jpeg_hw_mgr_cb = NULL;
 			core_info->irq_cb.data = NULL;
 		}
+		spin_unlock_irqrestore(&jpeg_enc_dev->hw_lock, flags);
 		rc = 0;
 		break;
 	}
