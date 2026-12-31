@@ -66,9 +66,11 @@ int hdd_update_cds_config_ftm(struct hdd_context *hdd_ctx)
 	if (!cds_cfg)
 		return -ENOMEM;
 
+	/* COS17_R7_W1_HDD_FTM_FIX */
 	status = ucfg_mlme_get_self_recovery(hdd_ctx->psoc, &self_recovery);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Failed to get self recovery ini config");
+		qdf_mem_free(cds_cfg);
 		return -EIO;
 	}
 
