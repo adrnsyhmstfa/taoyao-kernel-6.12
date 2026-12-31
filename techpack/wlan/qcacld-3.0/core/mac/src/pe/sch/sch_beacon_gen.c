@@ -547,10 +547,13 @@ sch_append_addn_ie(struct mac_context *mac_ctx, struct pe_session *session,
 
 	qdf_mem_copy(&add_ie[0], addn_ie, addn_ielen);
 
+	/* COS17_R7_W3_SCH_BCN_GEN_FIX */
 	if (status == QDF_STATUS_SUCCESS &&
 	    ext_p2p_ie[0] == WLAN_ELEMID_VENDOR &&
+	    ext_p2p_ie[1] >= SIR_MAC_P2P_OUI_SIZE &&
 	    !qdf_mem_cmp(&ext_p2p_ie[2], SIR_MAC_P2P_OUI,
-			 SIR_MAC_P2P_OUI_SIZE)) {
+			 SIR_MAC_P2P_OUI_SIZE) &&
+	    (uint32_t)addn_ielen + ext_p2p_ie[1] + 2 <= sizeof(add_ie)) {
 		qdf_mem_copy(&add_ie[addn_ielen], ext_p2p_ie,
 			     ext_p2p_ie[1] + 2);
 		addn_ielen += ext_p2p_ie[1] + 2;
@@ -561,8 +564,10 @@ sch_append_addn_ie(struct mac_context *mac_ctx, struct pe_session *session,
 		/* get NoA attribute stream P2P IE */
 		noa_len = lim_get_noa_attr_stream(mac_ctx, noa_strm, session);
 		if (noa_len) {
-			if ((noa_len + addn_ielen) <=
-			    WNI_CFG_PROBE_RSP_BCN_ADDNIE_DATA_LEN) {
+			if ((uint32_t)noa_len + addn_ielen <=
+			    WNI_CFG_PROBE_RSP_BCN_ADDNIE_DATA_LEN &&
+			    (uint32_t)noa_len + addn_ielen <= bcn_size_left &&
+			    (uint16_t)p2p_ie[1] + noa_len <= WLAN_MAX_IE_LEN) {
 				qdf_mem_copy(&add_ie[addn_ielen], noa_strm,
 					     noa_len);
 				addn_ielen += noa_len;
@@ -572,7 +577,8 @@ sch_append_addn_ie(struct mac_context *mac_ctx, struct pe_session *session,
 			}
 		}
 	}
-	if (addn_ielen <= WNI_CFG_PROBE_RSP_BCN_ADDNIE_DATA_LEN) {
+	if (addn_ielen <= WNI_CFG_PROBE_RSP_BCN_ADDNIE_DATA_LEN &&
+	    addn_ielen <= bcn_size_left) {
 		qdf_mem_copy(frm, &add_ie[0], addn_ielen);
 		*num_bytes = *num_bytes + addn_ielen;
 	} else {
@@ -1726,6 +1732,10 @@ QDF_STATUS sch_process_pre_beacon_ind(struct mac_context *mac,
 	uint8_t sessionId;
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
 
+	if (!pMsg) {
+		pe_err("pre beacon ind pMsg is NULL");
+		return status;
+	}
 	pe_session = pe_find_session_by_bssid(mac, pMsg->bssid, &sessionId);
 	if (!pe_session) {
 		pe_err("session lookup fails");
