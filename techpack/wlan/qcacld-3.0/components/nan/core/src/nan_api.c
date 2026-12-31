@@ -453,9 +453,12 @@ wlan_is_nan_allowed_on_6ghz_freq(struct wlan_objmgr_pdev *pdev, uint32_t freq)
 	if (!chan_list)
 		return ret;
 
+	/* COS17_R7_W6_NAN_API_FIX */
 	status = wlan_reg_get_6g_ap_master_chan_list(pdev,
 						     REG_VERY_LOW_POWER_AP,
 						     chan_list);
+	if (QDF_IS_STATUS_ERROR(status))
+		return false;
 
 	for (i = 0; i < NUM_6GHZ_CHANNELS; i++) {
 		if ((freq == chan_list[i].center_freq) &&
