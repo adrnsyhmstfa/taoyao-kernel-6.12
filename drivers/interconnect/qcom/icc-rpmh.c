@@ -30,7 +30,7 @@ void qcom_icc_pre_aggregate(struct icc_node *node)
 	struct qcom_icc_provider *qp;
 
 	if (!node || !node->data || !node->provider)
-		return -EINVAL;
+		return;
 	qn = node->data;
 	qp = to_qcom_provider(node->provider);
 
