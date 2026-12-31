@@ -392,10 +392,12 @@ static int ipa_mhi_start_gsi_channel(enum ipa_client_type client,
 	if (!ep->skip_ep_cfg) {
 		if (ipa3_cfg_ep(ipa_ep_idx, ipa_ep_cfg)) {
 			IPAERR("fail to configure EP.\n");
+			res = -EFAULT;
 			goto fail_ep_cfg;
 		}
 		if (ipa3_cfg_ep_status(ipa_ep_idx, &ep->status)) {
 			IPAERR("fail to configure status of EP.\n");
+			res = -EFAULT;
 			goto fail_ep_cfg;
 		}
 		IPA_MHI_DBG("ep configuration successful\n");
@@ -407,6 +409,7 @@ static int ipa_mhi_start_gsi_channel(enum ipa_client_type client,
 			if (ipa3_cfg_ep_seq(ipa_ep_idx,
 						&ipa_ep_cfg->seq)) {
 				IPA_MHI_ERR("fail to configure USB pipe seq\n");
+				res = -EFAULT;
 				goto fail_ep_cfg;
 			}
 		}
@@ -455,14 +458,18 @@ static int ipa_mhi_start_gsi_channel(enum ipa_client_type client,
 	IPA_MHI_FUNC_EXIT();
 	return 0;
 
+fail_ch_start:
+	if (!ep->skip_ep_cfg && IPA_CLIENT_IS_PROD(client))
+		ipa3_delete_dflt_flt_rules(ipa_ep_idx);
 fail_ep_cfg:
 	ipa3_disable_data_path(ipa_ep_idx);
-fail_ch_start:
 fail_ch_scratch:
 	gsi_dealloc_channel(ep->gsi_chan_hdl);
 fail_alloc_ch:
 	gsi_dealloc_evt_ring(ep->gsi_evt_ring_hdl);
 	ep->gsi_evt_ring_hdl = ~0;
+	if (params->cached_gsi_evt_ring_hdl)
+		*params->cached_gsi_evt_ring_hdl = ~0;
 fail_alloc_evt:
 	return res;
 }
@@ -503,6 +510,7 @@ int ipa3_mhi_init_engine(struct ipa_mhi_init_engine *params)
 	if (!gsi_ep_info) {
 		IPAERR("MHI PROD has no ep allocated\n");
 		ipa_assert();
+		return -EINVAL;
 	}
 	memset(&gsi_scratch, 0, sizeof(gsi_scratch));
 	gsi_scratch.mhi_base_chan_idx_valid = true;
@@ -545,7 +553,7 @@ int ipa3_connect_mhi_pipe(struct ipa_mhi_connect_params_internal *in,
 
 	IPA_MHI_FUNC_ENTRY();
 
-	if (!in || !clnt_hdl) {
+	if (!in || !in->sys || !clnt_hdl) {
 		IPA_MHI_ERR("NULL args\n");
 		return -EINVAL;
 	}
