@@ -2518,36 +2518,25 @@ static int hdd_parse_get_cckm_ie(uint8_t *command, uint8_t **cckm_ie,
 	if ('\0' == *in_ptr)
 		return -EINVAL;
 
+	/* COS17_R7_W1_HDD_IOCTL_FIX */
 	/* find the length of data */
 	end_ptr = in_ptr;
-	while (('\0' != *end_ptr)) {
+	while (('\0' != *end_ptr))
 		end_ptr++;
-		++(*cckm_ie_len);
-	}
-	if (*cckm_ie_len <= 0)
+
+	if (end_ptr <= in_ptr || (end_ptr - in_ptr) > 510)
 		return -EINVAL;
-	/*
-	 * Allocate the number of bytes based on the number of input characters
-	 * whether it is even or odd.
-	 * if the number of input characters are even, then we need N / 2 byte.
-	 * if the number of input characters are odd, then we need do
-	 * (N + 1) / 2 to compensate rounding off.
-	 * For example, if N = 18, then (18 + 1) / 2 = 9 bytes are enough.
-	 * If N = 19, then we need 10 bytes, hence (19 + 1) / 2 = 10 bytes
-	 */
-	*cckm_ie = qdf_mem_malloc((*cckm_ie_len + 1) / 2);
+
+	*cckm_ie = qdf_mem_malloc(((end_ptr - in_ptr) + 1) / 2);
 	if (!*cckm_ie)
 		return -ENOMEM;
 
-	/*
-	 * the buffer received from the upper layer is character buffer,
-	 * we need to prepare the buffer taking 2 characters in to a U8 hex
-	 * decimal number for example 7f0000f0...form a buffer to contain
-	 * 7f in 0th location, 00 in 1st and f0 in 3rd location
-	 */
-	for (i = 0, j = 0; j < *cckm_ie_len; j += 2) {
-		temp_u8 = (hex_to_bin(in_ptr[j]) << 4) |
-			   (hex_to_bin(in_ptr[j + 1]));
+	for (i = 0, j = 0; j < (end_ptr - in_ptr); j += 2) {
+		if (j + 1 == (end_ptr - in_ptr))
+			temp_u8 = hex_to_bin(in_ptr[j]);
+		else
+			temp_u8 = (hex_to_bin(in_ptr[j]) << 4) |
+				  (hex_to_bin(in_ptr[j + 1]));
 		(*cckm_ie)[i++] = temp_u8;
 	}
 	*cckm_ie_len = i;
