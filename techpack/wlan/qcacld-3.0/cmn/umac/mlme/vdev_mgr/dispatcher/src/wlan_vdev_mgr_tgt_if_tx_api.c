@@ -281,11 +281,11 @@ QDF_STATUS tgt_vdev_mgr_peer_flush_tids_send(
 		return QDF_STATUS_E_INVAL;
 	}
 
-	status = txops->peer_flush_tids_send(vdev, param);
+	status = txops->peer_flush_tids_send(vdev, param); /* COS17_R3_VDEV_MGR_FLUSH_TIDS_RET_FIX */
 	if (QDF_IS_STATUS_ERROR(status))
 		mlme_err("VDEV_%d: Tx Ops Error : %d", vdev_id, status);
 
-	return QDF_STATUS_SUCCESS;
+	return status;
 }
 
 QDF_STATUS tgt_vdev_mgr_stop_send(
