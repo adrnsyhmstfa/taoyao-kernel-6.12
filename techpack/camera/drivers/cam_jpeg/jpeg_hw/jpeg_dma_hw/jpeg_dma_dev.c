@@ -140,11 +140,16 @@ static int cam_jpeg_dma_component_bind(struct device *dev,
 	init_completion(&jpeg_dma_dev->hw_complete);
 	CAM_DBG(CAM_JPEG, "JPEG-DMA component bound successfully");
 
-	soc_private = (struct cam_jpeg_dma_soc_private  *)
+	soc_private = (struct cam_jpeg_dma_soc_private  *) /* COS17_R10_W4_JPEG_DMA_DEV_FIX */
 		jpeg_dma_dev->soc_info.soc_private;
+	if (!soc_private) {
+		rc = -EINVAL;
+		goto error_unreg_cpas;
+	}
 
-	core_info->num_pid = soc_private->num_pid;
-	for (i = 0; i < soc_private->num_pid; i++)
+	core_info->num_pid = min_t(uint32_t, soc_private->num_pid,
+		ARRAY_SIZE(core_info->pid));
+	for (i = 0; i < core_info->num_pid; i++)
 		core_info->pid[i] = soc_private->pid[i];
 
 	core_info->rd_mid = soc_private->rd_mid;
@@ -152,13 +157,18 @@ static int cam_jpeg_dma_component_bind(struct device *dev,
 
 	return rc;
 
+error_unreg_cpas:
+	cam_jpeg_dma_unregister_cpas(core_info);
 error_reg_cpas:
 	cam_soc_util_release_platform_resource(&jpeg_dma_dev->soc_info);
+	kfree(jpeg_dma_dev->soc_info.soc_private);
+	jpeg_dma_dev->soc_info.soc_private = NULL;
 error_init_soc:
 	mutex_destroy(&core_info->core_mutex);
 error_match_dev:
 	kfree(jpeg_dma_dev->core_info);
 error_alloc_core:
+	platform_set_drvdata(pdev, NULL);
 	kfree(jpeg_dma_dev);
 error_alloc_dev:
 	kfree(jpeg_dma_dev_intf);
@@ -205,11 +215,14 @@ deinit_soc:
 	rc = cam_soc_util_release_platform_resource(&jpeg_dma_dev->soc_info);
 	if (rc)
 		CAM_ERR(CAM_JPEG, "Failed to deinit soc rc=%d", rc);
+	kfree(jpeg_dma_dev->soc_info.soc_private);
+	jpeg_dma_dev->soc_info.soc_private = NULL;
 
 	mutex_destroy(&jpeg_dma_dev->hw_mutex);
 	kfree(jpeg_dma_dev);
 
 free_jpeg_hw_intf:
+	platform_set_drvdata(pdev, NULL);
 	kfree(jpeg_dma_dev_intf);
 }
 
