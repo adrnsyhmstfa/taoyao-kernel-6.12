@@ -223,6 +223,12 @@ static inline int gdsc_deassert_reset(struct gdsc *sc)
 {
 	int i;
 
+	if (!sc->reset_count)
+		return 0;
+	if (!sc->rcdev || !sc->rcdev->ops || !sc->rcdev->ops->deassert ||
+	    !sc->resets)
+		return -EINVAL;
+
 	for (i = 0; i < sc->reset_count; i++)
 		sc->rcdev->ops->deassert(sc->rcdev, sc->resets[i]);
 	return 0;
@@ -231,6 +237,12 @@ static inline int gdsc_deassert_reset(struct gdsc *sc)
 static inline int gdsc_assert_reset(struct gdsc *sc)
 {
 	int i;
+
+	if (!sc->reset_count)
+		return 0;
+	if (!sc->rcdev || !sc->rcdev->ops || !sc->rcdev->ops->assert ||
+	    !sc->resets)
+		return -EINVAL;
 
 	for (i = 0; i < sc->reset_count; i++)
 		sc->rcdev->ops->assert(sc->rcdev, sc->resets[i]);
