@@ -29,6 +29,7 @@
 #include "wmi_unified_twt_param.h"
 #include "wlan_hdd_twt.h"
 #include "wlan_hdd_main.h"
+#include "wlan_hdd_object_manager.h"
 #include "wlan_hdd_cfg.h"
 #include "wlan_hdd_hostapd.h"
 #include "sme_api.h"
@@ -497,12 +498,18 @@ int hdd_twt_get_add_dialog_values(struct nlattr **tb,
 		hdd_err_rl("TWT_SETUP_WAKE_DURATION is must");
 		return -EINVAL;
 	}
-	params->wake_dura_us = TWT_WAKE_DURATION_MULTIPLICATION_FACTOR *
-			       nla_get_u32(tb[cmd_id]);
-	if (params->wake_dura_us > TWT_SETUP_WAKE_DURATION_MAX) {
-		hdd_err_rl("Invalid wake_dura_us %u",
-			   params->wake_dura_us);
-		return -EINVAL;
+	/* COS17_R7_W2_HDD_TWT_FIX */
+	{
+		uint32_t wake_dura = nla_get_u32(tb[cmd_id]);
+
+		if (wake_dura >
+		    (TWT_SETUP_WAKE_DURATION_MAX /
+		     TWT_WAKE_DURATION_MULTIPLICATION_FACTOR)) {
+			hdd_err_rl("Invalid wake_dura %u", wake_dura);
+			return -EINVAL;
+		}
+		params->wake_dura_us =
+			TWT_WAKE_DURATION_MULTIPLICATION_FACTOR * wake_dura;
 	}
 
 	cmd_id = QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MIN_WAKE_DURATION;
@@ -544,7 +551,7 @@ int hdd_twt_get_add_dialog_values(struct nlattr **tb,
 	}
 
 	if (wake_intvl_exp && params->wake_intvl_mantis) {
-		result = 2 << (wake_intvl_exp - 1);
+		result = 2U << (wake_intvl_exp - 1);
 		if (result >
 		    (UINT_MAX / params->wake_intvl_mantis)) {
 			hdd_err_rl("Invalid exp %d mantissa %d",
@@ -570,8 +577,8 @@ int hdd_twt_get_add_dialog_values(struct nlattr **tb,
 		hdd_err_rl("Invalid wake intvl range min:%d max:%d. Reset to zero",
 			   params->min_wake_intvl_us,
 			   params->max_wake_intvl_us);
-		params->min_wake_dura_us = 0;
-		params->max_wake_dura_us = 0;
+		params->min_wake_intvl_us = 0;
+		params->max_wake_intvl_us = 0;
 	}
 
 	cmd_id = QCA_WLAN_VENDOR_ATTR_TWT_SETUP_WAKE_TIME_TSF;
@@ -1141,6 +1148,9 @@ static int hdd_sap_twt_get_session_params(struct hdd_adapter *adapter,
 		return ret;
 
 	max_num_peer = hdd_ctx->wiphy->max_ap_assoc_sta;
+	if (max_num_peer <= 0)
+		return -EINVAL;
+
 	params = qdf_mem_malloc(TWT_PEER_MAX_SESSIONS * max_num_peer *
 				sizeof(*params));
 
@@ -1838,6 +1848,7 @@ hdd_twt_ack_comp_cb(struct wmi_twt_ack_complete_event_param *params,
 	status_priv = osif_request_priv(request);
 	if (!status_priv) {
 		hdd_err("obsolete status_priv");
+		osif_request_put(request);
 		return;
 	}
 
@@ -2125,17 +2136,18 @@ static int hdd_twt_set_param(struct hdd_adapter *adapter,
  *
  * Return: length of skb
  */
-static uint32_t hdd_get_twt_get_stats_event_len(void)
+static uint32_t hdd_get_twt_get_stats_event_len(uint32_t num_session_stats)
 {
-	uint32_t len = 0;
+	uint32_t len = NLMSG_HDRLEN + NLA_HDRLEN;
+	uint32_t per_session_len = NLA_HDRLEN +
+				   nla_total_size(QDF_MAC_ADDR_SIZE) +
+				   nla_total_size(sizeof(u8)) +
+				   (10 * nla_total_size(sizeof(u32)));
 
-	len += NLMSG_HDRLEN;
-	/* QCA_WLAN_VENDOR_ATTR_TWT_SETUP_FLOW_ID */
-	len += nla_total_size(sizeof(u8));
-	/* QCA_WLAN_VENDOR_ATTR_TWT_SETUP_STATUS */
-	len += nla_total_size(sizeof(u8));
+	if (num_session_stats > (INT_MAX - len) / per_session_len)
+		return 0;
 
-	return len;
+	return len + (num_session_stats * per_session_len);
 }
 
 /**
@@ -2731,6 +2743,7 @@ static void hdd_twt_nudge_dialog_comp_cb(
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Failed to pack nl nudge dialog response %d", status);
 		wlan_cfg80211_vendor_free_skb(twt_vendor_event);
+		return;
 	}
 
 	wlan_cfg80211_vendor_event(twt_vendor_event, GFP_KERNEL);
@@ -2848,6 +2861,7 @@ hdd_twt_pause_dialog_comp_cb(
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Failed to pack nl pause dialog response");
 		wlan_cfg80211_vendor_free_skb(twt_vendor_event);
+		return;
 	}
 
 	wlan_cfg80211_vendor_event(twt_vendor_event, GFP_KERNEL);
@@ -3135,8 +3149,11 @@ static void hdd_twt_resume_dialog_comp_cb(
 	}
 
 	status = hdd_twt_resume_pack_resp_nlmsg(twt_vendor_event, params);
-	if (QDF_IS_STATUS_ERROR(status))
+	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Failed to pack nl resume dialog response");
+		wlan_cfg80211_vendor_free_skb(twt_vendor_event);
+		return;
+	}
 
 	wlan_cfg80211_vendor_event(twt_vendor_event, GFP_KERNEL);
 
