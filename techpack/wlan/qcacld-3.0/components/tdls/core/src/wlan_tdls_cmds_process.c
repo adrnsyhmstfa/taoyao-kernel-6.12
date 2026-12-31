@@ -534,11 +534,14 @@ static QDF_STATUS tdls_pe_update_peer(struct tdls_update_peer_request *req)
 		     sizeof(update_peer->vht_cap));
 	tdls_pe_update_peer_he_capa(addstareq, update_peer);
 	tdls_pe_update_peer_eht_capa(addstareq, update_peer);
-	addstareq->supported_rates_length = update_peer->supported_rates_len;
+	/* COS17_R7_W5_TDLS_CMDS_FIX */
+	addstareq->supported_rates_length =
+		QDF_MIN(update_peer->supported_rates_len,
+			(uint8_t)sizeof(addstareq->supported_rates));
 	addstareq->is_pmf = update_peer->is_pmf;
 	qdf_mem_copy(&addstareq->supported_rates,
 		     update_peer->supported_rates,
-		     update_peer->supported_rates_len);
+		     addstareq->supported_rates_length);
 	tdls_debug("for " QDF_MAC_ADDR_FMT,
 		   QDF_MAC_ADDR_REF(addstareq->peermac.bytes));
 
@@ -993,7 +996,7 @@ int tdls_validate_mgmt_request(struct tdls_action_frame_request *tdls_mgmt_req)
 
 	/*  call hdd_wmm_is_acm_allowed() */
 	vdev_id = wlan_vdev_get_id(vdev);
-	if (!tdls_soc->tdls_wmm_cb(vdev_id)) {
+	if (tdls_soc->tdls_wmm_cb && !tdls_soc->tdls_wmm_cb(vdev_id)) {
 		tdls_debug("admission ctrl set to VI, send the frame with least AC (BK) for action %d",
 			   tdls_validate->action_code);
 		tdls_mgmt_req->use_default_ac = false;
@@ -1134,13 +1137,14 @@ QDF_STATUS tdls_process_add_peer(struct tdls_add_peer_request *req)
 		/* command moved to active list. Do nothing */
 		break;
 	default:
+		status = QDF_STATUS_E_FAILURE;
 		goto error;
 	}
 
 	return status;
 error:
 	/* notify os interface about internal error*/
-	status = tdls_internal_add_peer_rsp(req, QDF_STATUS_E_FAILURE);
+	tdls_internal_add_peer_rsp(req, QDF_STATUS_E_FAILURE);
 	wlan_objmgr_vdev_release_ref(req->vdev, WLAN_TDLS_NB_ID);
 free_req:
 	qdf_mem_free(req);
@@ -1351,13 +1355,14 @@ QDF_STATUS tdls_process_update_peer(struct tdls_update_peer_request *req)
 		/* command moved to active list. Do nothing */
 		break;
 	default:
+		status = QDF_STATUS_E_FAILURE;
 		goto error;
 	}
 
 	return status;
 error:
 	/* notify os interface about internal error*/
-	status = tdls_internal_update_peer_rsp(req, QDF_STATUS_E_FAILURE);
+	tdls_internal_update_peer_rsp(req, QDF_STATUS_E_FAILURE);
 	wlan_objmgr_vdev_release_ref(req->vdev, WLAN_TDLS_NB_ID);
 free_req:
 	qdf_mem_free(req);
@@ -1504,13 +1509,14 @@ QDF_STATUS tdls_process_del_peer(struct tdls_oper_request *req)
 		/* command moved to active list. Do nothing */
 		break;
 	default:
+		status = QDF_STATUS_E_FAILURE;
 		goto error;
 	}
 
 	return status;
 error:
 	/* notify os interface about internal error*/
-	status = tdls_internal_del_peer_rsp(req);
+	tdls_internal_del_peer_rsp(req);
 	wlan_objmgr_vdev_release_ref(req->vdev, WLAN_TDLS_NB_ID);
 free_req:
 	qdf_mem_free(req);
@@ -1529,12 +1535,13 @@ static QDF_STATUS tdls_update_peer_rsp(struct tdls_add_sta_rsp *rsp)
 	struct wlan_objmgr_psoc *psoc;
 	struct tdls_soc_priv_obj *soc_obj;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
-	struct tdls_osif_indication ind;
+	struct tdls_osif_indication ind = {0};
 
 	psoc = rsp->psoc;
 	if (!psoc) {
 		tdls_err("psoc is NULL");
 		QDF_ASSERT(0);
+		qdf_mem_free(rsp);
 		return QDF_STATUS_E_FAILURE;
 	}
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, rsp->session_id,
@@ -1546,7 +1553,6 @@ static QDF_STATUS tdls_update_peer_rsp(struct tdls_add_sta_rsp *rsp)
 	}
 
 	tdls_release_serialization_command(vdev, WLAN_SER_CMD_TDLS_ADD_PEER);
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_TDLS_SB_ID);
 error:
 	soc_obj = wlan_psoc_get_tdls_soc_obj(psoc);
 	if (soc_obj && soc_obj->tdls_event_cb) {
@@ -1555,6 +1561,8 @@ error:
 		soc_obj->tdls_event_cb(soc_obj->tdls_evt_cb_data,
 				       TDLS_EVENT_ADD_PEER, &ind);
 	}
+	if (vdev)
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_TDLS_SB_ID);
 	qdf_mem_free(rsp);
 
 	return status;
@@ -1674,9 +1682,14 @@ static QDF_STATUS tdls_add_peer_rsp(struct tdls_add_sta_rsp *rsp)
 	struct tdls_soc_priv_obj *soc_obj = NULL;
 	struct tdls_conn_info *conn_rec;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
-	struct tdls_osif_indication ind;
+	struct tdls_osif_indication ind = {0};
 
 	psoc = rsp->psoc;
+	if (!psoc) {
+		tdls_err("psoc is NULL");
+		qdf_mem_free(rsp);
+		return QDF_STATUS_E_FAILURE;
+	}
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, rsp->session_id,
 						    WLAN_TDLS_SB_ID);
 	if (!vdev) {
@@ -1725,7 +1738,6 @@ static QDF_STATUS tdls_add_peer_rsp(struct tdls_add_sta_rsp *rsp)
 
 cmddone:
 	tdls_release_serialization_command(vdev, WLAN_SER_CMD_TDLS_ADD_PEER);
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_TDLS_SB_ID);
 error:
 	if (soc_obj && soc_obj->tdls_event_cb) {
 		ind.vdev = vdev;
@@ -1733,6 +1745,8 @@ error:
 		soc_obj->tdls_event_cb(soc_obj->tdls_evt_cb_data,
 				       TDLS_EVENT_ADD_PEER, &ind);
 	}
+	if (vdev)
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_TDLS_SB_ID);
 	qdf_mem_free(rsp);
 
 	return status;
@@ -1747,6 +1761,7 @@ QDF_STATUS tdls_process_add_peer_rsp(struct tdls_add_sta_rsp *rsp)
 	else if (rsp->tdls_oper == TDLS_OPER_UPDATE)
 		return tdls_update_peer_rsp(rsp);
 
+	qdf_mem_free(rsp);
 	return QDF_STATUS_E_INVAL;
 }
 
@@ -1803,11 +1818,16 @@ QDF_STATUS tdls_process_del_peer_rsp(struct tdls_del_sta_rsp *rsp)
 	struct tdls_conn_info *conn_rec;
 	struct tdls_peer *curr_peer = NULL;
 	const uint8_t *macaddr;
-	struct tdls_osif_indication ind;
+	struct tdls_osif_indication ind = {0};
 
 	tdls_debug("del peer rsp: vdev %d  peer " QDF_MAC_ADDR_FMT,
 		   rsp->session_id, QDF_MAC_ADDR_REF(rsp->peermac.bytes));
 	psoc = rsp->psoc;
+	if (!psoc) {
+		tdls_err("psoc is NULL");
+		qdf_mem_free(rsp);
+		return QDF_STATUS_E_FAILURE;
+	}
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, rsp->session_id,
 						    WLAN_TDLS_SB_ID);
 	if (!vdev) {
@@ -1882,7 +1902,6 @@ QDF_STATUS tdls_process_del_peer_rsp(struct tdls_del_sta_rsp *rsp)
 
 cmddone:
 	tdls_release_serialization_command(vdev, WLAN_SER_CMD_TDLS_DEL_PEER);
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_TDLS_SB_ID);
 error:
 
 	if (soc_obj && soc_obj->tdls_event_cb) {
@@ -1890,6 +1909,8 @@ error:
 		soc_obj->tdls_event_cb(soc_obj->tdls_evt_cb_data,
 				       TDLS_EVENT_DEL_PEER, &ind);
 	}
+	if (vdev)
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_TDLS_SB_ID);
 	qdf_mem_free(rsp);
 
 	return status;
@@ -2053,6 +2074,11 @@ QDF_STATUS tdls_process_enable_link(struct tdls_oper_request *req)
 					  TDLS_LINK_SUCCESS);
 
 	id = wlan_vdev_get_id(vdev);
+	if (!soc_obj->tdls_reg_peer) {
+		tdls_err("tdls_reg_peer callback is NULL");
+		status = QDF_STATUS_E_NULL_VALUE;
+		goto error;
+	}
 	status = soc_obj->tdls_reg_peer(soc_obj->tdls_peer_context,
 					id, mac, peer->qos);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -2616,12 +2642,11 @@ int tdls_set_responder(struct tdls_set_responder_req *set_req)
 	if (QDF_STATUS_SUCCESS != status) {
 		tdls_err("vdev object is deleted");
 		status = -EINVAL;
-		goto error;
+		goto free_req;
 	}
 
 	status = tdls_process_set_responder(set_req);
 
-error:
 	wlan_objmgr_vdev_release_ref(set_req->vdev, WLAN_TDLS_NB_ID);
 free_req:
 	qdf_mem_free(set_req);
