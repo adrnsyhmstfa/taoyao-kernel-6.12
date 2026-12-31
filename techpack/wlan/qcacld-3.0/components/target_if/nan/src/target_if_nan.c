@@ -48,6 +48,7 @@ static QDF_STATUS target_if_nan_event_flush_cb(struct scheduler_msg *msg)
 	return QDF_STATUS_SUCCESS;
 }
 
+/* COS17_R7_W5_TARGET_IF_NAN_FIX */
 static QDF_STATUS target_if_nan_event_dispatcher(struct scheduler_msg *msg)
 {
 	struct wlan_nan_rx_ops *nan_rx_ops;
@@ -55,11 +56,16 @@ static QDF_STATUS target_if_nan_event_dispatcher(struct scheduler_msg *msg)
 	struct wlan_objmgr_psoc *psoc;
 	QDF_STATUS status;
 
+	if (!msg || !msg->bodyptr) {
+		target_if_err("msg or bodyptr is null");
+		return QDF_STATUS_E_INVAL;
+	}
+
 	nan_rsp = msg->bodyptr;
 	psoc = nan_rsp->psoc;
 
 	nan_rx_ops = nan_psoc_get_rx_ops(psoc);
-	if (!nan_rx_ops) {
+	if (!nan_rx_ops || !nan_rx_ops->nan_discovery_event_rx) {
 		target_if_err("nan_rx_ops is null");
 		status = QDF_STATUS_E_NULL_VALUE;
 	} else {
@@ -72,8 +78,14 @@ static QDF_STATUS target_if_nan_event_dispatcher(struct scheduler_msg *msg)
 
 static QDF_STATUS target_if_ndp_event_flush_cb(struct scheduler_msg *msg)
 {
-	void *ptr = msg->bodyptr;
+	void *ptr;
 	struct wlan_objmgr_vdev *vdev = NULL;
+
+	if (!msg || !msg->bodyptr) {
+		target_if_err("msg or bodyptr is null");
+		return QDF_STATUS_E_INVAL;
+	}
+	ptr = msg->bodyptr;
 
 	switch (msg->type) {
 	case NDP_INITIATOR_RSP:
@@ -115,10 +127,16 @@ static QDF_STATUS target_if_ndp_event_flush_cb(struct scheduler_msg *msg)
 static QDF_STATUS target_if_ndp_event_dispatcher(struct scheduler_msg *msg)
 {
 	QDF_STATUS status;
-	void *ptr = msg->bodyptr;
+	void *ptr;
 	struct wlan_objmgr_psoc *psoc;
 	struct wlan_objmgr_vdev *vdev = NULL;
 	struct wlan_nan_rx_ops *nan_rx_ops;
+
+	if (!msg || !msg->bodyptr) {
+		target_if_err("msg or bodyptr is null");
+		return QDF_STATUS_E_INVAL;
+	}
+	ptr = msg->bodyptr;
 
 	switch (msg->type) {
 	case NDP_INITIATOR_RSP:
@@ -165,7 +183,7 @@ static QDF_STATUS target_if_ndp_event_dispatcher(struct scheduler_msg *msg)
 	}
 
 	nan_rx_ops = nan_psoc_get_rx_ops(psoc);
-	if (!nan_rx_ops) {
+	if (!nan_rx_ops || !nan_rx_ops->nan_datapath_event_rx) {
 		target_if_err("nan_rx_ops is null");
 		status = QDF_STATUS_E_NULL_VALUE;
 		goto free_res;
@@ -190,8 +208,8 @@ static QDF_STATUS target_if_nan_ndp_initiator_req(
 	struct wlan_nan_rx_ops *nan_rx_ops;
 	struct nan_datapath_initiator_rsp ndp_rsp = {0};
 
-	if (!ndp_req) {
-		target_if_err("ndp_req is null.");
+	if (!ndp_req || !ndp_req->vdev) {
+		target_if_err("ndp_req or vdev is null.");
 		return QDF_STATUS_E_INVAL;
 	}
 
@@ -424,8 +442,8 @@ static QDF_STATUS target_if_nan_ndp_responder_req(
 	struct wlan_nan_rx_ops *nan_rx_ops;
 	struct nan_datapath_responder_rsp rsp = {0};
 
-	if (!req) {
-		target_if_err("Invalid req.");
+	if (!req || !req->vdev) {
+		target_if_err("Invalid req or vdev.");
 		return QDF_STATUS_E_INVAL;
 	}
 
@@ -520,8 +538,8 @@ static QDF_STATUS target_if_nan_ndp_end_req(struct nan_datapath_end_req *req)
 	struct wlan_nan_rx_ops *nan_rx_ops;
 	struct nan_datapath_end_rsp_event end_rsp = {0};
 
-	if (!req) {
-		target_if_err("req is null");
+	if (!req || !req->vdev) {
+		target_if_err("req or vdev is null");
 		return QDF_STATUS_E_INVAL;
 	}
 
@@ -751,6 +769,11 @@ static QDF_STATUS target_if_nan_end_all_ndps_req(void *req)
 	struct wlan_objmgr_psoc *psoc;
 	struct wmi_unified *wmi_handle;
 	uint8_t vdev_id;
+
+	if (!req) {
+		target_if_err("req is NULL!");
+		return QDF_STATUS_E_INVAL;
+	}
 
 	vdev = ((struct nan_datapath_end_all_ndps *)req)->vdev;
 	if (!vdev) {
@@ -989,6 +1012,7 @@ int target_if_nan_rsp_handler(ol_scn_t scn, uint8_t *data, uint32_t len)
 	status = wlan_objmgr_psoc_try_get_ref(psoc, WLAN_NAN_ID);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		target_if_err("Failed to obtain psoc ref");
+		qdf_mem_free(nan_rsp);
 		return -EACCES;
 	}
 
