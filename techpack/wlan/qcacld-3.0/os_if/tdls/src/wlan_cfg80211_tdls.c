@@ -44,9 +44,13 @@
 #include "wlan_hdd_object_manager.h"
 #include "wlan_tdls_main.h"
 
+/* COS17_R7_W6_OSIF_TDLS_FIX */
 static int wlan_cfg80211_tdls_validate_mac_addr(const uint8_t *mac)
 {
 	static const uint8_t temp_mac[QDF_MAC_ADDR_SIZE] = {0};
+
+	if (!mac)
+		return -EINVAL;
 
 	if (!qdf_mem_cmp(mac, temp_mac, QDF_MAC_ADDR_SIZE)) {
 		osif_debug("Invalid Mac address " QDF_MAC_ADDR_FMT
@@ -820,7 +824,7 @@ int wlan_cfg80211_tdls_configure_mode(struct wlan_objmgr_vdev *vdev,
 {
 	enum tdls_feature_mode tdls_mode;
 	struct tdls_set_mode_params set_mode_params;
-	int status;
+	QDF_STATUS status;
 
 	if (!vdev)
 		return -EINVAL;
@@ -847,7 +851,7 @@ int wlan_cfg80211_tdls_configure_mode(struct wlan_objmgr_vdev *vdev,
 	set_mode_params.vdev = vdev;
 
 	status = ucfg_tdls_set_operating_mode(&set_mode_params);
-	return status;
+	return qdf_status_to_os_return(status);
 }
 
 int wlan_cfg80211_tdls_oper(struct wlan_objmgr_vdev *vdev,
@@ -942,8 +946,8 @@ void wlan_cfg80211_tdls_rx_callback(void *user_data,
 	enum QDF_OPMODE opmode;
 
 	psoc = user_data;
-	if (!psoc) {
-		osif_err("psoc is null");
+	if (!psoc || !rx_frame) {
+		osif_err("psoc or rx_frame is null");
 		return;
 	}
 
@@ -979,7 +983,8 @@ void wlan_cfg80211_tdls_rx_callback(void *user_data,
 	}
 
 	osif_notice("Indicate frame over nl80211, vdev id:%d, idx:%d",
-		    rx_frame->vdev_id, wdev->netdev->ifindex);
+		    rx_frame->vdev_id,
+		    wdev->netdev ? wdev->netdev->ifindex : -1);
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0))
 	cfg80211_rx_mgmt(wdev, rx_frame->rx_freq, rx_frame->rx_rssi * 100,
@@ -1121,12 +1126,12 @@ wlan_cfg80211_tdls_mgmt(struct wlan_objmgr_vdev *vdev,
 			uint16_t status_code, uint32_t peer_capability,
 			const uint8_t *buf, size_t len, int link_id)
 {
-	struct tdls_action_frame_request mgmt_req;
+	struct tdls_action_frame_request mgmt_req = {0};
 	struct vdev_osif_priv *osif_priv;
 	struct osif_tdls_vdev *tdls_priv;
 	int status;
 	unsigned long rc;
-	struct tdls_set_responder_req set_responder;
+	struct tdls_set_responder_req set_responder = {0};
 
 	status = wlan_cfg80211_tdls_validate_mac_addr(peer_mac);
 
@@ -1508,6 +1513,8 @@ wlan_cfg80211_tdls_indicate_discovery(struct tdls_osif_indication *ind)
 	struct vdev_osif_priv *osif_vdev;
 
 	osif_vdev = wlan_vdev_get_ospriv(ind->vdev);
+	if (!osif_vdev || !osif_vdev->wdev || !osif_vdev->wdev->netdev)
+		return;
 
 	cfg80211_tdls_oper_request(osif_vdev->wdev->netdev,
 				   ind->peer_mac, NL80211_TDLS_DISCOVERY_REQ,
@@ -1520,6 +1527,8 @@ wlan_cfg80211_tdls_indicate_setup(struct tdls_osif_indication *ind)
 	struct vdev_osif_priv *osif_vdev;
 
 	osif_vdev = wlan_vdev_get_ospriv(ind->vdev);
+	if (!osif_vdev || !osif_vdev->wdev || !osif_vdev->wdev->netdev)
+		return;
 
 	osif_debug("Indication to request TDLS setup");
 	cfg80211_tdls_oper_request(osif_vdev->wdev->netdev,
@@ -1533,6 +1542,8 @@ wlan_cfg80211_tdls_indicate_teardown(struct tdls_osif_indication *ind)
 	struct vdev_osif_priv *osif_vdev;
 
 	osif_vdev = wlan_vdev_get_ospriv(ind->vdev);
+	if (!osif_vdev || !osif_vdev->wdev || !osif_vdev->wdev->netdev)
+		return;
 
 	osif_debug("Teardown reason %d", ind->reason);
 	cfg80211_tdls_oper_request(osif_vdev->wdev->netdev,
