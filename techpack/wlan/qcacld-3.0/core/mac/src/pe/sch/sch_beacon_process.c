@@ -358,11 +358,13 @@ sch_bcn_process_sta(struct mac_context *mac_ctx,
 				    &session->dph.dphHashTable);
 	if ((bcn->wmeEdcaPresent && session->limWmeEnabled) ||
 	    (bcn->edcaPresent && session->limQosEnabled)) {
+		/* COS17_R7_W3_SCH_BCN_PROC_FIX */
 		if (bcn->edcaParams.qosInfo.count !=
 		    session->gLimEdcaParamSetCount) {
-			qdf_mem_copy(&sta->qos.peer_edca_params,
-				     &bcn->edcaParams,
-				     sizeof(bcn->edcaParams));
+			if (sta)
+				qdf_mem_copy(&sta->qos.peer_edca_params,
+					     &bcn->edcaParams,
+					     sizeof(bcn->edcaParams));
 			status = sch_beacon_edca_process(mac_ctx,
 							 &bcn->edcaParams,
 							 session);
@@ -999,7 +1001,7 @@ void sch_send_beacon_report(struct mac_context *mac_ctx,
 			    struct sSirProbeRespBeacon *beacon_struct,
 			    struct pe_session *session)
 {
-	struct wlan_beacon_report beacon_report;
+	struct wlan_beacon_report beacon_report = {0};
 	beacon_report_cb sme_bcn_cb;
 
 	sme_bcn_cb = mac_ctx->lim.sme_bcn_rcv_callback;
