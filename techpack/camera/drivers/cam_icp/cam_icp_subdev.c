@@ -106,7 +106,6 @@ int cam_icp_subdev_close_internal(struct v4l2_subdev *sd,
 	struct v4l2_subdev_fh *fh)
 {
 	int rc = 0;
-	struct cam_hw_mgr_intf *hw_mgr_intf = NULL;
 	struct cam_node *node = v4l2_get_subdevdata(sd);
 
 	mutex_lock(&g_icp_dev.icp_lock);
@@ -117,13 +116,6 @@ int cam_icp_subdev_close_internal(struct v4l2_subdev *sd,
 	g_icp_dev.open_cnt--;
 	if (!node) {
 		CAM_ERR(CAM_ICP, "Invalid args");
-		rc = -EINVAL;
-		goto end;
-	}
-
-	hw_mgr_intf = &node->hw_mgr_intf;
-	if (!hw_mgr_intf) {
-		CAM_ERR(CAM_ICP, "hw_mgr_intf is not initialized");
 		rc = -EINVAL;
 		goto end;
 	}
@@ -171,6 +163,8 @@ static int cam_icp_component_bind(struct device *dev,
 		return -EINVAL;
 	}
 
+	g_icp_dev.open_cnt = 0; /* COS17_R10_W4_CAM_ICP_SUBDEV_FIX */
+	mutex_init(&g_icp_dev.icp_lock);
 	g_icp_dev.sd.pdev = pdev;
 	g_icp_dev.sd.internal_ops = &cam_icp_subdev_internal_ops;
 	g_icp_dev.sd.close_seq_prior = CAM_SD_CLOSE_MEDIUM_PRIORITY;
@@ -182,6 +176,7 @@ static int cam_icp_component_bind(struct device *dev,
 	}
 
 	node = (struct cam_node *) g_icp_dev.sd.token;
+	g_icp_dev.node = node;
 
 	hw_mgr_intf = kzalloc(sizeof(*hw_mgr_intf), GFP_KERNEL);
 	if (!hw_mgr_intf) {
@@ -217,9 +212,6 @@ static int cam_icp_component_bind(struct device *dev,
 	cam_smmu_set_client_page_fault_handler(iommu_hdl,
 		cam_icp_dev_iommu_fault_handler, node);
 
-	g_icp_dev.open_cnt = 0;
-	mutex_init(&g_icp_dev.icp_lock);
-
 	CAM_DBG(CAM_ICP, "Component bound successfully");
 
 	return rc;
@@ -227,11 +219,14 @@ static int cam_icp_component_bind(struct device *dev,
 ctx_fail:
 	for (--i; i >= 0; i--)
 		cam_icp_context_deinit(&g_icp_dev.ctx_icp[i]);
+	cam_icp_hw_mgr_deinit();
 hw_init_fail:
 	kfree(hw_mgr_intf);
 hw_alloc_fail:
+	g_icp_dev.node = NULL;
 	cam_subdev_remove(&g_icp_dev.sd);
 probe_fail:
+	mutex_destroy(&g_icp_dev.icp_lock);
 	return rc;
 }
 
@@ -253,13 +248,20 @@ static void cam_icp_component_unbind(struct device *dev,
 		return;
 	}
 
-	for (i = 0; i < CAM_ICP_CTX_MAX; i++)
-		cam_icp_context_deinit(&g_icp_dev.ctx_icp[i]);
+	{
+		struct cam_hw_mgr_intf *hw_mgr_intf =
+			g_icp_dev.ctx[0].hw_mgr_intf;
 
-	cam_icp_hw_mgr_deinit();
-	cam_node_deinit(g_icp_dev.node);
-	cam_subdev_remove(&g_icp_dev.sd);
-	mutex_destroy(&g_icp_dev.icp_lock);
+		for (i = 0; i < CAM_ICP_CTX_MAX; i++)
+			cam_icp_context_deinit(&g_icp_dev.ctx_icp[i]);
+
+		cam_icp_hw_mgr_deinit();
+		cam_node_deinit(g_icp_dev.node);
+		g_icp_dev.node = NULL;
+		kfree(hw_mgr_intf);
+		cam_subdev_remove(&g_icp_dev.sd);
+		mutex_destroy(&g_icp_dev.icp_lock);
+	}
 }
 
 const static struct component_ops cam_icp_component_ops = {
