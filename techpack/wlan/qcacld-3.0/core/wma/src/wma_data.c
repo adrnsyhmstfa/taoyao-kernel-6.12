@@ -1561,6 +1561,10 @@ int wma_mcc_vdev_tx_pause_evt_handler(void *handle, uint8_t *event,
 		return -EINVAL;
 
 	wmi_event = param_buf->fixed_param;
+	if (!wmi_event) {
+		wma_err("Invalid tx pause fixed param");
+		return -EINVAL;
+	}
 	vdev_map = wmi_event->vdev_map;
 	/* FW mapped vdev from ID
 	 * vdev_map = (1 << vdev_id)
@@ -1995,6 +1999,10 @@ int wma_thermal_mgmt_evt_handler(void *handle, uint8_t *event, uint32_t len)
 	}
 
 	tm_event = param_buf->fixed_param;
+	if (!tm_event) {
+		wma_err("Invalid thermal mgmt fixed param");
+		return -EINVAL;
+	}
 	wma_debug("Thermal mgmt event received with temperature %d",
 		 tm_event->temperature_degreeC);
 
@@ -2300,6 +2308,7 @@ QDF_STATUS wma_tx_packet(void *wma_context, void *tx_frame, uint16_t frmLen,
 
 	if (vdev_id >= wma_handle->max_bssid) {
 		wma_err("tx packet with invalid vdev_id :%d", vdev_id);
+		cds_packet_free((void *)tx_frame);
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -2959,7 +2968,7 @@ void wma_tx_abort(uint8_t vdev_id)
 	struct peer_flush_params param = {0};
 
 	wma = cds_get_context(QDF_MODULE_ID_WMA);
-	if (!wma)
+	if (!wma || vdev_id >= wma->max_bssid)
 		return;
 
 	iface = &wma->interfaces[vdev_id];
