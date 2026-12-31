@@ -198,7 +198,8 @@ static void lim_process_sae_msg_ap(struct mac_context *mac,
 		 * request and make it invalid in preauth context. It'll be
 		 * freed later in the legacy path.
 		 */
-		bool assoc_req_copied;
+		/* COS17_R7_W3_LIM_MSG_QUEUE_FIX */
+		bool assoc_req_copied = false;
 
 		assoc_req->present = false;
 		pe_debug("Assoc req cached; handle it");
@@ -356,9 +357,11 @@ static void lim_process_set_hw_mode_resp(struct mac_context *mac, void *body)
 	} else {
 		param->status = resp->status;
 		param->cfgd_hw_mode_index = resp->cfgd_hw_mode_index;
-		param->num_vdev_mac_entries = resp->num_vdev_mac_entries;
+		param->num_vdev_mac_entries =
+			QDF_MIN((uint32_t)resp->num_vdev_mac_entries,
+				(uint32_t)QDF_ARRAY_SIZE(param->vdev_mac_map));
 
-		for (i = 0; i < resp->num_vdev_mac_entries; i++) {
+		for (i = 0; i < param->num_vdev_mac_entries; i++) {
 			param->vdev_mac_map[i].vdev_id =
 				resp->vdev_mac_map[i].vdev_id;
 			param->vdev_mac_map[i].mac_id =
@@ -811,8 +814,11 @@ static void lim_fill_sap_bcn_pkt_meta(struct scan_cache_entry *scan_entry,
 	rx_pkt->pkt_meta.frequency = scan_entry->channel.chan_freq;
 	rx_pkt->pkt_meta.mpdu_hdr_len = sizeof(struct ieee80211_frame);
 	rx_pkt->pkt_meta.mpdu_len = scan_entry->raw_frame.len;
-	rx_pkt->pkt_meta.mpdu_data_len = rx_pkt->pkt_meta.mpdu_len -
-					rx_pkt->pkt_meta.mpdu_hdr_len;
+	if (rx_pkt->pkt_meta.mpdu_len >= rx_pkt->pkt_meta.mpdu_hdr_len)
+		rx_pkt->pkt_meta.mpdu_data_len = rx_pkt->pkt_meta.mpdu_len -
+						rx_pkt->pkt_meta.mpdu_hdr_len;
+	else
+		rx_pkt->pkt_meta.mpdu_data_len = 0;
 
 	rx_pkt->pkt_meta.mpdu_hdr_ptr = scan_entry->raw_frame.ptr;
 	rx_pkt->pkt_meta.mpdu_data_ptr = rx_pkt->pkt_meta.mpdu_hdr_ptr +
@@ -1687,6 +1693,10 @@ static void lim_process_sme_obss_scan_ind(struct mac_context *mac_ctx,
 	struct sme_obss_ht40_scanind_msg *ht40_scanind;
 
 	ht40_scanind = (struct sme_obss_ht40_scanind_msg *)msg->bodyptr;
+	if (!ht40_scanind) {
+		pe_err("ht40_scanind is NULL");
+		return;
+	}
 	session = pe_find_session_by_bssid(mac_ctx,
 			ht40_scanind->mac_addr.bytes, &session_id);
 	if (!session) {
@@ -2035,6 +2045,10 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 		break;
 #ifdef FEATURE_AP_MCC_CH_AVOIDANCE
 	case WMA_UPDATE_Q2Q_IE_IND:
+		if (!msg->bodyptr) {
+			pe_err("WMA_UPDATE_Q2Q_IE_IND bodyptr is NULL");
+			break;
+		}
 		qdf_mem_zero(&beacon_params, sizeof(tUpdateBeaconParams));
 		beacon_params.paramChangeBitmap = 0;
 		for (i = 0; i < mac_ctx->lim.maxBssId; i++) {
