@@ -1436,35 +1436,9 @@ enum hrtimer_restart rmnet_map_flush_tx_packet_queue(struct hrtimer *t)
 
 static void rmnet_map_linearize_copy(struct sk_buff *dst, struct sk_buff *src)
 {
-	unsigned int linear = src->len - src->data_len, target = src->len;
-	unsigned char *src_buf;
-	struct sk_buff *skb;
+	void *dst_buf = skb_put(dst, src->len);
 
-	src_buf = src->data;
-	skb_put_data(dst, src_buf, linear);
-	target -= linear;
-
-	skb = src;
-
-	while (target) {
-		unsigned int i = 0, non_linear = 0;
-
-		for (i = 0; i < skb_shinfo(skb)->nr_frags; i++) {
-			non_linear = skb_frag_size(&skb_shinfo(skb)->frags[i]);
-			src_buf = skb_frag_address(&skb_shinfo(skb)->frags[i]);
-
-			skb_put_data(dst, src_buf, non_linear);
-			target -= non_linear;
-		}
-
-		if (skb_shinfo(skb)->frag_list) {
-			skb = skb_shinfo(skb)->frag_list;
-			continue;
-		}
-
-		if (skb->next)
-			skb = skb->next;
-	}
+	skb_copy_bits(src, 0, dst_buf, src->len);
 }
 
 static void rmnet_free_agg_pages(struct rmnet_aggregation_state *state)
