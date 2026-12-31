@@ -406,6 +406,9 @@ QDF_STATUS wlan_cp_stats_peer_cs_deinit(struct peer_cp_stats *peer_cs)
 {
 	struct peer_mc_cp_stats *peer_mc_stats = peer_cs->peer_stats;
 
+	if (!peer_mc_stats)
+		return QDF_STATUS_SUCCESS;
+
 	qdf_mem_free(peer_mc_stats->adv_stats);
 	peer_mc_stats->adv_stats = NULL;
 	qdf_mem_free(peer_mc_stats->extd_stats);
@@ -435,6 +438,7 @@ QDF_STATUS ucfg_mc_cp_stats_inc_wake_lock_stats_by_protocol(
 	psoc_mc_stats = psoc_cp_stats_priv->obj_stats;
 
 	if (!psoc_mc_stats) {
+		wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
 		cp_stats_err("psoc mc stats is null");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
@@ -482,6 +486,9 @@ QDF_STATUS ucfg_mc_cp_stats_inc_wake_lock_stats_by_dst_addr(
 	struct psoc_mc_cp_stats *psoc_mc_stats;
 	struct wake_lock_stats *stats;
 
+	if (!dest_mac)
+		return QDF_STATUS_E_NULL_VALUE;
+
 	psoc_cp_stats_priv = wlan_cp_stats_get_psoc_stats_obj(psoc);
 	if (!psoc_cp_stats_priv) {
 		cp_stats_err("psoc cp stats object is null");
@@ -491,6 +498,7 @@ QDF_STATUS ucfg_mc_cp_stats_inc_wake_lock_stats_by_dst_addr(
 	wlan_cp_stats_psoc_obj_lock(psoc_cp_stats_priv);
 	psoc_mc_stats = psoc_cp_stats_priv->obj_stats;
 	if (!psoc_mc_stats) {
+		wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
 		cp_stats_err("psoc mc stats is null");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
@@ -655,6 +663,7 @@ QDF_STATUS ucfg_mc_cp_stats_get_vdev_wake_lock_stats(
 	psoc_mc_stats = psoc_cp_stats_priv->obj_stats;
 
 	if (!psoc_mc_stats) {
+		wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
 		cp_stats_err("psoc mc stats is null");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
@@ -691,6 +700,11 @@ QDF_STATUS ucfg_mc_cp_stats_write_wow_stats(
 
 	wlan_cp_stats_psoc_obj_lock(psoc_cp_stats_priv);
 	psoc_mc_stats = psoc_cp_stats_priv->obj_stats;
+	if (!psoc_mc_stats) {
+		wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
+		cp_stats_err("psoc mc stats is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 	unspecified_wake_count = psoc_mc_stats->wow_unspecified_wake_up_count;
 	wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
 
@@ -890,6 +904,11 @@ bool ucfg_mc_cp_stats_is_req_pending(struct wlan_objmgr_psoc *psoc,
 	struct psoc_mc_cp_stats *psoc_mc_stats;
 	struct psoc_cp_stats *psoc_cp_stats_priv;
 
+	if (type >= TYPE_MAX) {
+		cp_stats_err("Invalid type index: %d", type);
+		return false;
+	}
+
 	psoc_cp_stats_priv = wlan_cp_stats_get_psoc_stats_obj(psoc);
 	if (!psoc_cp_stats_priv) {
 		cp_stats_err("psoc cp stats object is null");
@@ -898,6 +917,11 @@ bool ucfg_mc_cp_stats_is_req_pending(struct wlan_objmgr_psoc *psoc,
 
 	wlan_cp_stats_psoc_obj_lock(psoc_cp_stats_priv);
 	psoc_mc_stats = psoc_cp_stats_priv->obj_stats;
+	if (!psoc_mc_stats) {
+		wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
+		cp_stats_err("psoc mc stats is null");
+		return false;
+	}
 	pending_req_map = psoc_mc_stats->pending.type_map;
 	wlan_cp_stats_psoc_obj_unlock(psoc_cp_stats_priv);
 
