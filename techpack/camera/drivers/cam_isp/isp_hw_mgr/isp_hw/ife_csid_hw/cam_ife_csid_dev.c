@@ -18,7 +18,7 @@
 static struct cam_hw_intf *cam_ife_csid_hw_list[CAM_IFE_CSID_HW_NUM_MAX] = {
 	0, 0, 0, 0};
 
-/* COS17_R10_W3A_CAM_IFE_CSID_DEV_FIX */
+static char csid_dev_name[8]; /* COS17_R10_W3A_CAM_IFE_CSID_DEV_FIX */
 
 static int cam_ife_csid_component_bind(struct device *dev,
 	struct device *master_dev, void *data)
