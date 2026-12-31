@@ -340,6 +340,9 @@ void lim_ft_prepare_add_bss_req(struct mac_context *mac,
 			ft_session->peSessionId,
 			eLIM_MLM_WT_ADD_BSS_RSP_FT_REASSOC_STATE));
 	}
+	/* COS17_R7_W3_LIM_FT_FIX */
+	if (ft_session->ftPEContext.pAddBssReq)
+		qdf_mem_free(ft_session->ftPEContext.pAddBssReq);
 	ft_session->ftPEContext.pAddBssReq = pAddBssParams;
 
 	pe_debug("Saving SIR_HAL_ADD_BSS_REQ for pre-auth ap");
@@ -926,6 +929,7 @@ void lim_process_ft_aggr_qos_rsp(struct mac_context *mac,
 	}
 	if (!LIM_IS_STA_ROLE(pe_session)) {
 		pe_err("pe_session is not in STA mode");
+		qdf_mem_free(pAggrQosRspMsg);
 		return;
 	}
 	for (i = 0; i < QCA_WLAN_AC_ALL; i++) {
