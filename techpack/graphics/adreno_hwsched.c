@@ -492,8 +492,9 @@ static bool _check_context_queue(struct adreno_context *drawctxt, u32 count)
 	 * invalidated while we were asleep
 	 */
 
-	if (kgsl_context_invalid(&drawctxt->base))
-		ret = false;
+	if (kgsl_context_invalid(&drawctxt->base) || /* COS17_R6_ADRENO_HWSCHED_FIX */
+		kgsl_context_detached(&drawctxt->base))
+		ret = true;
 	else
 		ret = ((drawctxt->queued + count) < _context_drawqueue_size) ? 1 : 0;
 
@@ -792,6 +793,11 @@ static int hwsched_queue_context(struct adreno_device *adreno_dev,
 	if (!_kgsl_context_get(&drawctxt->base))
 		return 0;
 
+	if (!jobs_cache) {
+		kgsl_context_put(&drawctxt->base);
+		return -ENOMEM;
+	}
+
 	job = kmem_cache_alloc(jobs_cache, GFP_ATOMIC);
 	if (!job) {
 		kgsl_context_put(&drawctxt->base);
@@ -854,6 +860,9 @@ static int hwsched_sendcmd(struct adreno_device *adreno_dev,
 	int is_current_rt = rt_task(current);
 	int nice = task_nice(current);
 #endif
+
+	if (!obj_cache)
+		return -ENOMEM;
 
 	obj = kmem_cache_alloc(obj_cache, GFP_KERNEL);
 	if (!obj)
@@ -1393,6 +1402,7 @@ static int adreno_hwsched_queue_cmds(struct kgsl_device_private *dev_priv,
 	struct adreno_dispatch_job *job;
 	int ret;
 	unsigned int i, user_ts;
+	unsigned int old_tail, old_queued, old_ts, old_queued_ts;
 
 	/*
 	 * There is always a possibility that dispatcher may end up pushing
@@ -1429,6 +1439,9 @@ static int adreno_hwsched_queue_cmds(struct kgsl_device_private *dev_priv,
 
 	/* wait for the suspend gate */
 	wait_for_completion(&device->halt_gate);
+
+	if (!jobs_cache)
+		return -ENOMEM;
 
 	job = kmem_cache_alloc(jobs_cache, GFP_KERNEL);
 	if (!job)
@@ -1935,7 +1948,9 @@ static void adreno_hwsched_dispatcher_close(struct adreno_device *adreno_dev)
 	adreno_set_dispatch_ops(adreno_dev, NULL);
 
 	kmem_cache_destroy(jobs_cache);
+	jobs_cache = NULL;
 	kmem_cache_destroy(obj_cache);
+	obj_cache = NULL;
 
 	sysfs_remove_files(&device->dev->kobj, _hwsched_attr_list);
 
