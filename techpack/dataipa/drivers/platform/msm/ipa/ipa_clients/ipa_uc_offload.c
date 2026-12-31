@@ -90,7 +90,12 @@ static int ipa_commit_partial_hdr(
 			 "%s_ipv4", netdev_name);
 	snprintf(hdr->hdr[1].name, sizeof(hdr->hdr[1].name),
 			 "%s_ipv6", netdev_name);
-	for (i = IPA_IP_v4; i < IPA_IP_MAX; i++) {
+	for (i = IPA_IP_v4; i < IPA_IP_MAX; i++) { /* COS17_R4_IPA_UC_OFFLOAD_FIX */
+		if (!hdr_info[i].hdr || hdr_info[i].hdr_len > IPA_HDR_MAX_SIZE) {
+			IPA_UC_OFFLOAD_ERR("invalid hdr[%d] len=%u\n",
+					   i, hdr_info[i].hdr_len);
+			return -EINVAL;
+		}
 		hdr->hdr[i].hdr_len = hdr_info[i].hdr_len;
 		memcpy(hdr->hdr[i].hdr, hdr_info[i].hdr, hdr->hdr[i].hdr_len);
 		hdr->hdr[i].type = hdr_info[i].hdr_type;
@@ -178,7 +183,7 @@ static int ipa_uc_offload_ntn_reg_intf(
 		IPA_UC_OFFLOAD_ERR("fail to register PM client\n");
 		return -EFAULT;
 	}
-	memcpy(ntn_ctx->netdev_name, inp->netdev_name, IPA_RESOURCE_NAME_MAX);
+	strscpy(ntn_ctx->netdev_name, inp->netdev_name, IPA_RESOURCE_NAME_MAX);
 	ntn_ctx->hdr_len = inp->hdr_info[0].hdr_len;
 	ntn_ctx->notify = inp->notify;
 	ntn_ctx->priv = inp->priv;
@@ -440,9 +445,8 @@ int ipa_uc_ntn_conn_pipes(struct ipa_ntn_conn_in_params *inp,
 	if (result) {
 		IPA_UC_OFFLOAD_ERR("fail to setup uc offload pipes: %d\n",
 				result);
-		ntn_ctx->state = prev_state;
 		result = -EFAULT;
-		goto fail;
+		goto fail_pm;
 	}
 
 	if (ntn_ctx->conn.dl.smmu_enabled) {
@@ -450,18 +454,24 @@ int ipa_uc_ntn_conn_pipes(struct ipa_ntn_conn_in_params *inp,
 			&inp->dl);
 		if (result) {
 			IPA_UC_OFFLOAD_ERR("alloc failure on TX\n");
-			goto fail;
+			goto fail_pipes;
 		}
 		result = ipa_uc_ntn_alloc_conn_smmu_info(&ntn_ctx->conn.ul,
 			&inp->ul);
 		if (result) {
 			ipa_uc_ntn_free_conn_smmu_info(&ntn_ctx->conn.dl);
 			IPA_UC_OFFLOAD_ERR("alloc failure on RX\n");
-			goto fail;
+			goto fail_pipes;
 		}
 	}
 
-fail:
+	return 0;
+fail_pipes:
+	ipa3_tear_down_uc_offload_pipes(ipa_get_ep_mapping(inp->ul.client),
+		ipa_get_ep_mapping(inp->dl.client), inp);
+fail_pm:
+	ntn_ctx->state = prev_state;
+	ipa_pm_deactivate_sync(ntn_ctx->pm_hdl);
 	return result;
 }
 
@@ -716,6 +726,10 @@ int ipa_set_perf_profile(struct ipa_perf_profile *profile)
 		return -EINVAL;
 	}
 
+	if (!profile || !ipa_uc_offload_ctx[IPA_UC_NTN]) {
+		IPA_UC_OFFLOAD_ERR("invalid profile or ntn ctx\n");
+		return -EINVAL;
+	}
 	if (profile->client != IPA_CLIENT_ETHERNET_PROD &&
 		profile->client != IPA_CLIENT_ETHERNET_CONS) {
 		IPA_UC_OFFLOAD_ERR("not supported\n");
