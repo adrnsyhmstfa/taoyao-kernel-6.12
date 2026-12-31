@@ -504,6 +504,11 @@ void hdd_ndp_event_handler(struct wlan_hdd_link_info *link_info,
 	psoc = wlan_vdev_get_psoc(vdev);
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_NAN_ID);
 
+	if (!roam_info) {
+		hdd_err("roam_info is NULL");
+		return;
+	}
+
 	if (roam_status == eCSR_ROAM_NDP_STATUS_UPDATE) {
 		switch (roam_result) {
 		case eCSR_ROAM_RESULT_NDI_CREATE_RSP:
@@ -1025,6 +1030,11 @@ hdd_ndi_drv_ndi_create_rsp_handler(uint8_t vdev_id,
 	sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(link_info);
 	adapter = link_info->adapter;
 
+	if (!ndi_rsp) {
+		hdd_err("ndi_rsp is NULL");
+		return;
+	}
+
 	roam_info = qdf_mem_malloc(sizeof(*roam_info));
 	if (!roam_info)
 		return;
@@ -1224,8 +1234,10 @@ int hdd_ndp_new_peer_handler(uint8_t vdev_id, uint16_t sta_id,
 	}
 
 	roam_info = qdf_mem_malloc(sizeof(*roam_info));
-	if (!roam_info)
+	if (!roam_info) {
+		hdd_delete_peer(sta_ctx, peer_mac_addr);
 		return -ENOMEM;
+	}
 	qdf_copy_macaddr(&roam_info->bssid, peer_mac_addr);
 
 	/* this function is called for each new peer */
