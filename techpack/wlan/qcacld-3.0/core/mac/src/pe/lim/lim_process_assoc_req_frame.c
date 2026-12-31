@@ -1681,7 +1681,9 @@ static bool lim_update_sta_ds(struct mac_context *mac_ctx, tSirMacAddr sa,
 	 * check here if the parsedAssocReq already pointing to the assoc_req
 	 * and free it before assigning this new assoc_req
 	 */
-	if (session->parsedAssocReq) {
+	/* COS17_R7_W3_LIM_ASSOC_REQ_FIX */
+	if (session->parsedAssocReq &&
+	    sta_ds->assocId < session->dph.dphHashTable.size) {
 		tmp_assoc_req = session->parsedAssocReq[sta_ds->assocId];
 		if (tmp_assoc_req) {
 			lim_free_assoc_req_frm_buf(tmp_assoc_req);
