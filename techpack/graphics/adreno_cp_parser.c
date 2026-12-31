@@ -473,7 +473,7 @@ static int adreno_ib_find_objs(struct kgsl_device *device,
 			} else {
 				ret = ib_parse_type7(device, &src[i], process,
 						ib_obj_list,
-						&ib_parse_vars, ib_level);
+						&ib_parse_vars);
 				/*
 				 * If the parse function failed (probably
 				 * because of a bad decode) then bail out and
