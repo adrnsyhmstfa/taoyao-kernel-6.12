@@ -79,7 +79,7 @@ static int cam_vfe_camif_lite_put_evt_payload(
 		CAM_ERR(CAM_ISP, "Invalid param core_info NULL");
 		return -EINVAL;
 	}
-	if (*evt_payload == NULL) {
+	if (!evt_payload || *evt_payload == NULL) { /* COS17_R10_W3B_CAM_VFE_CAMIF_LITE_VER3_FIX */
 		CAM_ERR(CAM_ISP, "No payload to put");
 		return -EINVAL;
 	}
@@ -149,7 +149,8 @@ static int cam_vfe_camif_lite_err_irq_top_half(
 			evt_payload->ts.mono_time.tv_nsec;
 	}
 
-	for (i = 0; i < th_payload->num_registers; i++)
+	for (i = 0; i < th_payload->num_registers &&
+		i < (CAM_IFE_IRQ_REGISTERS_MAX - 2); i++)
 		evt_payload->irq_reg_val[i] = th_payload->evt_status_arr[i];
 
 	evt_payload->irq_reg_val[i] = cam_io_r(camif_lite_priv->mem_base +
@@ -180,7 +181,7 @@ static int cam_vfe_camif_lite_get_reg_update(
 		return -EINVAL;
 	}
 
-	if (!cdm_args || !cdm_args->res) {
+	if (!cdm_args || !cdm_args->res || !cdm_args->cmd.cmd_buf_addr) {
 		CAM_ERR(CAM_ISP,
 			"Invalid args: cdm args %pK", cdm_args);
 		return -EINVAL;
@@ -190,14 +191,15 @@ static int cam_vfe_camif_lite_get_reg_update(
 
 	cdm_util_ops = (struct cam_cdm_utils_ops *)cdm_args->res->cdm_ops;
 
-	if (!cdm_util_ops) {
+	if (!cdm_util_ops || !cdm_util_ops->cdm_required_size_reg_random ||
+		!cdm_util_ops->cdm_write_regrandom) {
 		CAM_ERR(CAM_ISP, "Invalid CDM ops");
 		return -EINVAL;
 	}
 
 	size = cdm_util_ops->cdm_required_size_reg_random(1);
 	/* since cdm returns dwords, we need to convert it into bytes */
-	if ((size * 4) > cdm_args->cmd.size) {
+	if (size > (U32_MAX / 4) || (size * 4) > cdm_args->cmd.size) {
 		CAM_ERR(CAM_ISP, "buf size:%d is not sufficient, expected: %d",
 			cdm_args->cmd.size, size);
 		return -EINVAL;
@@ -224,7 +226,8 @@ int cam_vfe_camif_lite_ver3_acquire_resource(
 	struct cam_vfe_mux_camif_lite_data    *camif_lite_data;
 	struct cam_vfe_acquire_args           *acquire_data;
 
-	if (!camif_lite_res) {
+	if (!camif_lite_res || !acquire_param ||
+		!camif_lite_res->res_priv) {
 		CAM_ERR(CAM_ISP, "Error Invalid input arguments");
 		return -EINVAL;
 	}
@@ -350,6 +353,7 @@ skip_core_cfg:
 			CAM_ERR(CAM_ISP, "IRQ handle subscribe failure");
 			rc = -ENOMEM;
 			rsrc_data->irq_handle = 0;
+			goto err_unsub;
 		}
 	}
 
@@ -370,6 +374,7 @@ skip_core_cfg:
 			CAM_ERR(CAM_ISP, "IRQ handle subscribe failure");
 			rc = -ENOMEM;
 			rsrc_data->sof_irq_handle = 0;
+			goto err_unsub;
 		}
 	}
 
@@ -395,12 +400,35 @@ subscribe_err:
 			CAM_ERR(CAM_ISP, "Error IRQ handle subscribe failure");
 			rc = -ENOMEM;
 			rsrc_data->irq_err_handle = 0;
+			goto err_unsub;
 		}
 	}
 
 	CAM_DBG(CAM_ISP, "VFE:%d CAMIF LITE:%d Start Done",
 		camif_lite_res->hw_intf->hw_idx,
 		camif_lite_res->res_id);
+	return 0;
+
+err_unsub:
+	if (rsrc_data->irq_handle > 0) {
+		cam_irq_controller_unsubscribe_irq(
+			rsrc_data->vfe_irq_controller,
+			rsrc_data->irq_handle);
+		rsrc_data->irq_handle = 0;
+	}
+	if (rsrc_data->sof_irq_handle > 0) {
+		cam_irq_controller_unsubscribe_irq(
+			rsrc_data->vfe_irq_controller,
+			rsrc_data->sof_irq_handle);
+		rsrc_data->sof_irq_handle = 0;
+	}
+	if (rsrc_data->irq_err_handle > 0) {
+		cam_irq_controller_unsubscribe_irq(
+			rsrc_data->vfe_irq_controller,
+			rsrc_data->irq_err_handle);
+		rsrc_data->irq_err_handle = 0;
+	}
+	camif_lite_res->res_state = CAM_ISP_RESOURCE_STATE_RESERVED;
 	return rc;
 }
 
@@ -494,16 +522,16 @@ dump_rdi_1:
 		camif_lite_priv->hw_intf->hw_idx);
 	if (!soc_private->is_ife_lite) {
 		for (offset = 0x9C00; offset <= 0x9DFC; offset += 0x4) {
-			if (offset == 0x9A08)
-				offset = 0x9A60;
+			if (offset == 0x9C08)
+				offset = 0x9C60;
 			val = cam_soc_util_r(camif_lite_priv->soc_info,
 				0, offset);
 			CAM_INFO(CAM_ISP, "offset 0x%X value 0x%X",
 				offset, val);
-			if (offset == 0x9A60)
-				offset = 0x9A64;
-			else if (offset == 0x9A70)
-				offset = 0x9BEC;
+			if (offset == 0x9C60)
+				offset = 0x9C64;
+			else if (offset == 0x9C70)
+				offset = 0x9DEC;
 		}
 	} else {
 		for (offset = 0x1400; offset <= 0x15FC; offset += 0x4) {
@@ -634,7 +662,7 @@ dump_lcr:
 		if (offset == 0xA260)
 			offset = 0xA264;
 		else if (offset == 0xA280)
-			offset = 0xA1EC;
+			offset = 0xA3EC;
 	}
 
 wr_dump:
@@ -766,12 +794,17 @@ static int cam_vfe_camif_lite_process_cmd(
 			arg_size);
 		break;
 	case CAM_ISP_HW_CMD_CORE_CONFIG:
+		if (arg_size != sizeof(struct cam_vfe_core_config_args))
+			return -EINVAL;
 		rc = cam_vfe_camif_lite_ver3_core_config(rsrc_node, cmd_args);
 		break;
 	case CAM_ISP_HW_CMD_SET_CAMIF_DEBUG:
+		if (arg_size != sizeof(uint32_t) || !rsrc_node->res_priv)
+			return -EINVAL;
 		camif_lite_priv = (struct cam_vfe_mux_camif_lite_data *)
 			rsrc_node->res_priv;
 		camif_lite_priv->camif_debug = *((uint32_t *)cmd_args);
+		rc = 0;
 		break;
 	case CAM_ISP_HW_CMD_BLANKING_UPDATE:
 		rc = 0;
@@ -791,6 +824,9 @@ static void cam_vfe_camif_lite_overflow_debug_info(
 	struct cam_vfe_soc_private *soc_private = NULL;
 	uint32_t val0, val1, val2, val3;
 
+	if (!camif_lite_priv || !camif_lite_priv->soc_info ||
+		!camif_lite_priv->soc_info->soc_private)
+		return;
 	soc_private = camif_lite_priv->soc_info->soc_private;
 
 	val0 = cam_io_r(camif_lite_priv->mem_base +
@@ -844,13 +880,13 @@ static void cam_vfe_camif_lite_print_status(uint32_t *status,
 	uint32_t violation_mask = 0x3F00, violation_status = 0;
 	uint32_t bus_overflow_status = 0, status_0 = 0, status_2 = 0;
 	struct cam_vfe_soc_private *soc_private = NULL;
-	uint32_t val0, val1, val2, val3, val4;
+	uint32_t val0 = 0, val1 = 0, val2 = 0, val3 = 0, val4 = 0;
 	uint32_t camera_hw_version;
 	int rc = 0;
 
-	val3 = val4 = 0;
-
-	if (!status) {
+	if (!status || !camif_lite_priv ||
+		!camif_lite_priv->soc_info ||
+		!camif_lite_priv->soc_info->soc_private) {
 		CAM_ERR(CAM_ISP, "Invalid params");
 		return;
 	}
@@ -1087,7 +1123,8 @@ static int cam_vfe_camif_lite_handle_irq_top_half(uint32_t evt_id,
 
 	cam_isp_hw_get_timestamp(&evt_payload->ts);
 
-	for (i = 0; i < th_payload->num_registers; i++)
+	for (i = 0; i < th_payload->num_registers &&
+		i < CAM_IFE_IRQ_REGISTERS_MAX; i++)
 		evt_payload->irq_reg_val[i] = th_payload->evt_status_arr[i];
 
 	th_payload->evt_payload_priv = evt_payload;
@@ -1120,9 +1157,13 @@ static int cam_vfe_camif_lite_handle_irq_bottom_half(
 	camif_lite_priv = camif_lite_node->res_priv;
 	payload         = evt_payload_priv;
 
-	soc_private = camif_lite_priv->soc_info->soc_private;
+	soc_private = (camif_lite_priv && camif_lite_priv->soc_info) ?
+		camif_lite_priv->soc_info->soc_private : NULL;
 	if (!soc_private) {
 		CAM_ERR(CAM_ISP, "Invalid soc_private");
+		if (camif_lite_priv)
+			cam_vfe_camif_lite_put_evt_payload(
+				camif_lite_priv, &payload);
 		return -ENODEV;
 	}
 
@@ -1276,8 +1317,14 @@ int cam_vfe_camif_lite_ver3_init(
 		camif_lite_hw_info;
 	int                                       i = 0;
 
+	if (!hw_intf || !soc_info || !camif_lite_info ||
+		!camif_lite_node) {
+		CAM_ERR(CAM_ISP, "Invalid camif_lite init args");
+		return -EINVAL;
+	}
+
 	CAM_DBG(CAM_ISP, "VFE:%d CAMIF LITE:%d Init",
-		camif_lite_node->res_id, camif_lite_node->res_id);
+		hw_intf->hw_idx, camif_lite_node->res_id);
 
 	camif_lite_priv = kzalloc(sizeof(*camif_lite_priv),
 		GFP_KERNEL);
@@ -1319,29 +1366,35 @@ int cam_vfe_camif_lite_ver3_init(
 int cam_vfe_camif_lite_ver3_deinit(
 	struct cam_isp_resource_node  *camif_lite_node)
 {
-	struct cam_vfe_mux_camif_lite_data *camif_lite_priv =
-		camif_lite_node->res_priv;
+	struct cam_vfe_mux_camif_lite_data *camif_lite_priv;
 	int                                 i = 0;
 
-	CAM_DBG(CAM_ISP, "VFE:%d CAMIF LITE:%d Deinit",
-		camif_lite_node->hw_intf->hw_idx, camif_lite_node->res_id);
+	if (!camif_lite_node) {
+		CAM_ERR(CAM_ISP, "Error. camif_lite_node is NULL");
+		return -ENODEV;
+	}
 
-	INIT_LIST_HEAD(&camif_lite_priv->free_payload_list);
-	for (i = 0; i < CAM_VFE_CAMIF_LITE_EVT_MAX; i++)
-		INIT_LIST_HEAD(&camif_lite_priv->evt_payload[i].list);
+	camif_lite_priv = camif_lite_node->res_priv;
+	CAM_DBG(CAM_ISP, "VFE:%d CAMIF LITE:%d Deinit",
+		camif_lite_node->hw_intf ?
+		camif_lite_node->hw_intf->hw_idx : -1,
+		camif_lite_node->res_id);
 
 	camif_lite_node->start = NULL;
 	camif_lite_node->stop  = NULL;
 	camif_lite_node->process_cmd = NULL;
 	camif_lite_node->top_half_handler = NULL;
 	camif_lite_node->bottom_half_handler = NULL;
-
 	camif_lite_node->res_priv = NULL;
 
 	if (!camif_lite_priv) {
 		CAM_ERR(CAM_ISP, "Error. camif_priv is NULL");
 		return -ENODEV;
 	}
+
+	INIT_LIST_HEAD(&camif_lite_priv->free_payload_list);
+	for (i = 0; i < CAM_VFE_CAMIF_LITE_EVT_MAX; i++)
+		INIT_LIST_HEAD(&camif_lite_priv->evt_payload[i].list);
 
 	kfree(camif_lite_priv);
 
