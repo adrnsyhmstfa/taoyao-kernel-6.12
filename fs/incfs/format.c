@@ -480,22 +480,27 @@ int incfs_write_data_block_to_backing_file(struct backing_file_context *bfc,
 	struct incfs_blockmap_entry bm_entry = {};
 	int result = 0;
 	loff_t data_offset = 0;
-	loff_t bm_entry_off =
-		bm_base_off + sizeof(struct incfs_blockmap_entry) * block_index;
+	loff_t bm_entry_off;
 
 	if (!bfc)
 		return -EFAULT;
 
-	if (block.len >= (1 << 16) || block_index < 0)
+	/* COS17_R13_W3_FORMAT_WRITE_DATA_FIX */
+	if (block.len >= (1 << 16) || block_index < 0 || bm_base_off <= 0)
 		return -EINVAL;
 
 	LOCK_REQUIRED(bfc->bc_mutex);
 
 	data_offset = incfs_get_end_offset(bfc->bc_file);
-	if (data_offset <= bm_entry_off) {
+	if (data_offset < (loff_t)sizeof(bm_entry) ||
+	    bm_base_off > data_offset - (loff_t)sizeof(bm_entry) ||
+	    (u64)block_index > (u64)(data_offset - (loff_t)sizeof(bm_entry) -
+				     bm_base_off) / sizeof(bm_entry)) {
 		/* Blockmap entry is beyond the file's end. It is not normal. */
 		return -EINVAL;
 	}
+	bm_entry_off = bm_base_off +
+		       (loff_t)sizeof(struct incfs_blockmap_entry) * block_index;
 
 	/* Write the block data at the end of the backing file. */
 	result = write_to_bf(bfc, block.data, block.len, data_offset);
@@ -521,24 +526,49 @@ int incfs_write_hash_block_to_backing_file(struct backing_file_context *bfc,
 {
 	struct incfs_blockmap_entry bm_entry = {};
 	int result;
+	int data_blocks;
 	loff_t data_offset = 0;
 	loff_t file_end = 0;
-	loff_t bm_entry_off =
-		bm_base_off +
-		sizeof(struct incfs_blockmap_entry) *
-			(block_index + get_blocks_count_for_size(file_size));
+	loff_t bm_entry_off;
+	u64 bm_idx;
 
 	if (!bfc)
 		return -EFAULT;
 
+	/* COS17_R13_W3_FORMAT_WRITE_HASH_FIX */
+	if (block_index < 0 || block.len > INCFS_DATA_FILE_BLOCK_SIZE ||
+	    hash_area_off < 0 || bm_base_off <= 0 || file_size < 0)
+		return -EINVAL;
+
+	if (file_size > 0 &&
+	    (u64)(file_size - 1) / INCFS_DATA_FILE_BLOCK_SIZE >= INT_MAX)
+		return -EINVAL;
+
+	data_blocks = get_blocks_count_for_size(file_size);
+
 	LOCK_REQUIRED(bfc->bc_mutex);
 
-	data_offset = hash_area_off + block_index * INCFS_DATA_FILE_BLOCK_SIZE;
 	file_end = incfs_get_end_offset(bfc->bc_file);
-	if (data_offset + block.len > file_end) {
+	if (file_end < (loff_t)block.len ||
+	    hash_area_off > file_end - (loff_t)block.len ||
+	    (u64)block_index > (u64)(file_end - (loff_t)block.len -
+				     hash_area_off) / INCFS_DATA_FILE_BLOCK_SIZE) {
 		/* Block is located beyond the file's end. It is not normal. */
 		return -EINVAL;
 	}
+	data_offset = hash_area_off +
+		      (loff_t)block_index * INCFS_DATA_FILE_BLOCK_SIZE;
+
+	bm_idx = (u64)block_index + (u64)data_blocks;
+	if (file_end < (loff_t)sizeof(bm_entry) ||
+	    bm_base_off > file_end - (loff_t)sizeof(bm_entry) ||
+	    bm_idx > (u64)(file_end - (loff_t)sizeof(bm_entry) - bm_base_off) /
+		     sizeof(bm_entry)) {
+		/* Blockmap entry is beyond the file's end. It is not normal. */
+		return -EINVAL;
+	}
+	bm_entry_off = bm_base_off +
+		       (loff_t)(bm_idx * sizeof(struct incfs_blockmap_entry));
 
 	result = write_to_bf(bfc, block.data, block.len, data_offset);
 	if (result)
@@ -575,17 +605,26 @@ int incfs_read_blockmap_entries(struct backing_file_context *bfc,
 		int start_index, int blocks_number,
 		loff_t bm_base_off)
 {
-	loff_t bm_entry_off =
-		bm_base_off + sizeof(struct incfs_blockmap_entry) * start_index;
-	const size_t bytes_to_read = sizeof(struct incfs_blockmap_entry)
-					* blocks_number;
-	int result = 0;
+	loff_t bm_entry_off;
+	size_t bytes_to_read;
+	ssize_t result = 0;
 
 	if (!bfc || !entries)
 		return -EFAULT;
 
+	/* COS17_R13_W3_FORMAT_BM_READ_FIX */
+	if (blocks_number <= 0)
+		return -EINVAL;
+
 	if (start_index < 0 || bm_base_off <= 0)
 		return -ENODATA;
+
+	if ((u64)start_index >
+	    (u64)(LLONG_MAX - bm_base_off) / sizeof(*entries))
+		return -EINVAL;
+
+	bm_entry_off = bm_base_off + (loff_t)sizeof(*entries) * start_index;
+	bytes_to_read = sizeof(*entries) * (size_t)blocks_number;
 
 	result = incfs_kread(bfc, entries, bytes_to_read, bm_entry_off);
 	if (result < 0)
@@ -599,6 +638,7 @@ int incfs_read_file_header(struct backing_file_context *bfc,
 {
 	ssize_t bytes_read = 0;
 	struct incfs_file_header fh = {};
+	loff_t md_off;
 
 	if (!bfc || !first_md_off)
 		return -EFAULT;
@@ -622,8 +662,13 @@ int incfs_read_file_header(struct backing_file_context *bfc,
 	if (le16_to_cpu(fh.fh_header_size) != sizeof(fh))
 		return -EILSEQ;
 
+	/* COS17_R13_W3_FORMAT_FH_MD_OFF_FIX */
+	md_off = le64_to_cpu(fh.fh_first_md_offset);
+	if (md_off < 0 || (md_off > 0 && md_off < (loff_t)sizeof(fh)))
+		return -EBADMSG;
+
 	if (first_md_off)
-		*first_md_off = le64_to_cpu(fh.fh_first_md_offset);
+		*first_md_off = md_off;
 	if (uuid)
 		*uuid = fh.fh_uuid;
 	if (file_size)
@@ -734,8 +779,9 @@ int incfs_read_next_metadata_record(struct backing_file_context *bfc,
 ssize_t incfs_kread(struct backing_file_context *bfc, void *buf, size_t size,
 		    loff_t pos)
 {
+	/* COS17_R13_W3_FORMAT_KRW_SSIZE_FIX */
 	const struct cred *old_cred = override_creds(bfc->bc_cred);
-	int ret = kernel_read(bfc->bc_file, buf, size, &pos);
+	ssize_t ret = kernel_read(bfc->bc_file, buf, size, &pos);
 
 	revert_creds(old_cred);
 	return ret;
@@ -745,7 +791,7 @@ ssize_t incfs_kwrite(struct backing_file_context *bfc, const void *buf,
 		     size_t size, loff_t pos)
 {
 	const struct cred *old_cred = override_creds(bfc->bc_cred);
-	int ret = kernel_write(bfc->bc_file, buf, size, &pos);
+	ssize_t ret = kernel_write(bfc->bc_file, buf, size, &pos);
 
 	revert_creds(old_cred);
 	return ret;
