@@ -540,7 +540,7 @@ static QDF_STATUS vdev_mgr_start_param_update(
 					struct vdev_start_params *param)
 {
 	struct wlan_channel *des_chan;
-	uint32_t dfs_reg;
+	uint32_t dfs_reg = 0; /* COS17_R3_VDEV_MGR_DFS_REG_INIT_FIX */
 	bool is_stadfs_en = false;
 	struct wlan_objmgr_vdev *vdev;
 	struct wlan_objmgr_pdev *pdev;
