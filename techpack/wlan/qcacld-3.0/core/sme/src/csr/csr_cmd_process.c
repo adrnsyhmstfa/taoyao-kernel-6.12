@@ -40,8 +40,15 @@ QDF_STATUS csr_msg_processor(struct mac_context *mac_ctx, void *msg_buf)
 {
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	tSirSmeRsp *sme_rsp = (tSirSmeRsp *) msg_buf;
-	uint8_t vdev_id = sme_rsp->vdev_id;
+	uint8_t vdev_id;
 	enum csr_roam_state cur_state;
+
+	/* COS17_R7_W4_CSR_CMD_PROC_FIX */
+	if (!sme_rsp || sme_rsp->vdev_id >= WLAN_MAX_VDEVS) {
+		sme_err("Invalid sme_rsp or vdev_id");
+		return QDF_STATUS_E_INVAL;
+	}
+	vdev_id = sme_rsp->vdev_id;
 	enum csr_roam_substate sub_state;
 
 	cur_state = sme_get_current_roam_state(MAC_HANDLE(mac_ctx), vdev_id);
