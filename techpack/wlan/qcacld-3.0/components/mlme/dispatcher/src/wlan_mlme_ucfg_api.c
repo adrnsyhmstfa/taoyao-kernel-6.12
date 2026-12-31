@@ -185,7 +185,7 @@ static uint32_t ucfg_mlme_convert_power_cfg_chan_to_freq(
 	uint32_t count = 0, rem_length = length, copied_length = 0, i = 0;
 	struct pwr_channel_info *pwr_cfg_data;
 
-	if (max_length < sizeof(tSirMacChanInfo))
+	if (max_length < sizeof(struct pwr_channel_info))
 		return 0;
 
 	pwr_cfg_data = qdf_mem_malloc(max_length);
