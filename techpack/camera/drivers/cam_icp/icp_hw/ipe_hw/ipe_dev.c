@@ -71,11 +71,16 @@ static int cam_ipe_component_bind(struct device *dev,
 	int                                rc = 0;
 	struct cam_cpas_query_cap query;
 	uint32_t cam_caps;
-	uint32_t hw_idx;
+	uint32_t hw_idx = 0; /* COS17_R10_W4_IPE_DEV_FIX */
 	struct platform_device *pdev = to_platform_device(dev);
 
-	of_property_read_u32(pdev->dev.of_node,
+	rc = of_property_read_u32(pdev->dev.of_node,
 		"cell-index", &hw_idx);
+	if (rc || hw_idx >= ARRAY_SIZE(cam_ipe_hw_info)) {
+		CAM_ERR(CAM_ICP, "Invalid ipe cell-index rc=%d idx=%u",
+			rc, hw_idx);
+		return rc ? rc : -EINVAL;
+	}
 
 	rc = cam_cpas_get_hw_info(&query.camera_family,
 			&query.camera_version, &query.cpas_version,
@@ -123,6 +128,7 @@ static int cam_ipe_component_bind(struct device *dev,
 	ipe_dev->core_info = kzalloc(sizeof(struct cam_ipe_device_core_info),
 		GFP_KERNEL);
 	if (!ipe_dev->core_info) {
+		platform_set_drvdata(pdev, NULL);
 		kfree(ipe_dev);
 		kfree(ipe_dev_intf);
 		return -ENOMEM;
@@ -133,6 +139,7 @@ static int cam_ipe_component_bind(struct device *dev,
 		&pdev->dev);
 	if (!match_dev) {
 		CAM_DBG(CAM_ICP, "No ipe hardware info");
+		platform_set_drvdata(pdev, NULL);
 		kfree(ipe_dev->core_info);
 		kfree(ipe_dev);
 		kfree(ipe_dev_intf);
@@ -146,6 +153,7 @@ static int cam_ipe_component_bind(struct device *dev,
 		ipe_dev);
 	if (rc < 0) {
 		CAM_ERR(CAM_ICP, "failed to init_soc");
+		platform_set_drvdata(pdev, NULL);
 		kfree(ipe_dev->core_info);
 		kfree(ipe_dev);
 		kfree(ipe_dev_intf);
@@ -183,10 +191,20 @@ static void cam_ipe_component_unbind(struct device *dev,
 
 	CAM_DBG(CAM_ICP, "Unbinding component: %s", pdev->name);
 	ipe_dev_intf = platform_get_drvdata(pdev);
+	if (!ipe_dev_intf)
+		return;
 	ipe_dev = ipe_dev_intf->hw_priv;
+	if (!ipe_dev) {
+		platform_set_drvdata(pdev, NULL);
+		kfree(ipe_dev_intf);
+		return;
+	}
 	core_info = (struct cam_ipe_device_core_info *)ipe_dev->core_info;
-	cam_cpas_unregister_client(core_info->cpas_handle);
+	if (core_info)
+		cam_cpas_unregister_client(core_info->cpas_handle);
 	cam_ipe_deinit_soc_resources(&ipe_dev->soc_info);
+	mutex_destroy(&ipe_dev->hw_mutex);
+	platform_set_drvdata(pdev, NULL);
 	kfree(ipe_dev->core_info);
 	kfree(ipe_dev);
 	kfree(ipe_dev_intf);
