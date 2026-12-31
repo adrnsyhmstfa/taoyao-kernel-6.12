@@ -382,9 +382,11 @@ static QDF_STATUS p2p_peer_obj_destroy_notification(
 
 	peer_type = wlan_peer_get_peer_type(peer);
 
+	/* COS17_R7_W6_P2P_MAIN_FIX */
 	if ((peer_type == WLAN_PEER_STA) && (mode == QDF_P2P_GO_MODE)) {
 
-		p2p_vdev_obj->non_p2p_peer_count--;
+		if (p2p_vdev_obj->non_p2p_peer_count)
+			p2p_vdev_obj->non_p2p_peer_count--;
 
 		if (!p2p_vdev_obj->non_p2p_peer_count &&
 		    (p2p_vdev_obj->noa_status == false)) {
@@ -686,6 +688,26 @@ QDF_STATUS p2p_component_deinit(void)
 {
 	QDF_STATUS status;
 	QDF_STATUS ret_status = QDF_STATUS_SUCCESS;
+
+	status = wlan_objmgr_unregister_peer_destroy_handler(
+				WLAN_UMAC_COMP_P2P,
+				p2p_peer_obj_destroy_notification,
+				NULL);
+	if (status != QDF_STATUS_SUCCESS) {
+		p2p_err("Failed to unregister p2p peer delete handler, %d",
+			status);
+		ret_status = status;
+	}
+
+	status = wlan_objmgr_unregister_peer_create_handler(
+				WLAN_UMAC_COMP_P2P,
+				p2p_peer_obj_create_notification,
+				NULL);
+	if (status != QDF_STATUS_SUCCESS) {
+		p2p_err("Failed to unregister p2p peer create handler, %d",
+			status);
+		ret_status = status;
+	}
 
 	status = wlan_objmgr_unregister_vdev_create_handler(
 				WLAN_UMAC_COMP_P2P,
@@ -1089,6 +1111,7 @@ QDF_STATUS p2p_process_evt(struct scheduler_msg *msg)
 QDF_STATUS p2p_msg_flush_callback(struct scheduler_msg *msg)
 {
 	struct tx_action_context *tx_action;
+	struct p2p_roc_context *roc_ctx;
 
 	if (!msg || !(msg->bodyptr)) {
 		p2p_err("invalid msg");
@@ -1099,8 +1122,18 @@ QDF_STATUS p2p_msg_flush_callback(struct scheduler_msg *msg)
 	switch (msg->type) {
 	case P2P_MGMT_TX:
 		tx_action = (struct tx_action_context *)msg->bodyptr;
+		if (tx_action->p2p_soc_obj && tx_action->id)
+			qdf_idr_remove(&tx_action->p2p_soc_obj->p2p_idr,
+				       tx_action->id);
 		qdf_mem_free(tx_action->buf);
 		qdf_mem_free(tx_action);
+		break;
+	case P2P_ROC_REQ:
+		roc_ctx = (struct p2p_roc_context *)msg->bodyptr;
+		if (roc_ctx->p2p_soc_obj)
+			qdf_idr_remove(&roc_ctx->p2p_soc_obj->p2p_idr,
+				       roc_ctx->id);
+		qdf_mem_free(roc_ctx);
 		break;
 	default:
 		qdf_mem_free(msg->bodyptr);
@@ -1641,6 +1674,11 @@ QDF_STATUS p2p_process_noa(struct p2p_noa_event *noa_event)
 	}
 	noa_info = noa_event->noa_info;
 	p2p_soc_obj = noa_event->p2p_soc_obj;
+	if (!noa_info || !p2p_soc_obj || !p2p_soc_obj->soc) {
+		p2p_err("invalid noa_info or p2p_soc_obj");
+		qdf_mem_free(noa_info);
+		return QDF_STATUS_E_INVAL;
+	}
 	psoc = p2p_soc_obj->soc;
 
 	p2p_debug("psoc:%pK, index:%d, opps_ps:%d, ct_window:%d, num_desc:%d, vdev_id:%d",
@@ -1669,6 +1707,11 @@ QDF_STATUS p2p_process_noa(struct p2p_noa_event *noa_event)
 
 	p2p_vdev_obj = wlan_objmgr_vdev_get_comp_private_obj(vdev,
 			WLAN_UMAC_COMP_P2P);
+	if (!p2p_vdev_obj) {
+		p2p_err("p2p vdev obj is NULL");
+		status = QDF_STATUS_E_INVAL;
+		goto fail;
+	}
 	if (!(p2p_vdev_obj->noa_info)) {
 		p2p_vdev_obj->noa_info =
 			qdf_mem_malloc(sizeof(struct p2p_noa_info));
