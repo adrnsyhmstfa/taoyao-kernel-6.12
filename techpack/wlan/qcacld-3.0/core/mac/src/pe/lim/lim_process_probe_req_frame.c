@@ -187,11 +187,12 @@ static void lim_update_pbc_session_entry(struct mac_context *mac,
  * @return None
  */
 
+/* COS17_R7_W3_LIM_PROBE_REQ_FIX */
 void lim_wpspbc_close(struct mac_context *mac, struct pe_session *pe_session)
 {
 
 	lim_remove_timeout_pbc_sessions(mac, pe_session->pAPWPSPBCSession);
-
+	pe_session->pAPWPSPBCSession = NULL;
 }
 
 /**
