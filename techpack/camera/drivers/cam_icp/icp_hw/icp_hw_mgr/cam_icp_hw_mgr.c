@@ -2701,9 +2701,10 @@ static int cam_icp_process_msg_pkt_type(
 
 	case HFI_MSG_IPEBPS_ASYNC_COMMAND_INDIRECT_ACK:
 		CAM_DBG(CAM_ICP, "received ASYNC_INDIRECT_ACK");
-		rc = cam_icp_mgr_process_indirect_ack_msg(msg_ptr);
 		size_processed = (
 			(struct hfi_msg_ipebps_async_ack *)msg_ptr)->size;
+		rc = cam_icp_mgr_process_indirect_ack_msg(msg_ptr,
+			size_processed);
 		break;
 
 	case  HFI_MSG_IPEBPS_ASYNC_COMMAND_DIRECT_ACK:
