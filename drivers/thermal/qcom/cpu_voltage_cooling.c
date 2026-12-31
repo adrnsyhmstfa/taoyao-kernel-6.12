@@ -236,7 +236,7 @@ opp_err_cpu1_exit:
 static int cc_init(struct device *dev, struct device_node *np, int *cpus)
 {
 	struct cc_limits_data *cc_cdev;
-	int idx = 0, ret = 0;
+	int idx = 0, added = 0, ret = 0;
 	struct cpufreq_policy *policy;
 
 	mutex_lock(&cc_list_lock);
@@ -452,6 +452,8 @@ static int cc_cooling_probe(struct platform_device *pdev)
 		for (idx = 0; idx < cpu_count; idx++) {
 			dev_phandle = of_parse_phandle(subsys_np, "qcom,cluster1",
 							idx);
+			if (!dev_phandle)
+				continue;
 			for_each_possible_cpu(cpu) {
 				cpu_dev = get_cpu_device(cpu);
 				if (cpu_dev && cpu_dev->of_node ==
