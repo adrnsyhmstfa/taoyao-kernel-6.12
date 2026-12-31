@@ -35,7 +35,14 @@ QDF_STATUS pmo_tgt_set_pkt_filter(struct wlan_objmgr_vdev *vdev,
 	struct wlan_pmo_tx_ops pmo_tx_ops;
 	struct qdf_mac_addr peer_bssid;
 
+	/* COS17_R7_W5_PMO_TGT_PKT_FILTER_FIX */
 	pmo_enter();
+
+	if (!pmo_set_pkt_fltr_req) {
+		pmo_err("pmo_set_pkt_fltr_req is null");
+		status = QDF_STATUS_E_NULL_VALUE;
+		goto out;
+	}
 
 	psoc = wlan_vdev_get_psoc(vdev);
 	if (!psoc) {
@@ -69,6 +76,7 @@ QDF_STATUS pmo_tgt_set_pkt_filter(struct wlan_objmgr_vdev *vdev,
 
 	qdf_copy_macaddr(&pmo_set_pkt_fltr_req->bssid,
 				&peer_bssid);
+	qdf_copy_macaddr(&request_buf->bssid, &peer_bssid);
 
 	pmo_tx_ops = GET_PMO_TX_OPS_FROM_PSOC(psoc);
 	if (!pmo_tx_ops.send_set_pkt_filter) {
@@ -101,6 +109,12 @@ QDF_STATUS pmo_tgt_clear_pkt_filter(struct wlan_objmgr_vdev *vdev,
 
 	pmo_enter();
 
+	if (!pmo_clr_pkt_fltr_param) {
+		pmo_err("pmo_clr_pkt_fltr_param is null");
+		status = QDF_STATUS_E_NULL_VALUE;
+		goto out;
+	}
+
 	psoc = wlan_vdev_get_psoc(vdev);
 	if (!psoc) {
 		pmo_err("psoc unavailable for vdev %pK", vdev);
@@ -131,6 +145,7 @@ QDF_STATUS pmo_tgt_clear_pkt_filter(struct wlan_objmgr_vdev *vdev,
 
 	qdf_copy_macaddr(&pmo_clr_pkt_fltr_param->bssid,
 			 &peer_bssid);
+	qdf_copy_macaddr(&request_buf->bssid, &peer_bssid);
 
 	pmo_tx_ops = GET_PMO_TX_OPS_FROM_PSOC(psoc);
 	if (!pmo_tx_ops.send_clear_pkt_filter) {
