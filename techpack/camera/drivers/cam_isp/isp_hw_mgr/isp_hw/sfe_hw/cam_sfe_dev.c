@@ -18,7 +18,7 @@
 
 static struct cam_hw_intf *cam_sfe_hw_list[CAM_SFE_HW_NUM_MAX];
 
-static char sfe_dev_name[8];
+/* COS17_R10_W3A_CAM_SFE_DEV_FIX */
 static uint32_t g_num_sfe_hws;
 
 static int cam_sfe_component_bind(struct device *dev,
@@ -140,6 +140,7 @@ free_core_info:
 free_sfe_hw:
 	kfree(sfe_info);
 free_sfe_hw_intf:
+	platform_set_drvdata(pdev, NULL);
 	kfree(sfe_hw_intf);
 end:
 	return rc;
@@ -244,6 +245,9 @@ void cam_sfe_remove(struct platform_device *pdev)
 int cam_sfe_hw_init(struct cam_hw_intf **sfe_hw, uint32_t hw_idx)
 {
 	int rc = 0;
+
+	if (!sfe_hw || hw_idx >= CAM_SFE_HW_NUM_MAX)
+		return -EINVAL;
 
 	if (cam_sfe_hw_list[hw_idx]) {
 		*sfe_hw = cam_sfe_hw_list[hw_idx];
