@@ -156,8 +156,11 @@ struct qmp_mbox {
 	bool rx_disabled;
 	bool tx_sent;
 	u32 idx_in_flight;
+	/* COS17_R12_W6_MSM_QMP_FIX */
 	u32 mcore_mbox_offset;
 	u32 mcore_mbox_size;
+	u32 ucore_mbox_size;
+	size_t desc_size;
 	struct qmp_pkt rx_pkt;
 	struct qmp_pkt tx_pkt;
 	struct work_struct tx_work;
@@ -197,6 +200,7 @@ struct qmp_device {
 	struct list_head mboxes;
 
 	void __iomem *msgram;
+	resource_size_t msgram_size;
 	void __iomem *tx_irq_reg;
 	void __iomem *rx_reset_reg;
 
@@ -266,21 +270,28 @@ static void qmp_notify_timeout(struct work_struct *work)
 {
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct qmp_mbox *mbox = container_of(dwork, struct qmp_mbox, dwork);
-	struct mbox_chan *chan = &mbox->ctrl.chans[mbox->idx_in_flight];
+	struct mbox_chan *chan = NULL;
 	int err = -ETIME;
 	unsigned long flags;
+	u32 idx;
 
 	spin_lock_irqsave(&mbox->tx_lock, flags);
 	if (!mbox->tx_sent) {
 		spin_unlock_irqrestore(&mbox->tx_lock, flags);
 		return;
 	}
-	QMP_ERR(mbox->mdev->ilc, "tx timeout for %d\n", mbox->idx_in_flight);
+	idx = mbox->idx_in_flight;
+	if (idx < mbox->ctrl.num_chans)
+		chan = &mbox->ctrl.chans[idx];
+	QMP_ERR(mbox->mdev->ilc, "tx timeout for %d\n", idx);
 	QMP_BUG(mbox->tx_sent);
-	iowrite32(0, mbox->desc + mbox->mcore_mbox_offset);
+	if (mbox->mcore_mbox_offset <= mbox->desc_size &&
+	    mbox->desc_size - mbox->mcore_mbox_offset >= sizeof(u32))
+		iowrite32(0, mbox->desc + mbox->mcore_mbox_offset);
 	mbox->tx_sent = false;
 	spin_unlock_irqrestore(&mbox->tx_lock, flags);
-	mbox_chan_txdone(chan, err);
+	if (chan)
+		mbox_chan_txdone(chan, err);
 }
 
 static inline void qmp_schedule_tx_timeout(struct qmp_mbox *mbox)
@@ -403,7 +414,12 @@ static int qmp_send_data(struct mbox_chan *chan, void *data)
 		return -EAGAIN;
 	}
 
-	if (pkt->size + sizeof(pkt->size) > mbox->mcore_mbox_size) {
+	if (mbox->mcore_mbox_size < sizeof(pkt->size) ||
+	    pkt->size > mbox->mcore_mbox_size - sizeof(pkt->size) ||
+	    (pkt->size && !pkt->data) ||
+	    mbox->mcore_mbox_offset > mbox->desc_size ||
+	    mbox->desc_size - mbox->mcore_mbox_offset <
+	    sizeof(pkt->size) + pkt->size) {
 		spin_unlock_irqrestore(&mbox->tx_lock, flags);
 		return -EINVAL;
 	}
@@ -437,12 +453,14 @@ static void qmp_shutdown(struct mbox_chan *chan)
 
 	mutex_lock(&mbox->state_lock);
 	if (mbox->local_state <= LINK_CONNECTED) {
-		mbox->num_assigned--;
+		if (mbox->num_assigned)
+			mbox->num_assigned--;
 		goto out;
 	}
 
 	if (mbox->local_state == LOCAL_CONNECTING) {
-		mbox->num_assigned--;
+		if (mbox->num_assigned)
+			mbox->num_assigned--;
 		mbox->local_state = LINK_CONNECTED;
 		goto out;
 	}
@@ -572,18 +590,41 @@ static void __qmp_rx_worker(struct qmp_mbox *mbox)
 		mbox->version.version = desc.version;
 		mbox->version.features = desc.features;
 		set_ucore_link_ack(mbox, desc.ucore.link_state);
+		if (!mbox->rx_disabled && desc.ucore.mailbox_size) {
+			if (desc.ucore.mailbox_size < sizeof(u32) ||
+			    desc.ucore.mailbox_size > mbox->desc_size ||
+			    desc.ucore.mailbox_offset > mbox->desc_size - sizeof(u32) ||
+			    desc.ucore.mailbox_size >
+			    mbox->desc_size - desc.ucore.mailbox_offset) {
+				QMP_ERR(mdev->ilc, "Invalid ucore mailbox geometry\n");
+				break;
+			}
+		}
 		if (desc.mcore.mailbox_size) {
+			if (desc.mcore.mailbox_size < sizeof(u32) ||
+			    desc.mcore.mailbox_offset > mbox->desc_size - sizeof(u32) ||
+			    desc.mcore.mailbox_size >
+			    mbox->desc_size - desc.mcore.mailbox_offset) {
+				QMP_ERR(mdev->ilc, "Invalid mcore mailbox geometry\n");
+				break;
+			}
 			mbox->mcore_mbox_size = desc.mcore.mailbox_size;
 			mbox->mcore_mbox_offset = desc.mcore.mailbox_offset;
 		}
+		kfree(mbox->rx_pkt.data);
+		mbox->rx_pkt.data = NULL;
+		mbox->ucore_mbox_size = 0;
+		if (!mbox->rx_disabled && desc.ucore.mailbox_size) {
+			mbox->rx_pkt.data = kzalloc(desc.ucore.mailbox_size,
+						    GFP_KERNEL);
+			if (!mbox->rx_pkt.data) {
+				QMP_ERR(mdev->ilc, "Failed to allocate rx pkt\n");
+				break;
+			}
+			mbox->ucore_mbox_size = desc.ucore.mailbox_size;
+		}
 		init_mcore_state(mbox);
 		mbox->local_state = LINK_NEGOTIATION;
-		mbox->rx_pkt.data = kzalloc(desc.ucore.mailbox_size,
-					    GFP_KERNEL);
-		if (!mbox->rx_pkt.data) {
-			QMP_ERR(mdev->ilc, "Failed to allocate rx pkt\n");
-			break;
-		}
 		QMP_INFO(mdev->ilc, "Set to link negotiation\n");
 		send_irq(mdev);
 		break;
@@ -655,13 +696,19 @@ static void __qmp_rx_worker(struct qmp_mbox *mbox)
 			send_irq(mdev);
 		}
 
-		msg_len = ioread32(mbox->desc + desc.ucore.mailbox_offset);
-		if (msg_len && !mbox->rx_disabled)
-			qmp_recv_data(mbox, desc.ucore.mailbox_offset);
+		if (!mbox->rx_disabled && mbox->ucore_mbox_size &&
+		    desc.ucore.mailbox_offset <= mbox->desc_size &&
+		    mbox->desc_size - desc.ucore.mailbox_offset >= sizeof(u32)) {
+			msg_len = ioread32(mbox->desc + desc.ucore.mailbox_offset);
+			if (msg_len)
+				qmp_recv_data(mbox, desc.ucore.mailbox_offset);
+		}
 
 		spin_lock_irqsave(&mbox->tx_lock, flags);
 		idx = mbox->idx_in_flight;
-		if (mbox->tx_sent) {
+		if (mbox->tx_sent &&
+		    mbox->mcore_mbox_offset <= mbox->desc_size &&
+		    mbox->desc_size - mbox->mcore_mbox_offset >= sizeof(u32)) {
 			msg_len = ioread32(mbox->desc +
 						mbox->mcore_mbox_offset);
 			if (msg_len == 0) {
@@ -671,7 +718,8 @@ static void __qmp_rx_worker(struct qmp_mbox *mbox)
 					 idx);
 
 				spin_unlock_irqrestore(&mbox->tx_lock, flags);
-				mbox_chan_txdone(&mbox->ctrl.chans[idx], 0);
+				if (idx < mbox->ctrl.num_chans)
+					mbox_chan_txdone(&mbox->ctrl.chans[idx], 0);
 				spin_lock_irqsave(&mbox->tx_lock, flags);
 			}
 		}
@@ -716,12 +764,12 @@ static struct mbox_chan *qmp_mbox_of_xlate(struct mbox_controller *mbox,
 	struct qmp_mbox *dev = container_of(mbox, struct qmp_mbox, ctrl);
 	struct mbox_chan *chan;
 
+	mutex_lock(&dev->state_lock);
 	if (dev->num_assigned >= mbox->num_chans || !dev->ctrl.chans) {
+		mutex_unlock(&dev->state_lock);
 		pr_err("%s: QMP out of channels\n", __func__);
 		return ERR_PTR(-ENOMEM);
 	}
-
-	mutex_lock(&dev->state_lock);
 	chan = &dev->ctrl.chans[dev->num_assigned++];
 	mutex_unlock(&dev->state_lock);
 
@@ -749,9 +797,14 @@ static u32 get_mbox_num_chans(struct device_node *node)
 		for (j = 0; j < i; j++) {
 			ret = of_parse_phandle_with_args(np, "mboxes",
 							"#mbox-cells", j, &p);
-			if (!ret && p.np == node) {
-				num_chans++;
-				break;
+			if (!ret) {
+				bool match = (p.np == node);
+
+				of_node_put(p.np);
+				if (match) {
+					num_chans++;
+					break;
+				}
 			}
 		}
 	}
@@ -1107,8 +1160,11 @@ static void qmp_mbox_remove(struct platform_device *pdev)
 	disable_irq(mdev->rx_irq_line);
 
 	list_for_each_entry(mbox, &mdev->mboxes, list) {
+		cancel_delayed_work_sync(&mbox->dwork);
 		mbox_controller_unregister(&mbox->ctrl);
 		kfree(mbox->rx_pkt.data);
+		mbox->rx_pkt.data = NULL;
+		mbox->ucore_mbox_size = 0;
 	}
 }
 
