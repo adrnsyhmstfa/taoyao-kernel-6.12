@@ -3482,7 +3482,6 @@ static void binder_transaction(struct binder_proc *proc,
 			return_error_param = -EPROTO;
 			return_error_line = __LINE__;
 			in_reply_to = NULL;
-			target_thread = NULL;
 			goto err_dead_binder;
 		}
 		target_proc = target_thread->proc;
@@ -5195,7 +5194,7 @@ no_work:
 			break;
 		}
 skip:
-		if (end - ptr < sizeof(tr) + 4) {
+		if (ptr > end || (size_t)(end - ptr) < sizeof(tr) + 4) {
 			binder_inner_proc_unlock(proc);
 			break;
 		}
@@ -5493,21 +5492,29 @@ skip:
 			trsize = sizeof(tr);
 		}
 		if (put_user(cmd, (uint32_t __user *)ptr)) {
+			struct binder_buffer *tbuf = t->buffer;
+
 			if (t_from)
 				binder_thread_dec_tmpref(t_from);
 
+			tbuf->transaction = NULL;
 			binder_cleanup_transaction(t, "put_user failed",
 						   BR_FAILED_REPLY);
+			binder_free_buf(proc, thread, tbuf, false);
 
 			return -EFAULT;
 		}
 		ptr += sizeof(uint32_t);
 		if (copy_to_user(ptr, &tr, trsize)) {
+			struct binder_buffer *tbuf = t->buffer;
+
 			if (t_from)
 				binder_thread_dec_tmpref(t_from);
 
+			tbuf->transaction = NULL;
 			binder_cleanup_transaction(t, "copy_to_user failed",
 						   BR_FAILED_REPLY);
+			binder_free_buf(proc, thread, tbuf, false);
 
 			return -EFAULT;
 		}
