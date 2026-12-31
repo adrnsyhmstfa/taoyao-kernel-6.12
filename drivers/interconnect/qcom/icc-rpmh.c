@@ -29,6 +29,8 @@ void qcom_icc_pre_aggregate(struct icc_node *node)
 	struct qcom_icc_node *qn;
 	struct qcom_icc_provider *qp;
 
+	if (!node || !node->data || !node->provider)
+		return -EINVAL;
 	qn = node->data;
 	qp = to_qcom_provider(node->provider);
 
@@ -38,9 +40,12 @@ void qcom_icc_pre_aggregate(struct icc_node *node)
 		qn->perf_mode[i] = false;
 	}
 
-	for (i = 0; i < qn->num_bcms; i++)
-		qcom_icc_bcm_voter_add(qp->voters[qn->bcms[i]->voter_idx],
-				       qn->bcms[i]);
+	for (i = 0; i < qn->num_bcms; i++) {
+		if (qn->bcms[i] && qn->bcms[i]->voter_idx >= 0 &&
+		    qn->bcms[i]->voter_idx < qp->num_voters)
+			qcom_icc_bcm_voter_add(qp->voters[qn->bcms[i]->voter_idx],
+					       qn->bcms[i]);
+	}
 }
 EXPORT_SYMBOL_GPL(qcom_icc_pre_aggregate);
 
@@ -217,12 +222,12 @@ int qcom_icc_bcm_init(struct qcom_icc_provider *qp, struct qcom_icc_bcm *bcm,
 	}
 
 	data = cmd_db_read_aux_data(bcm->name, &data_count);
-	if (IS_ERR(data)) {
+	if (IS_ERR_OR_NULL(data)) {
 		dev_err(dev, "%s command db read error (%ld)\n",
 			bcm->name, PTR_ERR(data));
-		return PTR_ERR(data);
+		return data ? PTR_ERR(data) : -EINVAL;
 	}
-	if (!data_count) {
+	if (data_count < sizeof(*data)) {
 		dev_err(dev, "%s command db missing or partial aux data\n",
 			bcm->name);
 		return -EINVAL;
@@ -241,6 +246,12 @@ int qcom_icc_bcm_init(struct qcom_icc_provider *qp, struct qcom_icc_bcm *bcm,
 	/* Link Qnodes to their respective BCMs */
 	for (i = 0; i < bcm->num_nodes; i++) {
 		qn = bcm->nodes[i];
+		if (!qn)
+			continue;
+		if (qn->num_bcms >= MAX_BCM_PER_NODE) {
+			dev_err(dev, "Too many BCMs on node %s\n", qn->name);
+			return -ENOSPC;
+		}
 		qn->bcms[qn->num_bcms] = bcm;
 		qn->num_bcms++;
 	}
@@ -285,6 +296,8 @@ static int enable_qos_deps(struct qcom_icc_provider *qp)
 	for (i = 0; i < qp->num_bcms; i++) {
 		bcm = qp->bcms[i];
 		if (bcm_needs_qos_proxy(bcm)) {
+			if (bcm->voter_idx < 0 || bcm->voter_idx >= qp->num_voters)
+				continue;
 			keepalive = bcm->keepalive;
 			bcm->keepalive = true;
 
@@ -322,6 +335,8 @@ static void disable_qos_deps(struct qcom_icc_provider *qp)
 	for (i = 0; i < qp->num_bcms; i++) {
 		bcm = qp->bcms[i];
 		if (bcm_needs_qos_proxy(bcm)) {
+			if (bcm->voter_idx < 0 || bcm->voter_idx >= qp->num_voters)
+				continue;
 			voter = qp->voters[bcm->voter_idx];
 			qcom_icc_bcm_voter_add(voter, bcm);
 			qcom_icc_bcm_voter_commit(voter);
