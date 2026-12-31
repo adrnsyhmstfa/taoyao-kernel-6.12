@@ -492,6 +492,9 @@ static size_t snapshot_rb(struct kgsl_device *device, u8 *buf,
 	 * process
 	 */
 
+	if (IS_ERR_OR_NULL(rb->buffer_desc) || !rb->buffer_desc->hostptr)
+		return 0;
+
 	if (remain < KGSL_RB_SIZE + sizeof(*header)) {
 		dev_err(device->dev,
 			"snapshot: Not enough memory for the rb section\n");
