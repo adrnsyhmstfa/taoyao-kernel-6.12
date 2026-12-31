@@ -112,7 +112,11 @@ int ipa3_register_intf_ext(const char *name, const struct ipa_tx_intf *tx,
 
 	strscpy(intf->name, name, IPA_RESOURCE_NAME_MAX);
 
-	if (tx) {
+	if (tx && tx->num_props) { /* COS17_R4_IPA_INTF_FIX */
+		if (!tx->prop) {
+			kfree(intf);
+			return -EINVAL;
+		}
 		intf->num_tx_props = tx->num_props;
 		len = tx->num_props * sizeof(struct ipa_ioc_tx_intf_prop);
 		intf->tx = kmemdup(tx->prop, len, GFP_KERNEL);
@@ -122,7 +126,12 @@ int ipa3_register_intf_ext(const char *name, const struct ipa_tx_intf *tx,
 		}
 	}
 
-	if (rx) {
+	if (rx && rx->num_props) {
+		if (!rx->prop) {
+			kfree(intf->tx);
+			kfree(intf);
+			return -EINVAL;
+		}
 		intf->num_rx_props = rx->num_props;
 		len = rx->num_props * sizeof(struct ipa_ioc_rx_intf_prop);
 		intf->rx = kmemdup(rx->prop, len, GFP_KERNEL);
@@ -131,7 +140,6 @@ int ipa3_register_intf_ext(const char *name, const struct ipa_tx_intf *tx,
 			kfree(intf);
 			return -ENOMEM;
 		}
-		memcpy(intf->rx, rx->prop, len);
 	}
 
 	if (ext) {
@@ -177,7 +185,7 @@ int ipa_deregister_intf(const char *name)
 
 	if ((name == NULL) ||
 	    (strnlen(name, IPA_RESOURCE_NAME_MAX) == IPA_RESOURCE_NAME_MAX)) {
-		IPAERR_RL("invalid param name=%s\n", name);
+		IPAERR_RL("invalid or unterminated intf name\n");
 		return result;
 	}
 
@@ -399,11 +407,17 @@ static int wlan_msg_process(struct ipa_msg_meta *meta, void *buff)
 	uint8_t mac[IPA_MAC_ADDR_SIZE];
 	uint8_t mac2[IPA_MAC_ADDR_SIZE];
 
-	if (!buff)
+	if (!meta || !buff)
 		return -EINVAL;
 	if (meta->msg_type == WLAN_CLIENT_CONNECT_EX) {
 		/* debug print */
+		if (meta->msg_len < sizeof(*event_ex_cur_con))
+			return -EINVAL;
 		event_ex_cur_con = buff;
+		if (event_ex_cur_con->num_of_attribs >
+		    (meta->msg_len - sizeof(*event_ex_cur_con)) /
+		    sizeof(struct ipa_wlan_hdr_attrib_val))
+			return -EINVAL;
 		for (cnt = 0; cnt < event_ex_cur_con->num_of_attribs; cnt++) {
 			if (event_ex_cur_con->attribs[cnt].attrib_type ==
 				WLAN_HDR_ATTRIB_MAC_ADDR) {
