@@ -569,8 +569,8 @@ target_if_send_vdev_spectral_configure_cmd(struct target_if_spectral *spectral,
 	}
 
 	vdev = target_if_spectral_get_vdev(spectral, smode);
-	if (!vdev)
-		return QDF_STATUS_E_NOENT;
+	if (!vdev) /* COS17_R3_TGT_SPECTRAL_FIX */
+		return qdf_status_to_os_return(QDF_STATUS_E_NOENT);
 
 	qdf_mem_zero(&sparam, sizeof(sparam));
 
@@ -601,8 +601,9 @@ target_if_send_vdev_spectral_configure_cmd(struct target_if_spectral *spectral,
 	sparam.center_freq2 = param->ss_frequency.cfreq2;
 	sparam.chan_width = param->ss_bandwidth;
 
-	return psoc_spectral->wmi_ops.wmi_spectral_configure_cmd_send(
-				GET_WMI_HDL_FROM_PDEV(pdev), &sparam);
+	return qdf_status_to_os_return(
+		psoc_spectral->wmi_ops.wmi_spectral_configure_cmd_send(
+			GET_WMI_HDL_FROM_PDEV(pdev), &sparam));
 }
 
 /**
@@ -658,7 +659,7 @@ target_if_send_vdev_spectral_enable_cmd(struct target_if_spectral *spectral,
 
 	vdev = target_if_spectral_get_vdev(spectral, smode);
 	if (!vdev)
-		return QDF_STATUS_E_NOENT;
+		return qdf_status_to_os_return(QDF_STATUS_E_NOENT);
 
 	qdf_mem_zero(&param, sizeof(param));
 
@@ -671,8 +672,9 @@ target_if_send_vdev_spectral_enable_cmd(struct target_if_spectral *spectral,
 	param.enabled = is_spectral_enabled;
 	param.mode = smode;
 
-	return psoc_spectral->wmi_ops.wmi_spectral_enable_cmd_send(
-				GET_WMI_HDL_FROM_PDEV(pdev), &param);
+	return qdf_status_to_os_return(
+		psoc_spectral->wmi_ops.wmi_spectral_enable_cmd_send(
+			GET_WMI_HDL_FROM_PDEV(pdev), &param));
 }
 
 /**
@@ -4083,11 +4085,10 @@ target_if_pdev_spectral_init(struct wlan_objmgr_pdev *pdev)
 	/* Init spectral capability */
 	if (target_if_init_spectral_capability(spectral, target_type) !=
 					QDF_STATUS_SUCCESS) {
-		qdf_mem_free(spectral);
-		return NULL;
+		goto fail;
 	}
 	if (target_if_spectral_attach_simulation(spectral) < 0)
-		return NULL;
+		goto fail;
 
 	target_if_init_spectral_ops(spectral);
 	target_if_spectral_timestamp_war_init(&spectral->timestamp_war);
@@ -6064,9 +6065,13 @@ target_if_is_agile_supported_cur_chmask(struct target_if_spectral *spectral,
 	}
 
 	table_id = mac_phy_cap->chainmask_table_id;
-	table =  &ext_svc_param->chainmask_table[table_id];
-	if (!table) {
-		spectral_err("chainmask table not found");
+	if (table_id >= PSOC_MAX_CHAINMASK_TABLES) {
+		spectral_err("invalid chainmask table_id %u", table_id);
+		return QDF_STATUS_E_FAILURE;
+	}
+	table = &ext_svc_param->chainmask_table[table_id];
+	if (table->num_valid_chainmasks && !table->cap_list) {
+		spectral_err("chainmask table cap_list is null");
 		return QDF_STATUS_E_FAILURE;
 	}
 
