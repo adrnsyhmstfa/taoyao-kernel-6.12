@@ -131,8 +131,8 @@ fp_t __compression_ratio(struct lut const *entry, int bpp)
 			return entry->compression_ratio[c].ratio;
 	}
 
-	WARN(true, "Shouldn't be here, LUT possibly corrupted?\n");
-	return FP_ZERO; /* impossible */
+	WARN(true, "Shouldn't be here, LUT possibly corrupted?\n"); /* COS17_R6_VIDC_HFI_COMMON_FIX */
+	return FP_ONE; /* fallback avoids div-by-zero */
 }
 
 
@@ -204,6 +204,9 @@ static void __dump_packet(u8 *packet, u32 sid)
 	 * "de ad ba ab " * 8 + '\0'
 	 */
 	char row[3 * 32];
+
+	if (packet_size > VIDC_IFACEQ_VAR_HUGE_PKT_SIZE)
+		packet_size = VIDC_IFACEQ_VAR_HUGE_PKT_SIZE;
 
 	for (c = 0; c * row_size < packet_size; ++c) {
 		int bytes_to_read = ((c + 1) * row_size > packet_size) ?
@@ -444,8 +447,9 @@ static int __hand_off_regulators(struct venus_hfi_device *device, u32 sid)
 
 	return rc;
 err_reg_handoff_failed:
-	venus_hfi_for_each_regulator_reverse_continue(device, rinfo, c)
-		__acquire_regulator(rinfo, device, sid);
+	if (c > 0)
+		venus_hfi_for_each_regulator_reverse_continue(device, rinfo, c - 1)
+			__acquire_regulator(rinfo, device, sid);
 
 	return rc;
 }
@@ -479,14 +483,20 @@ static int __write_queue(struct vidc_iface_q_info *qinfo, u8 *packet,
 	}
 
 	packet_size_in_words = (*(u32 *)packet) >> 2;
-	if (!packet_size_in_words || packet_size_in_words >
-		qinfo->q_array.mem_size>>2) {
+	if (!packet_size_in_words ||
+		packet_size_in_words >= (qinfo->q_array.mem_size >> 2)) {
 		s_vpr_e(sid, "Invalid packet size\n");
 		return -ENODATA;
 	}
 
 	read_idx = queue->qhdr_read_idx;
 	write_idx = queue->qhdr_write_idx;
+	if (read_idx >= (qinfo->q_array.mem_size >> 2) ||
+		write_idx >= (qinfo->q_array.mem_size >> 2)) {
+		s_vpr_e(sid, "Invalid queue index: r=%u w=%u\n",
+			read_idx, write_idx);
+		return -ENODATA;
+	}
 
 	empty_space = (write_idx >=  read_idx) ?
 		((qinfo->q_array.mem_size>>2) - (write_idx -  read_idx)) :
@@ -654,6 +664,13 @@ static int __read_queue(struct vidc_iface_q_info *qinfo, u8 *packet,
 		return -ENODATA;
 	}
 
+	if (read_idx >= (qinfo->q_array.mem_size >> 2) ||
+		write_idx >= (qinfo->q_array.mem_size >> 2)) {
+		d_vpr_e("Invalid queue index: r=%u w=%u\n",
+			read_idx, write_idx);
+		return -ENODATA;
+	}
+
 	read_ptr = (u32 *)((qinfo->q_array.align_virtual_addr) +
 				(read_idx << 2));
 	if (read_ptr < (u32 *)qinfo->q_array.align_virtual_addr ||
@@ -670,8 +687,9 @@ static int __read_queue(struct vidc_iface_q_info *qinfo, u8 *packet,
 	}
 
 	new_read_idx = read_idx + packet_size_in_words;
-	if (((packet_size_in_words << 2) <= VIDC_IFACEQ_VAR_HUGE_PKT_SIZE) &&
-		read_idx <= (qinfo->q_array.mem_size >> 2)) {
+	if (packet_size_in_words <= (VIDC_IFACEQ_VAR_HUGE_PKT_SIZE >> 2) &&
+		packet_size_in_words < (qinfo->q_array.mem_size >> 2) &&
+		read_idx < (qinfo->q_array.mem_size >> 2)) {
 		if (new_read_idx < (qinfo->q_array.mem_size >> 2)) {
 			memcpy(packet, read_ptr,
 					packet_size_in_words << 2);
@@ -706,9 +724,10 @@ static int __read_queue(struct vidc_iface_q_info *qinfo, u8 *packet,
 
 	*pb_tx_req_is_set = (queue->qhdr_tx_req == 1) ? 1 : 0;
 
-	if ((msm_vidc_debug & VIDC_PKT) &&
+	if (!rc && (msm_vidc_debug & VIDC_PKT) &&
 		!(queue->qhdr_type & HFI_Q_ID_CTRL_TO_HOST_DEBUG_Q)) {
-		sid = *((u32 *)packet + 2);
+		sid = (packet_size_in_words >= 3) ?
+			*((u32 *)packet + 2) : DEFAULT_SID;
 		s_vpr_t(sid, "%s: %pK\n", __func__, qinfo);
 		__dump_packet(packet, sid);
 	}
@@ -1212,6 +1231,11 @@ static int __scale_clocks(struct venus_hfi_device *device, u32 sid)
 	u32 rate = 0;
 
 	allowed_clks_tbl = device->res->allowed_clks_tbl;
+	if (!device->clk_freq && (!allowed_clks_tbl ||
+		!device->res->allowed_clks_tbl_size)) {
+		s_vpr_e(sid, "%s: empty allowed_clks_tbl\n", __func__);
+		return -EINVAL;
+	}
 	rate = device->clk_freq ? device->clk_freq :
 		allowed_clks_tbl[0].clock_rate;
 
@@ -2524,7 +2548,7 @@ err_pc_prep:
 static void venus_hfi_pm_handler(struct work_struct *work)
 {
 	int rc = 0;
-	struct venus_hfi_device *device = list_first_entry(
+	struct venus_hfi_device *device = list_first_entry_or_null(
 			&hal_ctxt.dev_head, struct venus_hfi_device, list);
 
 	if (!device) {
@@ -2619,7 +2643,8 @@ static void print_sfr_message(struct venus_hfi_device *device)
 
 	vsfr = (struct hfi_sfr_struct *)device->sfr.align_virtual_addr;
 	if (vsfr) {
-		if (vsfr->bufSize != device->sfr.mem_size) {
+		if (vsfr->bufSize != device->sfr.mem_size ||
+			vsfr->bufSize <= sizeof(u32)) {
 			d_vpr_e("Invalid SFR buf size %d actual %d\n",
 				vsfr->bufSize, device->sfr.mem_size);
 			return;
@@ -2898,10 +2923,15 @@ exit:
 
 static void venus_hfi_core_work_handler(struct work_struct *work)
 {
-	struct venus_hfi_device *device = list_first_entry(
+	struct venus_hfi_device *device = list_first_entry_or_null(
 		&hal_ctxt.dev_head, struct venus_hfi_device, list);
 	int num_responses = 0, i = 0;
 	u32 intr_status;
+
+	if (!device) {
+		d_vpr_e("%s: NULL device\n", __func__);
+		return;
+	}
 
 	mutex_lock(&device->lock);
 	if (!__core_in_valid_state(device)) {
@@ -3096,33 +3126,36 @@ static int __handle_reset_clk(struct msm_vidc_platform_resources *res,
 
 		rst = devm_reset_control_get(&res->pdev->dev,
 				rst_set->reset_tbl[reset_index].name);
-		if (IS_ERR(rst))
+		if (IS_ERR(rst)) {
 			rc = PTR_ERR(rst);
+			rst_set->reset_tbl[reset_index].rst = NULL;
+			goto failed_to_reset;
+		}
 
 		rst_set->reset_tbl[reset_index].rst = rst;
 		break;
 	case ASSERT:
-		if (!rst) {
-			rc = PTR_ERR(rst);
+		if (IS_ERR_OR_NULL(rst)) {
+			rc = rst ? PTR_ERR(rst) : -EINVAL;
 			goto failed_to_reset;
 		}
 
 		rc = reset_control_assert(rst);
 		break;
 	case DEASSERT:
-		if (!rst) {
-			rc = PTR_ERR(rst);
+		if (IS_ERR_OR_NULL(rst)) {
+			rc = rst ? PTR_ERR(rst) : -EINVAL;
 			goto failed_to_reset;
 		}
 		rc = reset_control_deassert(rst);
 		break;
 	default:
 		s_vpr_e(sid, "Invalid reset request\n");
-		if (rc)
-			goto failed_to_reset;
+		rc = -EINVAL;
+		goto failed_to_reset;
 	}
 
-	return 0;
+	return rc;
 
 skip_reset_init:
 failed_to_reset:
@@ -3231,10 +3264,12 @@ static inline int __prepare_enable_clks(struct venus_hfi_device *device,
 	return rc;
 
 fail_clk_enable:
-	venus_hfi_for_each_clock_reverse_continue(device, cl, c) {
-		s_vpr_e(sid, "Clock: %s disable and unprepare\n",
-			cl->name);
-		clk_disable_unprepare(cl->clk);
+	if (c > 0) {
+		venus_hfi_for_each_clock_reverse_continue(device, cl, c - 1) {
+			s_vpr_e(sid, "Clock: %s disable and unprepare\n",
+				cl->name);
+			clk_disable_unprepare(cl->clk);
+		}
 	}
 
 	return rc;
@@ -3427,11 +3462,15 @@ static int __init_resources(struct venus_hfi_device *device,
 	}
 
 	rc = __init_subcaches(device);
-	if (rc)
+	if (rc) {
 		d_vpr_e("Failed to init subcaches: %d\n", rc);
+		goto err_init_subcaches;
+	}
 
 	return rc;
 
+err_init_subcaches:
+	__deinit_bus(device);
 err_init_reset_clk:
 err_init_bus:
 	__deinit_clocks(device);
@@ -3464,6 +3503,8 @@ static int __protect_cp_mem(struct venus_hfi_device *device)
 
 	mutex_lock(&device->res->cb_lock);
 	list_for_each_entry(cb, &device->res->context_banks, list) {
+		if (!cb->name)
+			continue;
 		if (!strcmp(cb->name, "venus_ns")) {
 			memprot.cp_size = cb->addr_range.start;
 
@@ -3585,8 +3626,9 @@ static int __enable_regulators(struct venus_hfi_device *device, u32 sid)
 	return 0;
 
 err_reg_enable_failed:
-	venus_hfi_for_each_regulator_reverse_continue(device, rinfo, c)
-		__disable_regulator(rinfo, device);
+	if (c > 0)
+		venus_hfi_for_each_regulator_reverse_continue(device, rinfo, c - 1)
+			__disable_regulator(rinfo, device);
 
 	return rc;
 }
@@ -3656,7 +3698,13 @@ static int __set_subcaches(struct venus_hfi_device *device, u32 sid)
 	sc_res = &(sc_res_info->rg_subcache_entries_flex[0]);
 
 	venus_hfi_for_each_subcache(device, sinfo) {
-		if (sinfo->isactive) {
+		if (sinfo->isactive && sinfo->subcache) {
+			if (c >= (sizeof(resource) -
+				offsetof(struct hfi_resource_syscache_info_type,
+					rg_subcache_entries)) / sizeof(*sc_res)) {
+				s_vpr_e(sid, "%s: too many subcaches\n", __func__);
+				break;
+			}
 			sc_res[c].size = sinfo->subcache->slice_size;
 			sc_res[c].sc_id = sinfo->subcache->slice_id;
 			c++;
@@ -3715,7 +3763,14 @@ static int __release_subcaches(struct venus_hfi_device *device, u32 sid)
 
 	/* Release resource command to Venus */
 	venus_hfi_for_each_subcache_reverse(device, sinfo) {
-		if (sinfo->isset) {
+		if (sinfo->isset && sinfo->subcache) {
+			if (c >= (sizeof(resource) -
+				offsetof(struct hfi_resource_syscache_info_type,
+					rg_subcache_entries)) / sizeof(*sc_res)) {
+				s_vpr_e(sid, "%s: too many subcaches\n", __func__);
+				sinfo->isset = false;
+				continue;
+			}
 			/* Update the entry */
 			sc_res[c].size = sinfo->subcache->slice_size;
 			sc_res[c].sc_id = sinfo->subcache->slice_id;
@@ -4171,7 +4226,7 @@ static int venus_hfi_get_fw_info(void *dev, struct hal_fw_info *fw_info)
 
 	smem_table_ptr = qcom_smem_get(QCOM_SMEM_HOST_ANY,
 			SMEM_IMAGE_VERSION_TABLE, &smem_block_size);
-	if (smem_table_ptr &&
+	if (!IS_ERR_OR_NULL(smem_table_ptr) &&
 			((smem_image_index_venus +
 			  VENUS_VERSION_LENGTH) <= smem_block_size))
 		memcpy(version,
@@ -4421,19 +4476,36 @@ void venus_hfi_delete_device(void *device)
 		return;
 
 	dev = (struct venus_hfi_device *) device;
+	if (!dev->hal_data)
+		return;
 
 	list_for_each_entry_safe(close, tmp, &hal_ctxt.dev_head, list) {
-		if (close->hal_data->irq == dev->hal_data->irq) {
+		if (close->hal_data &&
+			close->hal_data->irq == dev->hal_data->irq) {
+			free_irq(close->hal_data->irq, close);
 			hal_ctxt.dev_count--;
 			list_del(&close->list);
+			cancel_work_sync(&venus_hfi_work);
+			cancel_delayed_work_sync(&venus_hfi_pm_work);
+			if (close->vidc_workq) {
+				destroy_workqueue(close->vidc_workq);
+				close->vidc_workq = NULL;
+			}
+			if (close->venus_pm_workq) {
+				destroy_workqueue(close->venus_pm_workq);
+				close->venus_pm_workq = NULL;
+			}
 			mutex_destroy(&close->lock);
-			destroy_workqueue(close->vidc_workq);
-			destroy_workqueue(close->venus_pm_workq);
-			free_irq(dev->hal_data->irq, close);
-			iounmap(dev->hal_data->register_base);
+			if (close->res && close->res->pdev &&
+				close->hal_data->register_base)
+				devm_iounmap(&close->res->pdev->dev,
+					close->hal_data->register_base);
 			kfree(close->hal_data);
+			close->hal_data = NULL;
 			kfree(close->response_pkt);
+			close->response_pkt = NULL;
 			kfree(close->raw_packet);
+			close->raw_packet = NULL;
 			break;
 		}
 	}
