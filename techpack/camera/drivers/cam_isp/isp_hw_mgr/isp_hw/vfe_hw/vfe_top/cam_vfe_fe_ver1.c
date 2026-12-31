@@ -162,8 +162,12 @@ int cam_vfe_fe_ver1_acquire_resource(
 
 	int rc = 0;
 
+	if (!fe_res || !acquire_param || !fe_res->res_priv) /* COS17_R10_W3B_CAM_VFE_FE_VER1_FIX */
+		return -EINVAL;
 	fe_data   = (struct cam_vfe_mux_fe_data *)fe_res->res_priv;
 	acquire_data = (struct cam_vfe_acquire_args   *)acquire_param;
+	if (!acquire_data->vfe_in.in_port)
+		return -EINVAL;
 
 	rc = cam_vfe_fe_validate_pix_pattern(
 			acquire_data->vfe_in.in_port->test_pattern);
@@ -204,6 +208,8 @@ static int cam_vfe_fe_resource_init(
 	}
 
 	fe_data   = (struct cam_vfe_mux_fe_data *)fe_res->res_priv;
+	if (!fe_data || !fe_data->soc_info)
+		return -EINVAL;
 
 	soc_info = fe_data->soc_info;
 
@@ -231,6 +237,8 @@ static int cam_vfe_fe_resource_deinit(
 	}
 
 	fe_data   = (struct cam_vfe_mux_fe_data *)fe_res->res_priv;
+	if (!fe_data || !fe_data->soc_info)
+		return -EINVAL;
 
 	soc_info = fe_data->soc_info;
 
@@ -301,15 +309,25 @@ static int cam_vfe_fe_resource_start(
 		val);
 
 	/* disable the CGC for stats */
-	cam_io_w_mb(0xFFFFFFFF, rsrc_data->mem_base +
-		rsrc_data->common_reg->module_ctrl[
-		CAM_VFE_TOP_VER2_MODULE_STATS]->cgc_ovd);
+	if (rsrc_data->common_reg->module_ctrl[
+		CAM_VFE_TOP_VER2_MODULE_STATS])
+		cam_io_w_mb(0xFFFFFFFF, rsrc_data->mem_base +
+			rsrc_data->common_reg->module_ctrl[
+			CAM_VFE_TOP_VER2_MODULE_STATS]->cgc_ovd);
 
 	/* epoch config */
-	epoch0_irq_mask = (((rsrc_data->last_line + rsrc_data->vbi_value) -
-		rsrc_data->first_line) / 2);
-	if (epoch0_irq_mask > (rsrc_data->last_line - rsrc_data->first_line))
-		epoch0_irq_mask = rsrc_data->last_line - rsrc_data->first_line;
+	if (rsrc_data->last_line >= rsrc_data->first_line) {
+		uint32_t line_diff = rsrc_data->last_line -
+			rsrc_data->first_line;
+
+		epoch0_irq_mask = (line_diff <= U32_MAX -
+			rsrc_data->vbi_value) ?
+			(line_diff + rsrc_data->vbi_value) / 2 : line_diff;
+		if (epoch0_irq_mask > line_diff)
+			epoch0_irq_mask = line_diff;
+	} else {
+		epoch0_irq_mask = 0;
+	}
 
 	epoch1_irq_mask = rsrc_data->reg_data->epoch_line_cfg & 0xFFFF;
 	computed_epoch_line_cfg = (epoch0_irq_mask << 16) | epoch1_irq_mask;
@@ -364,6 +382,9 @@ static int cam_vfe_fe_reg_dump(
 		return 0;
 
 	fe_priv = (struct cam_vfe_mux_fe_data *)fe_res->res_priv;
+	if (!fe_priv || !fe_priv->soc_info ||
+		!fe_priv->soc_info->soc_private)
+		return -ENODEV;
 	soc_private = fe_priv->soc_info->soc_private;
 	for (i = 0xA3C; i <= 0xA90; i += 4) {
 		val = cam_io_r_mb(fe_priv->mem_base + i);
@@ -486,12 +507,16 @@ static int cam_vfe_fe_process_cmd(struct cam_isp_resource_node *rsrc_node,
 			arg_size);
 		break;
 	case CAM_ISP_HW_CMD_SOF_IRQ_DEBUG:
+		if (arg_size != sizeof(uint32_t))
+			return -EINVAL;
 		rc = cam_vfe_fe_sof_irq_debug(rsrc_node, cmd_args);
 		break;
 	case CAM_ISP_HW_CMD_FE_UPDATE_IN_RD:
 		rc = cam_vfe_fe_update(rsrc_node, cmd_args, arg_size);
 		break;
 	case CAM_ISP_HW_CMD_BLANKING_UPDATE:
+		if (arg_size != sizeof(struct cam_isp_blanking_config))
+			return -EINVAL;
 		rc = cam_vfe_fe_blanking_update(rsrc_node, cmd_args);
 		break;
 	default:
@@ -623,8 +648,16 @@ int cam_vfe_fe_ver1_init(
 int cam_vfe_fe_ver1_deinit(
 	struct cam_isp_resource_node  *fe_node)
 {
-	struct cam_vfe_mux_fe_data *fe_priv = fe_node->res_priv;
+	struct cam_vfe_mux_fe_data *fe_priv;
 
+	if (!fe_node) {
+		CAM_ERR(CAM_ISP, "Error! fe_node is NULL");
+		return -ENODEV;
+	}
+
+	fe_priv = fe_node->res_priv;
+	fe_node->init = NULL;
+	fe_node->deinit = NULL;
 	fe_node->start = NULL;
 	fe_node->stop  = NULL;
 	fe_node->process_cmd = NULL;
