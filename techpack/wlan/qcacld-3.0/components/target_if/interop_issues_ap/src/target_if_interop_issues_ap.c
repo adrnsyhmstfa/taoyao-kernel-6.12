@@ -51,7 +51,13 @@ static int target_if_interop_issues_ap_event_handler(ol_scn_t sc,
 	struct wlan_interop_issues_ap_event data = {0};
 	int ret;
 
+	/* COS17_R7_W5_TARGET_IF_INTEROP_AP_FIX */
 	TARGET_IF_ENTER();
+
+	if (!sc || !event) {
+		target_if_err("sc or event is NULL");
+		return -EINVAL;
+	}
 
 	psoc = target_if_get_psoc_from_scn_hdl(sc);
 	if (!psoc) {
