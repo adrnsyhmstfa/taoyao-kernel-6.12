@@ -714,9 +714,9 @@ int ipa_get_quota_stats(struct ipa_quota_stats_all *out)
 		mem.size,
 		&mem.phys_base,
 		GFP_KERNEL);
-	if (!mem.base) {
+	if (!mem.base) { /* COS17_R4_IPA_HW_STATS_FIX */
 		IPAERR("fail to alloc DMA memory");
-		return ret;
+		return -ENOMEM;
 	}
 
 	/* IC to close the coal frame before HPS Clear if coal is enabled */
@@ -745,7 +745,7 @@ int ipa_get_quota_stats(struct ipa_quota_stats_all *out)
 	if (!cmd_pyld[num_cmd]) {
 		IPAERR("failed to construct dma_shared_mem imm cmd\n");
 		ret = -ENOMEM;
-		goto free_dma_mem;
+		goto destroy_imm;
 	}
 	ipa3_init_imm_cmd_desc(&desc[num_cmd], cmd_pyld[num_cmd]);
 	++num_cmd;
@@ -1655,6 +1655,7 @@ static int __ipa_get_flt_rt_stats(struct ipa_ioc_flt_rt_query *query)
 		GFP_KERNEL);
 	if (!mem.base) {
 		IPAERR("fail to alloc DMA memory\n");
+		ret = -ENOMEM;
 		goto free_offset;
 	}
 
@@ -1802,6 +1803,7 @@ static int __ipa_set_flt_rt_stats(int index, struct ipa_flt_rt_stats stats)
 		GFP_KERNEL);
 	if (!mem.base) {
 		IPAERR("fail to alloc DMA memory\n");
+		ret = -ENOMEM;
 		goto free_offset;
 	}
 	ipahal_set_flt_rt_sw_stats(mem.base, stats);
@@ -2669,7 +2671,7 @@ static ssize_t ipa_debugfs_reset_drop_stats(struct file *file,
 	ret = count;
 bail:
 	mutex_unlock(&ipa3_ctx->lock);
-	return count;
+	return ret;
 }
 
 static ssize_t ipa_debugfs_print_drop_stats(struct file *file,
