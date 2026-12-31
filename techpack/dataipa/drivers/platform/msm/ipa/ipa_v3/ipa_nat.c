@@ -450,6 +450,7 @@ static void ipa3_nat_ipv6ct_destroy_device(
 		dev->tmp_mem = NULL;
 	}
 
+	cdev_del(&dev->cdev);
 	device_destroy(dev->class, dev->dev_num);
 
 	unregister_chrdev_region(dev->dev_num, 1);
@@ -811,6 +812,7 @@ fail_alloc_pdn:
 				mld_ptr->dma_handle);
 			mld_ptr->vaddr = NULL;
 		}
+		nm_ptr->ddr_in_use = false;
 	}
 
 	if (nm_ptr->last_alloc_loc == IPA_NAT_MEM_IN_SRAM) {
@@ -819,6 +821,7 @@ fail_alloc_pdn:
 			mld_ptr->io_vaddr = NULL;
 			mld_ptr->vaddr    = NULL;
 		}
+		nm_ptr->sram_in_use = false;
 	}
 
 bail:
@@ -1638,6 +1641,7 @@ int ipa3_ipv6ct_init_cmd(
 
 	if (result) {
 		IPAERR_RL("Bad params for IPv6CT base table\n");
+		mutex_unlock(&dev->lock);
 		return result;
 	}
 
@@ -1649,6 +1653,7 @@ int ipa3_ipv6ct_init_cmd(
 
 	if (result) {
 		IPAERR_RL("Bad params for IPv6CT expansion table\n");
+		mutex_unlock(&dev->lock);
 		return result;
 	}
 
@@ -1672,6 +1677,7 @@ int ipa3_ipv6ct_init_cmd(
 
 	if (result) {
 		IPAERR("fail to send IPv6CT init immediate command\n");
+		mutex_unlock(&dev->lock);
 		return result;
 	}
 
@@ -1685,6 +1691,7 @@ int ipa3_ipv6ct_init_cmd(
 		0, 0, 0);
 
 	dev->is_hw_init = true;
+	mutex_unlock(&dev->lock);
 
 	IPADBG("Out\n");
 
@@ -1732,7 +1739,7 @@ int ipa3_nat_mdfy_pdn(
 		goto bail;
 	}
 
-	if (mdfy_pdn->pdn_index > (ipa3_get_max_pdn() - 1)) {
+	if (mdfy_pdn->pdn_index >= ipa3_get_max_pdn()) {
 		IPAERR_RL("pdn index out of range %d\n", mdfy_pdn->pdn_index);
 		result = -EPERM;
 		goto bail;
@@ -2331,9 +2338,10 @@ static int ipa3_ipv6ct_send_del_table_cmd(uint8_t tbl_index)
  */
 int ipa3_nat_del_cmd(struct ipa_ioc_v4_nat_del *del)
 {
-	struct ipa_ioc_nat_ipv6ct_table_del tmp;
+	struct ipa_ioc_nat_ipv6ct_table_del tmp = { 0 };
 
 	tmp.table_index = del->table_index;
+	tmp.mem_type = IPA_NAT_MEM_IN_DDR;
 
 	return ipa3_del_nat_table(&tmp);
 }
