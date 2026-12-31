@@ -10073,7 +10073,7 @@ int ipa3_cfg_ep_holb(u32 clnt_hdl, const struct ipa_ep_cfg_holb *ep_holb)
 	if (ipa3_ctx->ipa_hw_type >= IPA_HW_v4_5) {
 		ipa3_ctx->ep[clnt_hdl].holb.en = IPA_HOLB_TMR_DIS;
 		ipahal_write_reg_n_fields(IPA_ENDP_INIT_HOL_BLOCK_EN_n,
-			clnt_hdl, ep_holb);
+			clnt_hdl, &ipa3_ctx->ep[clnt_hdl].holb);
 	}
 
 	/* Configure timer */
@@ -10164,6 +10164,7 @@ int ipa3_force_cfg_ep_holb(u32 clnt_hdl,
 			IPAERR("failed to process HOLB timer tmr=%u\n",
 				ep_holb->tmr_val);
 			ipa_assert();
+			IPA_ACTIVE_CLIENTS_DEC_EP(ipa3_get_client_mapping(clnt_hdl));
 			return res;
 		}
 	}
@@ -10325,7 +10326,7 @@ int ipa3_write_qmap_id(struct ipa_ioc_write_qmapid *param_in)
 	int ipa_ep_idx;
 	int result = -EINVAL;
 
-	if (param_in->client  >= IPA_CLIENT_MAX) {
+	if (!param_in || param_in->client >= IPA_CLIENT_MAX) {
 		IPAERR_RL("bad parm client:%d\n", param_in->client);
 		goto fail;
 	}
@@ -11043,7 +11044,7 @@ int ipa3_alloc_counter_id(struct ipa_ioc_flt_rt_counter_alloc *header)
 		else {
 			/* tracking max unused block in case allow less */
 			if (unused_cnt > unused_max) {
-				unused_start_id = i - unused_cnt + 2;
+				unused_start_id = i - unused_cnt + 1;
 				unused_max = unused_cnt;
 			}
 			unused_cnt = 0;
@@ -11056,6 +11057,10 @@ int ipa3_alloc_counter_id(struct ipa_ioc_flt_rt_counter_alloc *header)
 		}
 	}
 	if (counter->hw_counter.start_id == 0) {
+		if (unused_cnt > unused_max) {
+			unused_start_id = i - unused_cnt + 1;
+			unused_max = unused_cnt;
+		}
 		/* if not able to find such a block but allow less */
 		if (counter->hw_counter.allow_less && unused_max) {
 			/* give the max possible unused blocks */
@@ -11089,7 +11094,7 @@ sw_counter_alloc:
 			/* tracking max unused block in case allow less */
 			if (unused_cnt > unused_max) {
 				unused_start_id = i - unused_cnt +
-					2 + IPA_FLT_RT_HW_COUNTER;
+					1 + IPA_FLT_RT_HW_COUNTER;
 				unused_max = unused_cnt;
 			}
 			unused_cnt = 0;
@@ -11104,6 +11109,10 @@ sw_counter_alloc:
 		}
 	}
 	if (counter->sw_counter.start_id == 0) {
+		if (unused_cnt > unused_max) {
+			unused_start_id = i - unused_cnt + 1 + IPA_FLT_RT_HW_COUNTER;
+			unused_max = unused_cnt;
+		}
 		/* if not able to find such a block but allow less */
 		if (counter->sw_counter.allow_less && unused_max) {
 			/* give the max possible unused blocks */
@@ -11126,7 +11135,9 @@ mark_hw_cnt:
 		goto mark_sw_cnt;
 	unused_start_id = counter->hw_counter.start_id;
 	if (unused_start_id < 1 ||
-		unused_start_id > IPA_FLT_RT_HW_COUNTER) {
+		unused_start_id > IPA_FLT_RT_HW_COUNTER ||
+		counter->hw_counter.num_counters >
+			IPA_FLT_RT_HW_COUNTER - (unused_start_id - 1)) {
 		IPAERR_RL("unexpected hw_counter start id %d\n",
 			   unused_start_id);
 		goto err;
@@ -11141,7 +11152,9 @@ mark_sw_cnt:
 	unused_start_id = counter->sw_counter.start_id
 		- IPA_FLT_RT_HW_COUNTER;
 	if (unused_start_id < 1 ||
-		unused_start_id > IPA_FLT_RT_SW_COUNTER) {
+		unused_start_id > IPA_FLT_RT_SW_COUNTER ||
+		counter->sw_counter.num_counters >
+			IPA_FLT_RT_SW_COUNTER - (unused_start_id - 1)) {
 		IPAERR_RL("unexpected sw_counter start id %d\n",
 			   unused_start_id);
 		goto err;
@@ -11152,12 +11165,26 @@ mark_sw_cnt:
 done:
 	/* get a handle from idr for dealloc */
 	counter->hdl = __ipa3_alloc_counter_hdl(counter);
+	if (counter->hdl < 0)
+		goto err;
 	memcpy(header, counter, sizeof(struct ipa_ioc_flt_rt_counter_alloc));
 	spin_unlock(&ipa3_ctx->flt_rt_counters.hdl_lock);
 	idr_preload_end();
 	return 0;
 
 err:
+	if (hw_marked && counter->hw_counter.start_id >= 1) {
+		for (i = 0; i < counter->hw_counter.num_counters; i++)
+			ipa3_ctx->flt_rt_counters.used_hw[
+				counter->hw_counter.start_id + i - 1] = false;
+	}
+	if (sw_marked &&
+	    counter->sw_counter.start_id > IPA_FLT_RT_HW_COUNTER) {
+		for (i = 0; i < counter->sw_counter.num_counters; i++)
+			ipa3_ctx->flt_rt_counters.used_sw[
+				counter->sw_counter.start_id -
+				IPA_FLT_RT_HW_COUNTER + i - 1] = false;
+	}
 	counter->hdl = -1;
 	kmem_cache_free(ipa3_ctx->fnr_stats_cache, counter);
 	spin_unlock(&ipa3_ctx->flt_rt_counters.hdl_lock);
@@ -11177,23 +11204,27 @@ void ipa3_counter_remove_hdl(int hdl)
 		goto err;
 	}
 	/* remove counters belong to this hdl, set used back to 0 */
-	offset = counter->hw_counter.start_id - 1;
-	if (offset >= 0 && (offset + counter->hw_counter.num_counters)
-		< IPA_FLT_RT_HW_COUNTER) {
-		memset(&ipa3_ctx->flt_rt_counters.used_hw[offset],
-			   0, counter->hw_counter.num_counters * sizeof(bool));
-	} else {
-		IPAERR_RL("unexpected hdl %d\n", hdl);
-		goto err;
+	if (counter->hw_counter.num_counters > 0) {
+		offset = counter->hw_counter.start_id - 1;
+		if (offset >= 0 && (offset + counter->hw_counter.num_counters)
+			<= IPA_FLT_RT_HW_COUNTER) {
+			memset(&ipa3_ctx->flt_rt_counters.used_hw[offset],
+				0, counter->hw_counter.num_counters * sizeof(bool));
+		} else {
+			IPAERR_RL("unexpected hdl %d\n", hdl);
+			goto err;
+		}
 	}
-	offset = counter->sw_counter.start_id - 1 - IPA_FLT_RT_HW_COUNTER;
-	if (offset >= 0 && (offset + counter->sw_counter.num_counters)
-		< IPA_FLT_RT_SW_COUNTER) {
-		memset(&ipa3_ctx->flt_rt_counters.used_sw[offset],
-		   0, counter->sw_counter.num_counters * sizeof(bool));
-	} else {
-		IPAERR_RL("unexpected hdl %d\n", hdl);
-		goto err;
+	if (counter->sw_counter.num_counters > 0) {
+		offset = counter->sw_counter.start_id - 1 - IPA_FLT_RT_HW_COUNTER;
+		if (offset >= 0 && (offset + counter->sw_counter.num_counters)
+			<= IPA_FLT_RT_SW_COUNTER) {
+			memset(&ipa3_ctx->flt_rt_counters.used_sw[offset],
+				0, counter->sw_counter.num_counters * sizeof(bool));
+		} else {
+			IPAERR_RL("unexpected hdl %d\n", hdl);
+			goto err;
+		}
 	}
 	/* remove the handle */
 	idr_remove(&ipa3_ctx->flt_rt_counters.hdl, hdl);
@@ -11325,7 +11356,7 @@ int ipa3_tag_process(struct ipa3_desc desc[],
 		req_num_tag_desc += 1;
 
 	/* Not enough room for the required descriptors for the tag process */
-	if (IPA_TAG_MAX_DESC - descs_num < req_num_tag_desc) {
+	if (descs_num > IPA_TAG_MAX_DESC - req_num_tag_desc) {
 		IPAERR("up to %d descriptors are allowed (received %d)\n",
 		       IPA_TAG_MAX_DESC - req_num_tag_desc,
 		       descs_num);
@@ -11538,7 +11569,7 @@ retry_alloc:
 		}
 		IPAERR("failed to send TAG packets %d\n", res);
 		res = -ENOMEM;
-		goto fail_free_skb;
+		goto fail_free_comp;
 	}
 	kfree(tag_desc);
 	tag_desc = NULL;
@@ -11590,7 +11621,7 @@ fail_free_desc:
 	 * of the initial allocations above
 	 */
 	for (i = descs_num;
-		i < min(req_num_tag_desc, desc_idx); i++)
+		i < min(descs_num + req_num_tag_desc, desc_idx); i++)
 		if (tag_desc[i].callback)
 			tag_desc[i].callback(tag_desc[i].user1,
 				tag_desc[i].user2);
@@ -11638,7 +11669,7 @@ static int ipa3_tag_generate_force_close_desc(struct ipa3_desc desc[],
 		if (desc_idx + 1 > desc_size) {
 			IPAERR("Internal error - no descriptors\n");
 			res = -EFAULT;
-			goto fail_no_desc;
+			goto fail_alloc_reg_write_agg_close;
 		}
 
 		if (!ipa3_ctx->ulso_wa) {
@@ -11677,10 +11708,8 @@ static int ipa3_tag_generate_force_close_desc(struct ipa3_desc desc[],
 
 fail_alloc_reg_write_agg_close:
 	for (i = 0; i < desc_idx; ++i)
-		if (desc[desc_idx].callback)
-			desc[desc_idx].callback(desc[desc_idx].user1,
-				desc[desc_idx].user2);
-fail_no_desc:
+		if (desc[i].callback)
+			desc[i].callback(desc[i].user1, desc[i].user2);
 	return res;
 }
 
@@ -11763,7 +11792,7 @@ EXPORT_SYMBOL(ipa_is_ready);
  */
 bool ipa3_is_client_handle_valid(u32 clnt_hdl)
 {
-	if (clnt_hdl >= 0 && clnt_hdl < ipa3_ctx->ipa_num_pipes)
+	if (ipa3_ctx && clnt_hdl < ipa3_ctx->ipa_num_pipes)
 		return true;
 	return false;
 }
@@ -11919,6 +11948,9 @@ EXPORT_SYMBOL(ipa3_get_ipc_logbuf_low);
 
 void ipa3_get_holb(int ep_idx, struct ipa_ep_cfg_holb *holb)
 {
+	if (!ipa3_ctx || !holb || ep_idx < 0 ||
+	    ep_idx >= ipa3_ctx->ipa_num_pipes)
+		return;
 	*holb = ipa3_ctx->ep[ep_idx].holb;
 }
 
@@ -13437,6 +13469,8 @@ int ipa3_inject_dma_task_for_gsi(void)
 {
 	struct ipa3_desc desc;
 
+	if (!ipa3_ctx || !ipa3_ctx->dma_task_info.cmd_pyld)
+		return -EFAULT;
 	ipa3_init_imm_cmd_desc(&desc, ipa3_ctx->dma_task_info.cmd_pyld);
 
 	IPADBG("sending 1B packet to IPA\n");
@@ -13487,7 +13521,7 @@ static int ipa3_load_single_fw(const struct firmware *firmware,
 	}
 
 	/* Set the entire region to 0s */
-	memset(fw_mem_base, 0, phdr->p_memsz);
+	memset_io(fw_mem_base, 0, phdr->p_memsz);
 
 	elf_data_ptr = (uint32_t *)(firmware->data + phdr->p_offset);
 
@@ -14013,6 +14047,8 @@ bool ipa_get_fnr_info(struct ipacm_fnr_info *fnr_info)
 {
 	bool res = false;
 
+	if (!ipa3_ctx || !fnr_info)
+		return false;
 	if (ipa3_ctx->fnr_info.valid) {
 		fnr_info->valid = ipa3_ctx->fnr_info.valid;
 		fnr_info->hw_counter_offset =
@@ -14145,6 +14181,8 @@ int ipa3_ctx_get_type(enum ipa_type_mode type)
 void ipa3_get_gsi_stats(int prot_id,
 	struct ipa_uc_dbg_ring_stats *stats)
 {
+	if (!ipa3_ctx || !stats)
+		return;
 	switch (prot_id) {
 	case IPA_HW_PROTOCOL_AQC:
 		stats->num_ch = MAX_AQC_CHANNELS;
