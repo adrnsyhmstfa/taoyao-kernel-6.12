@@ -55,14 +55,16 @@ static int cam_vfe_top_ver3_mux_get_base(struct cam_vfe_top_ver3_priv *top_priv,
 	cdm_util_ops =
 		(struct cam_cdm_utils_ops *)cdm_args->res->cdm_ops;
 
-	if (!cdm_util_ops) {
+	if (!cdm_args->cmd.cmd_buf_addr || !cdm_util_ops || /* COS17_R10_W3B_CAM_VFE_TOP_VER3_FIX */
+		!cdm_util_ops->cdm_required_size_changebase ||
+		!cdm_util_ops->cdm_write_changebase) {
 		CAM_ERR(CAM_ISP, "Invalid CDM ops");
 		return -EINVAL;
 	}
 
 	size = cdm_util_ops->cdm_required_size_changebase();
 	/* since cdm returns dwords, we need to convert it into bytes */
-	if ((size * 4) > cdm_args->cmd.size) {
+	if (size > (U32_MAX / 4) || (size * 4) > cdm_args->cmd.size) {
 		CAM_ERR(CAM_ISP, "buf size:%d is not sufficient, expected: %d",
 			cdm_args->cmd.size, size);
 		return -EINVAL;
@@ -90,6 +92,8 @@ static int cam_vfe_top_ver3_set_hw_clk_rate(
 	unsigned long                  max_clk_rate = 0;
 
 	soc_info = top_priv->common_data.soc_info;
+	if (!soc_info || !soc_info->soc_private)
+		return -EINVAL;
 	soc_private =
 		(struct cam_vfe_soc_private *)soc_info->soc_private;
 
@@ -99,6 +103,10 @@ static int cam_vfe_top_ver3_set_hw_clk_rate(
 	}
 	if (max_clk_rate == top_priv->hw_clk_rate)
 		return 0;
+
+	if (soc_info->src_clk_idx < 0 ||
+		soc_info->src_clk_idx >= soc_info->num_clk)
+		return -EINVAL;
 
 	CAM_DBG(CAM_PERF, "VFE: Clock name=%s idx=%d clk=%llu",
 		soc_info->clk_name[soc_info->src_clk_idx],
@@ -138,7 +146,8 @@ static int cam_vfe_top_fs_update(
 {
 	struct cam_vfe_fe_update_args *cmd_update = cmd_args;
 
-	if (cmd_update->node_res->process_cmd)
+	if (cmd_update && cmd_update->node_res &&
+		cmd_update->node_res->process_cmd)
 		return cmd_update->node_res->process_cmd(cmd_update->node_res,
 			CAM_ISP_HW_CMD_FE_UPDATE_IN_RD, cmd_args, arg_size);
 
@@ -158,7 +167,7 @@ static int cam_vfe_top_ver3_clock_update(
 		(struct cam_vfe_clock_update_args *)cmd_args;
 	res = clk_update->node_res;
 
-	if (!res || !res->hw_intf->hw_priv) {
+	if (!res || !res->hw_intf || !res->hw_intf->hw_priv) {
 		CAM_ERR(CAM_PERF, "Invalid input res %pK", res);
 		return -EINVAL;
 	}
@@ -246,7 +255,8 @@ static int cam_vfe_core_config_control(
 {
 	struct cam_vfe_core_config_args  *core_config = cmd_args;
 
-	if (core_config->node_res->process_cmd)
+	if (core_config && core_config->node_res &&
+		core_config->node_res->process_cmd)
 		return core_config->node_res->process_cmd(core_config->node_res,
 			CAM_ISP_HW_CMD_CORE_CONFIG, cmd_args, arg_size);
 
@@ -259,7 +269,8 @@ static int cam_vfe_top_ver3_mux_get_reg_update(
 {
 	struct cam_isp_hw_get_cmd_update  *cmd_update = cmd_args;
 
-	if (cmd_update->res->process_cmd)
+	if (cmd_update && cmd_update->res &&
+		cmd_update->res->process_cmd)
 		return cmd_update->res->process_cmd(cmd_update->res,
 			CAM_ISP_HW_CMD_GET_REG_UPDATE, cmd_args, arg_size);
 
@@ -288,14 +299,16 @@ static int cam_vfe_top_wait_comp_event(struct cam_vfe_top_ver3_priv *top_priv,
 	cdm_util_ops =
 		(struct cam_cdm_utils_ops *)cdm_args->res->cdm_ops;
 
-	if (!cdm_util_ops) {
+	if (!cdm_args->cmd.cmd_buf_addr || !cdm_util_ops ||
+		!cdm_util_ops->cdm_required_size_comp_wait ||
+		!cdm_util_ops->cdm_write_wait_comp_event) {
 		CAM_ERR(CAM_ISP, "Invalid CDM ops");
 		return -EINVAL;
 	}
 
 	size = cdm_util_ops->cdm_required_size_comp_wait();
 	/* since cdm returns dwords, we need to convert it into bytes */
-	if ((size * 4) > cdm_args->cmd.size) {
+	if (size > (U32_MAX / 4) || (size * 4) > cdm_args->cmd.size) {
 		CAM_ERR(CAM_ISP, "buf size:%d is not sufficient, expected: %d",
 			cdm_args->cmd.size, size);
 		return -EINVAL;
@@ -333,14 +346,16 @@ static int cam_vfe_top_add_wait_trigger(struct cam_vfe_top_ver3_priv *top_priv,
 	cdm_util_ops =
 		(struct cam_cdm_utils_ops *)cdm_args->res->cdm_ops;
 
-	if (!cdm_util_ops) {
+	if (!cdm_args->cmd.cmd_buf_addr || !cdm_util_ops ||
+		!cdm_util_ops->cdm_required_size_reg_random ||
+		!cdm_util_ops->cdm_write_regrandom) {
 		CAM_ERR(CAM_ISP, "Invalid CDM ops");
 		return -EINVAL;
 	}
 
 	size = cdm_util_ops->cdm_required_size_reg_random(1);
 	/* since cdm returns dwords, we need to convert it into bytes */
-	if ((size * 4) > cdm_args->cmd.size) {
+	if (size > (U32_MAX / 4) || (size * 4) > cdm_args->cmd.size) {
 		CAM_ERR(CAM_ISP, "buf size:%d is not sufficient, expected: %d",
 			cdm_args->cmd.size, size);
 		return -EINVAL;
@@ -352,6 +367,8 @@ static int cam_vfe_top_add_wait_trigger(struct cam_vfe_top_ver3_priv *top_priv,
 		set_cdm_trigger_event = 0;
 
 	reg_common = top_priv->common_data.common_reg;
+	if (!reg_common)
+		return -EINVAL;
 	reg_val_pair[0] = reg_common->trigger_cdm_events;
 	reg_val_pair[1] = set_cdm_trigger_event;
 
@@ -368,7 +385,7 @@ static int cam_vfe_top_ver3_get_data(
 {
 	struct cam_isp_resource_node  *res = cmd_args;
 
-	if (res->process_cmd)
+	if (res && res->process_cmd)
 		return res->process_cmd(res,
 			CAM_ISP_HW_CMD_CAMIF_DATA, cmd_args, arg_size);
 
@@ -399,6 +416,10 @@ int cam_vfe_top_ver3_get_hw_caps(void *device_priv,
 
 	vfe_soc_private = (struct cam_vfe_soc_private *)
 		vfe_top_prv->common_data.soc_info->soc_private;
+	if (!vfe_soc_private) {
+		CAM_ERR(CAM_ISP, "soc_private is null");
+		return -EFAULT;
+	}
 
 	vfe_cap_info->is_lite = (vfe_soc_private->is_ife_lite) ? true : false;
 	vfe_cap_info->incr =
@@ -623,6 +644,8 @@ int cam_vfe_top_ver3_start(void *device_priv,
 	}
 
 	mux_res = (struct cam_isp_resource_node *)start_args;
+	if (!mux_res->hw_intf || !mux_res->hw_intf->hw_priv)
+		return -EINVAL;
 	hw_info = (struct cam_hw_info  *)mux_res->hw_intf->hw_priv;
 
 	if (hw_info->hw_state == CAM_HW_STATE_POWER_UP) {
@@ -661,7 +684,6 @@ int cam_vfe_top_ver3_stop(void *device_priv,
 {
 	struct cam_vfe_top_ver3_priv            *top_priv;
 	struct cam_isp_resource_node            *mux_res;
-	struct cam_hw_info                      *hw_info = NULL;
 	struct cam_hw_soc_info                  *soc_info = NULL;
 	struct cam_vfe_soc_private              *soc_private = NULL;
 	int i, rc = 0;
@@ -673,14 +695,12 @@ int cam_vfe_top_ver3_stop(void *device_priv,
 
 	top_priv = (struct cam_vfe_top_ver3_priv   *)device_priv;
 	mux_res = (struct cam_isp_resource_node *)stop_args;
-	hw_info = (struct cam_hw_info  *)mux_res->hw_intf->hw_priv;
 	soc_info = top_priv->common_data.soc_info;
+	if (!mux_res->hw_intf || !soc_info || !soc_info->soc_private)
+		return -EINVAL;
 	soc_private = soc_info->soc_private;
 
-	soc_info = top_priv->common_data.soc_info;
-	soc_private = soc_info->soc_private;
-
-	if (mux_res->res_id < CAM_ISP_HW_VFE_IN_MAX) {
+	if (mux_res->res_id < CAM_ISP_HW_VFE_IN_MAX && mux_res->stop) {
 		rc = mux_res->stop(mux_res);
 	} else {
 		CAM_ERR(CAM_ISP, "Invalid res id:%d", mux_res->res_id);
@@ -809,6 +829,9 @@ int cam_vfe_top_ver3_init(
 	struct cam_vfe_top_ver3_hw_info        *ver3_hw_info = top_hw_info;
 	struct cam_vfe_top                     *vfe_top;
 
+	if (!soc_info || !hw_intf || !ver3_hw_info || !vfe_top_ptr)
+		return -EINVAL;
+
 	vfe_top = kzalloc(sizeof(struct cam_vfe_top), GFP_KERNEL);
 	if (!vfe_top) {
 		CAM_DBG(CAM_ISP, "Error, Failed to alloc for vfe_top");
@@ -835,8 +858,7 @@ int cam_vfe_top_ver3_init(
 
 	top_priv->top_common.num_mux = ver3_hw_info->num_mux;
 
-	for (i = 0, j = 0; i < top_priv->top_common.num_mux &&
-		j < CAM_VFE_RDI_VER2_MAX; i++) {
+	for (i = 0, j = 0; i < top_priv->top_common.num_mux; i++) {
 		top_priv->top_common.mux_rsrc[i].res_type =
 			CAM_ISP_RESOURCE_VFE_IN;
 		top_priv->top_common.mux_rsrc[i].hw_intf = hw_intf;
@@ -879,6 +901,12 @@ int cam_vfe_top_ver3_init(
 				goto deinit_resources;
 		} else if (ver3_hw_info->mux_type[i] ==
 			CAM_VFE_RDI_VER_1_0) {
+			if (j >= CAM_VFE_RDI_VER2_MAX ||
+				!ver3_hw_info->rdi_hw_info[j]) {
+				CAM_ERR(CAM_ISP, "Invalid RDI idx %d", j);
+				rc = -EINVAL;
+				goto deinit_resources;
+			}
 			/* set the RDI resource id */
 			top_priv->top_common.mux_rsrc[i].res_id =
 				CAM_ISP_HW_VFE_IN_RDI0 + j;
@@ -936,7 +964,10 @@ deinit_resources:
 			if (cam_vfe_fe_ver1_deinit(
 				&top_priv->top_common.mux_rsrc[i]))
 				CAM_ERR(CAM_ISP, "Camif fe Deinit failed");
-		} else {
+		} else if (ver3_hw_info->mux_type[i] ==
+			CAM_VFE_PDLIB_VER_1_0 ||
+			ver3_hw_info->mux_type[i] == CAM_VFE_RDI_VER_1_0 ||
+			ver3_hw_info->mux_type[i] == CAM_VFE_LCR_VER_1_0) {
 			if (cam_vfe_camif_lite_ver3_deinit(
 				&top_priv->top_common.mux_rsrc[i]))
 				CAM_ERR(CAM_ISP,
@@ -983,21 +1014,28 @@ int cam_vfe_top_ver3_deinit(struct cam_vfe_top  **vfe_top_ptr)
 	for (i = 0; i < top_priv->top_common.num_mux; i++) {
 		top_priv->top_common.mux_rsrc[i].res_state =
 			CAM_ISP_RESOURCE_STATE_UNAVAILABLE;
-		if (top_priv->top_common.mux_rsrc[i].res_type ==
-			CAM_VFE_CAMIF_VER_3_0) {
+		if (top_priv->top_common.mux_rsrc[i].res_id ==
+			CAM_ISP_HW_VFE_IN_CAMIF) {
 			rc = cam_vfe_camif_ver3_deinit(
 				&top_priv->top_common.mux_rsrc[i]);
 			if (rc)
 				CAM_ERR(CAM_ISP, "Camif deinit failed rc=%d",
 					rc);
-		} else if (top_priv->top_common.mux_rsrc[i].res_type ==
-			CAM_VFE_IN_RD_VER_1_0) {
+		} else if (top_priv->top_common.mux_rsrc[i].res_id ==
+			CAM_ISP_HW_VFE_IN_RD) {
 			rc = cam_vfe_fe_ver1_deinit(
 				&top_priv->top_common.mux_rsrc[i]);
 			if (rc)
-				CAM_ERR(CAM_ISP, "Camif deinit failed rc=%d",
+				CAM_ERR(CAM_ISP, "FE deinit failed rc=%d",
 					rc);
-		} else {
+		} else if (top_priv->top_common.mux_rsrc[i].res_id ==
+			CAM_ISP_HW_VFE_IN_PDLIB ||
+			top_priv->top_common.mux_rsrc[i].res_id ==
+			CAM_ISP_HW_VFE_IN_LCR ||
+			(top_priv->top_common.mux_rsrc[i].res_id >=
+			CAM_ISP_HW_VFE_IN_RDI0 &&
+			top_priv->top_common.mux_rsrc[i].res_id <=
+			CAM_ISP_HW_VFE_IN_RDI3)) {
 			rc = cam_vfe_camif_lite_ver3_deinit(
 				&top_priv->top_common.mux_rsrc[i]);
 			if (rc)
