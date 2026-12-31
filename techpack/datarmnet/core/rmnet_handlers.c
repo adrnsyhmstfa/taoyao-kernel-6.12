@@ -390,9 +390,11 @@ done:
 static void
 rmnet_bridge_handler(struct sk_buff *skb, struct net_device *bridge_dev)
 {
-	if (bridge_dev) {
+	if (bridge_dev) { /* COS17_R3_RMNET_BRIDGE_LEAK_FIX */
 		skb->dev = bridge_dev;
 		dev_queue_xmit(skb);
+	} else {
+		kfree_skb(skb);
 	}
 }
 
