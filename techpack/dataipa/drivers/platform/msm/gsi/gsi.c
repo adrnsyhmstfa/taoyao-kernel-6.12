@@ -720,6 +720,12 @@ static void gsi_process_chan(struct gsi_xfer_compl_evt *evt,
 	}
 
 
+	if (!ch_ctx->user_data || /* COS17_R4_GSI_FIX */
+	    rp_idx >= (ch_ctx->ring.max_num_elem + 1 +
+		(ch_ctx->props.prot == GSI_CHAN_PROT_GCI ? GSI_VEID_MAX : 0))) {
+		GSIERR("bad user_data/rp_idx=%u ch=%u\n", rp_idx, ch_id);
+		return;
+	}
 	WARN_ON(!ch_ctx->user_data[rp_idx].valid);
 	notify->xfer_user_data = ch_ctx->user_data[rp_idx].p;
 	/*
@@ -1802,7 +1808,7 @@ int gsi_write_device_scratch(unsigned long dev_hdl,
 		return -GSI_STATUS_INVALID_PARAMS;
 	}
 
-	if (dev_hdl != (uintptr_t)gsi_ctx) {
+	if (!val || dev_hdl != (uintptr_t)gsi_ctx) {
 		GSIERR("bad params dev_hdl=0x%lx gsi_ctx=0x%pK\n", dev_hdl,
 				gsi_ctx);
 		return -GSI_STATUS_INVALID_PARAMS;
@@ -1890,6 +1896,7 @@ int gsi_deregister_device(unsigned long dev_hdl, bool force)
 		platform_device_msi_free_irqs_all(gsi_ctx->dev);
 #endif
 
+	disable_irq_wake(gsi_ctx->per.irq);
 	devm_free_irq(gsi_ctx->dev, gsi_ctx->per.irq, gsi_ctx);
 	gsi_ctx->per_registered = false;
 	return GSI_STATUS_SUCCESS;
@@ -2069,6 +2076,8 @@ static int gsi_validate_evt_ring_props(struct gsi_evt_ring_props *props)
 
 	if (props->intf == GSI_EVT_CHTYPE_MHI_EV &&
 			(!props->evchid_valid ||
+			!gsi_ctx->per.mhi_er_id_limits_valid ||
+			props->evchid >= gsi_ctx->max_ev ||
 			props->evchid > gsi_ctx->per.mhi_er_id_limits[1] ||
 			props->evchid < gsi_ctx->per.mhi_er_id_limits[0])) {
 		GSIERR("MHI requires evchid valid=%d val=%u\n",
@@ -2727,7 +2736,14 @@ int gsi_set_evt_ring_cfg(unsigned long evt_ring_hdl,
 	}
 
 	mutex_lock(&ctx->mlock);
-	ctx->props = *props;
+	{
+		uint64_t (*saved_read_rp)(struct gsi_evt_ring_props *,
+					  uint8_t, int) =
+			ctx->props.gsi_read_event_ring_rp;
+		ctx->props = *props;
+		if (!ctx->props.gsi_read_event_ring_rp)
+			ctx->props.gsi_read_event_ring_rp = saved_read_rp;
+	}
 	if (scr)
 		ctx->scratch = *scr;
 	mutex_unlock(&ctx->mlock);
@@ -3309,7 +3325,7 @@ int gsi_read_channel_scratch(unsigned long chan_hdl,
 		return -GSI_STATUS_NODEV;
 	}
 
-	if (chan_hdl >= gsi_ctx->max_ch) {
+	if (!val || chan_hdl >= gsi_ctx->max_ch) {
 		GSIERR("bad params chan_hdl=%lu\n", chan_hdl);
 		return -GSI_STATUS_INVALID_PARAMS;
 	}
@@ -3342,7 +3358,7 @@ int gsi_read_wdi3_channel_scratch2_reg(unsigned long chan_hdl,
 		return -GSI_STATUS_NODEV;
 	}
 
-	if (chan_hdl >= gsi_ctx->max_ch) {
+	if (!val || chan_hdl >= gsi_ctx->max_ch) {
 		GSIERR("bad params chan_hdl=%lu\n", chan_hdl);
 		return -GSI_STATUS_INVALID_PARAMS;
 	}
@@ -4430,7 +4446,18 @@ int gsi_queue_xfer(unsigned long chan_hdl, uint16_t num_xfers,
 	}
 
 	if (i != num_xfers) {
-		/* reject all the xfers */
+		/* reject all the xfers and clear staged valid flags */
+		if (ctx->user_data) {
+			uint64_t rb = wp_rollback;
+			uint16_t k;
+			for (k = 0; k < i; k++) {
+				uint16_t idx = gsi_find_idx_from_addr(&ctx->ring, rb);
+				ctx->user_data[idx].valid = false;
+				rb += ctx->ring.elem_sz;
+				if (rb == ctx->ring.end)
+					rb = ctx->ring.base;
+			}
+		}
 		ctx->ring.wp_local = wp_rollback;
 		spin_unlock_irqrestore(slock, flags);
 		return -GSI_STATUS_INVALID_PARAMS;
@@ -4663,10 +4690,11 @@ int gsi_config_channel_mode(unsigned long chan_hdl, enum gsi_chan_mode mode)
 		}
 		if ((ctx->props.prot == GSI_CHAN_PROT_GCI) && *ctx->evtr->chan) {
 			atomic_set(&ctx->evtr->chan[0]->poll_mode, mode);
-		} else if (gsi_ctx->coal_info.evchid == ctx->evtr->id) {
+		} else if (gsi_ctx->coal_info.evchid == ctx->evtr->id &&
+			   gsi_ctx->coal_info.ch_id < gsi_ctx->max_ch &&
+			   gsi_ctx->coal_info.ch_id < GSI_CHAN_MAX) {
 			coal_ctx = &gsi_ctx->chan[gsi_ctx->coal_info.ch_id];
-			if (coal_ctx != NULL)
-				atomic_set(&coal_ctx->poll_mode, mode);
+			atomic_set(&coal_ctx->poll_mode, mode);
 		}
 
 		GSIDBG("set gsi_ctx evtr_id %d to %d mode\n",
@@ -4820,7 +4848,10 @@ int gsi_set_channel_cfg(unsigned long chan_hdl, struct gsi_chan_props *props,
 	}
 
 	if (ctx->props.ch_id != props->ch_id ||
-		ctx->props.evt_ring_hdl != props->evt_ring_hdl) {
+		ctx->props.evt_ring_hdl != props->evt_ring_hdl ||
+		ctx->props.ring_len != props->ring_len ||
+		ctx->props.re_size != props->re_size ||
+		ctx->props.prot != props->prot) {
 		GSIERR("changing immutable fields not supported\n");
 		return -GSI_STATUS_UNSUPPORTED_OP;
 	}
@@ -5445,8 +5476,9 @@ EXPORT_SYMBOL(gsi_map_virtual_ch_to_per_ep);
 void gsi_wdi3_write_evt_ring_db(unsigned long evt_ring_hdl,
 	uint32_t db_addr_low, uint32_t db_addr_high)
 {
-	if (!gsi_ctx) {
-		pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
+	if (!gsi_ctx || !gsi_ctx->base || evt_ring_hdl >= gsi_ctx->max_ev) {
+		pr_err("%s:%d invalid gsi context or evt_ring_hdl %lu\n",
+		       __func__, __LINE__, evt_ring_hdl);
 		return;
 	}
 
@@ -5631,8 +5663,9 @@ void gsi_wdi3_dump_register(unsigned long chan_hdl)
 {
 	uint32_t val;
 
-	if (!gsi_ctx) {
-		pr_err("%s:%d gsi context not allocated\n", __func__, __LINE__);
+	if (!gsi_ctx || !gsi_ctx->base || chan_hdl >= gsi_ctx->max_ch) {
+		pr_err("%s:%d invalid gsi context or chan_hdl %lu\n",
+		       __func__, __LINE__, chan_hdl);
 		return;
 	}
 	GSIDBG("reg dump ch id %ld\n", chan_hdl);
@@ -5921,8 +5954,8 @@ static union __packed gsi_channel_scratch __gsi_update_mhi_channel_scratch(
  */
 int gsi_get_hw_profiling_stats(struct gsi_hw_profiling_data *stats)
 {
-	if (stats == NULL) {
-		GSIERR("bad parms NULL stats == NULL\n");
+	if (!gsi_ctx || !gsi_ctx->base || stats == NULL) {
+		GSIERR("bad parms NULL stats or gsi_ctx\n");
 		return -EINVAL;
 	}
 
@@ -5957,8 +5990,8 @@ int gsi_get_fw_version(struct gsi_fw_version *ver)
 {
 	u32 raw = 0;
 
-	if (ver == NULL) {
-		GSIERR("bad parms: ver == NULL\n");
+	if (!gsi_ctx || !gsi_ctx->base || ver == NULL) {
+		GSIERR("bad parms: ver or gsi_ctx == NULL\n");
 		return -EINVAL;
 	}
 
@@ -6029,6 +6062,8 @@ static int msm_gsi_probe(struct platform_device *pdev)
 	}
 
 	gsi_ctx->dev = dev;
+	gsi_ctx->coal_info.ch_id = GSI_CHAN_MAX;
+	gsi_ctx->coal_info.evchid = GSI_EVT_RING_MAX;
 	init_completion(&gsi_ctx->gen_ee_cmd_compl);
 	gsi_debugfs_init();
 
