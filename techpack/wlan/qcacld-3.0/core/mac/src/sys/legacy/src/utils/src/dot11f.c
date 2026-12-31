@@ -329,11 +329,14 @@ static uint32_t get_container_ies_len(tpAniSirGlobal pCtx,
 	uint32_t len = 0;
 	(void)pCtx;
 
+	/* COS17_R7_W3_DOT11F_FIX */
 	pIeFirst = &(IEs[0]);
 
-	if (*pBufRemaining != pIeFirst->eid)
+	if (nBuf < 2 || *pBufRemaining != pIeFirst->eid)
 		return DOT11F_INTERNAL_ERROR;
-	len += *(pBufRemaining+1);
+	len += *(pBufRemaining + 1);
+	if (len + 2 > nBuf)
+		return DOT11F_INTERNAL_ERROR;
 	pBufRemaining += len + 2;
 	len += 2;
 	while (len + 1 < nBuf) {
@@ -460,7 +463,7 @@ static const tTLVDefn *find_tlv_defn(tpAniSirGlobal    pCtx,
 			if (0 == pTlv->pec)
 				return pTlv;
 
-			if (nBuf > 5) {
+			if (nBuf > 6) {
 				pec = ((*(pBuf + 4)) << 16) |
 				      ((*(pBuf + 5)) <<  8) |
 				      *(pBuf + 6);
@@ -15942,12 +15945,17 @@ static uint32_t unpack_core(tpAniSirGlobal pCtx,
 		eid = *pBufRemaining++; --nBufRemaining;
 		len = *pBufRemaining++; --nBufRemaining;
 		if (pIe && pIe->extn_eid) {
+			if (len < 1 || nBufRemaining < 1) {
+				status |= DOT11F_INCOMPLETE_IE;
+				FRAMES_DBG_BREAK();
+				goto MandatoryCheck;
+			}
 			extn_eid = *pBufRemaining++; --nBufRemaining;
 			len--;
 		}
 
 		if (pIe && pIe->noui) {
-			if (pIe->noui > nBufRemaining) {
+			if (pIe->noui > nBufRemaining || pIe->noui > len) {
 				FRAMES_LOG4(pCtx, FRLOGW, FRFL("IE %d extn id %d reports "
 					"length %d, but it has an OUI of %d bytes.\n"),
 					eid, extn_eid, len, pIe->noui);
@@ -17882,7 +17890,7 @@ static uint32_t unpack_tlv_core(tpAniSirGlobal   pCtx,
 
 		if (pTlv && pTlv->pec) {
 		npec = 3U;
-			if (3 > nBufRemaining) {
+			if (3 > nBufRemaining || 3 > len) {
 				FRAMES_LOG2(pCtx, FRLOGW, FRFL("TLV %d reports length"
 				    "%d, but it has a Private Enterprise Code (3 byte"
 				    "s.\n"), id, len);
