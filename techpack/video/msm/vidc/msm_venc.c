@@ -1281,7 +1281,7 @@ static int msm_venc_set_csc(struct msm_vidc_inst *inst,
 {
 	int rc = 0;
 	int count = 0;
-	struct hfi_vpe_color_space_conversion vpe_csc;
+	struct hfi_vpe_color_space_conversion vpe_csc = {0}; /* COS17_R6_VIDC_VENC_FIX */
 	struct msm_vidc_platform_resources *resources;
 	u32 *bias_coeff = NULL;
 	u32 *csc_limit = NULL;
@@ -1290,12 +1290,14 @@ static int msm_venc_set_csc(struct msm_vidc_inst *inst,
 
 	hdev = inst->core->device;
 	resources = &(inst->core->resources);
-	bias_coeff =
-		resources->csc_coeff_data->vpe_csc_custom_bias_coeff;
-	csc_limit =
-		resources->csc_coeff_data->vpe_csc_custom_limit_coeff;
-	csc_matrix =
-		resources->csc_coeff_data->vpe_csc_custom_matrix_coeff;
+	if (resources->csc_coeff_data) {
+		bias_coeff =
+			resources->csc_coeff_data->vpe_csc_custom_bias_coeff;
+		csc_limit =
+			resources->csc_coeff_data->vpe_csc_custom_limit_coeff;
+		csc_matrix =
+			resources->csc_coeff_data->vpe_csc_custom_matrix_coeff;
+	}
 
 	vpe_csc.input_color_primaries = color_primaries;
 	/* Custom bias, matrix & limit */
@@ -1480,6 +1482,11 @@ int msm_venc_set_default_profile(struct msm_vidc_inst *inst)
 int msm_venc_g_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 {
 	struct v4l2_format *fmt;
+
+	if (!inst || !f) {
+		d_vpr_e("%s: invalid params %pK %pK\n", __func__, inst, f);
+		return -EINVAL;
+	}
 
 	if (f->type == OUTPUT_MPLANE) {
 		fmt = &inst->fmts[OUTPUT_PORT].v4l2_fmt;
@@ -1825,8 +1832,9 @@ int msm_venc_s_ctrl(struct msm_vidc_inst *inst, struct v4l2_ctrl *ctrl)
 		}
 		break;
 	case V4L2_CID_MPEG_VIDEO_HEVC_TIER:
+		inst->level &= ~(0xfU << 28);
 		inst->level |=
-			(msm_comm_v4l2_to_hfi(ctrl->id, ctrl->val, sid) << 28);
+			((u32)msm_comm_v4l2_to_hfi(ctrl->id, ctrl->val, sid) << 28);
 		break;
 	case V4L2_CID_MPEG_VIDEO_HEVC_MIN_QP:
 	case V4L2_CID_MPEG_VIDEO_HEVC_MAX_QP:
@@ -2855,6 +2863,7 @@ int msm_venc_set_layer_bitrate(struct msm_vidc_inst *inst)
 	struct v4l2_ctrl *layer_br_ratios[MAX_HIER_CODING_LAYER] = {NULL};
 	struct hfi_bitrate layer_br;
 	struct hfi_enable enable;
+	u32 ratios[MAX_HIER_CODING_LAYER] = {0};
 	u32 bitrate;
 
 	if (!inst || !inst->core) {
@@ -2868,7 +2877,8 @@ int msm_venc_set_layer_bitrate(struct msm_vidc_inst *inst)
 	layer = get_ctrl(inst,
 		V4L2_CID_MPEG_VIDEO_HEVC_HIER_CODING_LAYER);
 
-	if (!max_layer->val || !layer->val) {
+	if (max_layer->val <= 0 || layer->val <= 0 ||
+		layer->val > MAX_HIER_CODING_LAYER) {
 		s_vpr_h(inst->sid,
 			"%s: Hier-P layer not set. Ignore layer bitrate\n",
 			__func__);
@@ -2897,19 +2907,20 @@ int msm_venc_set_layer_bitrate(struct msm_vidc_inst *inst)
 
 	/* Set layer bitrates only when highest layer br ratio is 100. */
 	if (layer_br_ratios[layer->val-1]->val != MAX_BIT_RATE_RATIO ||
-		layer_br_ratios[0]->val == 0) {
+		layer_br_ratios[0]->val <= 0) {
 		s_vpr_h(inst->sid, "%s: Improper layer bitrate ratio\n",
 			__func__);
 		goto error;
 	}
 
+	ratios[0] = layer_br_ratios[0]->val;
 	for (i = layer->val - 1; i > 0; --i) {
-		if (layer_br_ratios[i]->val == 0) {
-			s_vpr_h(inst->sid, "%s: Layer ratio must be non-zero\n",
+		if (layer_br_ratios[i]->val <= layer_br_ratios[i-1]->val) {
+			s_vpr_h(inst->sid, "%s: Layer ratio must be strictly increasing\n",
 				__func__);
 			goto error;
 		}
-		layer_br_ratios[i]->val -= layer_br_ratios[i-1]->val;
+		ratios[i] = layer_br_ratios[i]->val - layer_br_ratios[i-1]->val;
 	}
 
 	enable.enable = 1;
@@ -2925,7 +2936,7 @@ int msm_venc_set_layer_bitrate(struct msm_vidc_inst *inst)
 	bitrate = inst->clk_data.bitrate;
 	for (i = 0; i < layer->val; ++i) {
 		layer_br.bit_rate =
-			bitrate * layer_br_ratios[i]->val / 100;
+			(u32)div_u64((u64)bitrate * ratios[i], 100);
 		layer_br.layer_id = i;
 		s_vpr_h(inst->sid, "%s: Bitrate for Layer[%u]: [%u]\n",
 			__func__, layer_br.layer_id, layer_br.bit_rate);
@@ -3283,7 +3294,7 @@ int msm_venc_set_slice_control_mode(struct msm_vidc_inst *inst)
 	bitrate = inst->clk_data.bitrate;
 	fps = inst->clk_data.frame_rate >> 16;
 	rc_mode = inst->rc_type;
-	if (fps > 60 || (!(rc_mode == RATE_CONTROL_OFF ||
+	if (!fps || fps > 60 || (!(rc_mode == RATE_CONTROL_OFF ||
 		 rc_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR_VFR ||
 		 rc_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR))) {
 		goto set_and_exit;
