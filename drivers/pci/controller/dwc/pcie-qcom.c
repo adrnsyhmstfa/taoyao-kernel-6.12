@@ -1735,7 +1735,7 @@ err_host_deinit:
 err_phy_exit:
 	phy_exit(pcie->phy);
 err_pm_runtime_put:
-	pm_runtime_put(dev);
+	pm_runtime_put_sync(dev);
 	pm_runtime_disable(dev);
 
 	return ret;
