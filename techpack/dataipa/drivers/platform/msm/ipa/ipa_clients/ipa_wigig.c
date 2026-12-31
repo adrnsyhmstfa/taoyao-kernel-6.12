@@ -202,9 +202,9 @@ int ipa_wigig_cleanup(void)
 		kfree(entry);
 	}
 
-	mutex_destroy(&ipa_wigig_ctx->lock);
+	ipa_wigig_deinit_debugfs(); /* COS17_R4_IPA_WIGIG_FIX */
 
-	ipa_wigig_deinit_debugfs();
+	mutex_destroy(&ipa_wigig_ctx->lock);
 
 	kfree(ipa_wigig_ctx);
 	ipa_wigig_ctx = NULL;
@@ -262,7 +262,7 @@ static int ipa_wigig_commit_partial_hdr(
 
 	IPA_WIGIG_DBG("\n");
 
-	if (!netdev_name) {
+	if (!netdev_name || !hdr || !hdr_info) {
 		IPA_WIGIG_ERR("Invalid input\n");
 		return -EINVAL;
 	}
@@ -280,6 +280,11 @@ static int ipa_wigig_commit_partial_hdr(
 	snprintf(hdr->hdr[1].name, sizeof(hdr->hdr[1].name),
 		"%s_ipv6", netdev_name);
 	for (i = IPA_IP_v4; i < IPA_IP_MAX; i++) {
+		if (hdr_info[i].hdr_len > IPA_HDR_MAX_SIZE) {
+			IPA_WIGIG_ERR("hdr_len %u exceeds max\n",
+				hdr_info[i].hdr_len);
+			return -EINVAL;
+		}
 		hdr->hdr[i].hdr_len = hdr_info[i].hdr_len;
 		memcpy(hdr->hdr[i].hdr, hdr_info[i].hdr, hdr->hdr[i].hdr_len);
 		hdr->hdr[i].type = hdr_info[i].hdr_type;
@@ -605,7 +610,7 @@ static u8 ipa_wigig_pipe_to_bit_val(int client)
 		break;
 	default:
 		IPA_WIGIG_ERR("invalid pipe %d\n", client);
-		return 1;
+		return 0;
 	}
 
 	return shift_val;
@@ -679,7 +684,7 @@ int ipa_wigig_conn_rx_pipe(struct ipa_wigig_conn_rx_in_params *in,
 	if (ipa_wigig_ctx->parent)
 		ipa_wigig_init_debugfs(ipa_wigig_ctx->parent);
 
-	ipa_wigig_store_pipe_info(ipa_wigig_ctx->pipes.flat,
+	ipa_wigig_store_pipe_info(&in->pipe,
 		IPA_CLIENT_WIGIG_PROD_IDX);
 
 	ipa_wigig_ctx->conn_pipes |=
@@ -766,7 +771,9 @@ static int ipa_wigig_clone_sg_table(struct sg_table *source,
 	next = dst->sgl;
 	sglist = source->sgl;
 	for_each_sg(sglist, s, nents, i) {
-		*next = *s;
+		sg_set_page(next, sg_page(s), s->length, s->offset);
+		sg_dma_address(next) = sg_dma_address(s);
+		sg_dma_len(next) = sg_dma_len(s);
 		next = sg_next(next);
 	}
 
@@ -1309,7 +1316,7 @@ static int ipa_wigig_store_client_smmu_info
 	return 0;
 
 fail_buff:
-	ipa_wigig_clean_pipe_info(IPA_CLIENT_WIGIG_PROD_IDX);
+	ipa_wigig_clean_pipe_info(idx);
 	return ret;
 }
 
@@ -1471,6 +1478,7 @@ int ipa_wigig_conn_rx_pipe_smmu(
 	return 0;
 
 fail_smmu_store:
+	ipa_wigig_deinit_debugfs();
 	ipa3_disconn_wigig_pipe_i(IPA_CLIENT_WIGIG_PROD,
 		&in->pipe_smmu,
 		&in->dbuff_smmu);
