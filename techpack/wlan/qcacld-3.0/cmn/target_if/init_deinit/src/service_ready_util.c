@@ -1254,7 +1254,7 @@ QDF_STATUS init_deinit_validate_160_80p80_fw_caps(
 	bool vhtcap_160mhz = false;
 	bool vhtcap_80p80_160mhz = false;
 	bool vhtcap_160mhz_sgi = false;
-	bool valid = false;
+	QDF_STATUS valid = QDF_STATUS_E_FAILURE;
 	struct wlan_psoc_host_hal_reg_capabilities_ext *reg_cap;
 	struct wmi_unified *wmi_handle;
 
@@ -1333,7 +1333,7 @@ QDF_STATUS init_deinit_validate_160_80p80_fw_caps(
 		   vhtcap_160mhz && !vhtcap_80p80_160mhz) {
 		valid = QDF_STATUS_SUCCESS;
 	} else if (wireless_mode_160mhz && wireless_mode_80p80mhz &&
-		   !vhtcap_160mhz && vhtcap_160mhz_sgi) {
+		   !vhtcap_160mhz && vhtcap_80p80_160mhz) {
 		valid = QDF_STATUS_SUCCESS;
 	}
 
