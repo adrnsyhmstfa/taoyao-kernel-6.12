@@ -108,8 +108,11 @@ QDF_STATUS umac_stop(void)
 	qdf_status = scheduler_post_message(QDF_MODULE_ID_SYS,
 					    QDF_MODULE_ID_SYS,
 					    QDF_MODULE_ID_SYS, &umac_stop_msg);
-	if (!QDF_IS_STATUS_SUCCESS(qdf_status))
-		qdf_status = QDF_STATUS_E_BADMSG;
+	/* COS17_R7_W3_WLAN_QCT_SYS_FIX */
+	if (!QDF_IS_STATUS_SUCCESS(qdf_status)) {
+		qdf_event_destroy(&g_stop_evt);
+		return QDF_STATUS_E_BADMSG;
+	}
 
 	qdf_status = qdf_wait_single_event(&g_stop_evt, SYS_STOP_TIMEOUT);
 	QDF_ASSERT(QDF_IS_STATUS_SUCCESS(qdf_status));
