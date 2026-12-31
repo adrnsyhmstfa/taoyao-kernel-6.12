@@ -133,13 +133,14 @@ static void ucfg_nan_update_mc_list(struct wlan_objmgr_vdev *vdev)
 	cb_obj.set_mc_list(vdev);
 }
 
+/* COS17_R7_W6_NAN_UCFG_API_FIX */
 inline void ucfg_nan_set_peer_mc_list(struct wlan_objmgr_vdev *vdev,
 				      struct qdf_mac_addr peer_mac_addr)
 {
 	struct nan_vdev_priv_obj *priv_obj = nan_get_vdev_priv_obj(vdev);
 	uint32_t max_ndp_sessions = 0;
 	struct wlan_objmgr_psoc *psoc = wlan_vdev_get_psoc(vdev);
-	int i, list_idx = 0;
+	uint32_t i, list_idx;
 
 	if (!priv_obj) {
 		nan_err("priv_obj is null");
@@ -152,6 +153,9 @@ inline void ucfg_nan_set_peer_mc_list(struct wlan_objmgr_vdev *vdev,
 	}
 
 	cfg_nan_get_ndp_max_sessions(psoc, &max_ndp_sessions);
+	if (max_ndp_sessions > QDF_ARRAY_SIZE(priv_obj->peer_mc_addr_list))
+		max_ndp_sessions = QDF_ARRAY_SIZE(priv_obj->peer_mc_addr_list);
+	list_idx = max_ndp_sessions;
 
 	qdf_spin_lock_bh(&priv_obj->lock);
 	for (i = 0; i < max_ndp_sessions; i++) {
@@ -163,6 +167,7 @@ inline void ucfg_nan_set_peer_mc_list(struct wlan_objmgr_vdev *vdev,
 	if (list_idx == max_ndp_sessions) {
 		nan_err("Peer multicast address list is full");
 		qdf_spin_unlock_bh(&priv_obj->lock);
+		return;
 	}
 	/* Derive peer multicast addr */
 	peer_mac_addr.bytes[0] = 0x33;
@@ -194,12 +199,12 @@ inline void ucfg_nan_clear_peer_mc_list(struct wlan_objmgr_psoc *psoc,
 					struct qdf_mac_addr *peer_mac_addr)
 {
 	struct nan_vdev_priv_obj *priv_obj = nan_get_vdev_priv_obj(vdev);
-	int i;
+	uint32_t i;
 	uint32_t max_ndp_sessions = 0;
 	struct qdf_mac_addr derived_peer_mc_addr;
 
-	if (!priv_obj) {
-		nan_err("priv_obj is null");
+	if (!priv_obj || !peer_mac_addr) {
+		nan_err("priv_obj or peer_mac_addr is null");
 		return;
 	}
 
@@ -210,6 +215,8 @@ inline void ucfg_nan_clear_peer_mc_list(struct wlan_objmgr_psoc *psoc,
 	derived_peer_mc_addr.bytes[2] = 0xff;
 	qdf_spin_lock_bh(&priv_obj->lock);
 	cfg_nan_get_ndp_max_sessions(psoc, &max_ndp_sessions);
+	if (max_ndp_sessions > QDF_ARRAY_SIZE(priv_obj->peer_mc_addr_list))
+		max_ndp_sessions = QDF_ARRAY_SIZE(priv_obj->peer_mc_addr_list);
 	for (i = 0; i < max_ndp_sessions; i++) {
 		if (qdf_is_macaddr_equal(&priv_obj->peer_mc_addr_list[i],
 					 &derived_peer_mc_addr)) {
@@ -867,7 +874,21 @@ post_msg:
 	if (QDF_IS_STATUS_ERROR(status)) {
 		nan_err("failed to post msg to NAN component, status: %d",
 			status);
+		if (req_type == NAN_ENABLE_REQ) {
+			nan_set_discovery_state(psoc, NAN_DISC_DISABLED);
+			if (ucfg_is_nan_dbs_supported(psoc))
+				policy_mgr_check_n_start_opportunistic_timer(psoc);
+			ucfg_tdls_notify_connect_failure(psoc);
+		} else if (req_type == NAN_DISABLE_REQ) {
+			nan_disable_cleanup(psoc);
+			psoc_priv->is_explicit_disable = false;
+		}
+		if (req_type != NAN_GENERIC_REQ) {
+			psoc_priv->nan_disc_request_ctx = NULL;
+			osif_request_put(request);
+		}
 		nan_discovery_flush_callback(&msg);
+		return status;
 	}
 
 	if (req_type != NAN_GENERIC_REQ) {
@@ -1009,6 +1030,12 @@ ucfg_nan_disable_ndi(struct wlan_objmgr_psoc *psoc, uint32_t ndi_vdev_id)
 		goto cleanup;
 	}
 	ndi_vdev_priv->disable_context = osif_request_cookie(request);
+
+	status = wlan_objmgr_vdev_try_get_ref(ndi_vdev, WLAN_NAN_ID);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		nan_err("Unable to obtain vdev ref for NDP_END_ALL");
+		goto cleanup;
+	}
 
 	req.vdev = ndi_vdev;
 	status = ucfg_nan_req_processor(NULL, &req, NDP_END_ALL);
@@ -1527,7 +1554,7 @@ QDF_STATUS ucfg_disable_nan_discovery(struct wlan_objmgr_psoc *psoc,
 
 	nan_req = qdf_mem_malloc(sizeof(*nan_req) + data_len);
 	if (!nan_req)
-		return -ENOMEM;
+		return QDF_STATUS_E_NOMEM;
 	qdf_mem_zero(nan_req, sizeof(*nan_req) + data_len);
 
 	nan_req->psoc = psoc;
