@@ -63,17 +63,18 @@ __hdd_sysfs_thermal_cfg_store(struct hdd_context *hdd_ctx,
 	uint16_t val5, val6;
 	QDF_STATUS status;
 	int ret;
-	struct thermal_mitigation_params therm_cfg_params;
+	/* COS17_R7_W2_SYSFS_THERMAL_CFG_FIX */
+	struct thermal_mitigation_params therm_cfg_params = {0};
 	struct wlan_fwol_thermal_temp thermal_temp = {0};
+
+	if (!wlan_hdd_validate_modules_state(hdd_ctx))
+		return -EINVAL;
 
 	status = ucfg_fwol_get_thermal_temp(hdd_ctx->psoc, &thermal_temp);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err_rl("Failed to get fwol thermal obj");
-		return status;
+		return qdf_status_to_os_return(status);
 	}
-
-	if (!wlan_hdd_validate_modules_state(hdd_ctx))
-		return -EINVAL;
 
 	ret = hdd_sysfs_validate_and_copy_buf(buf_local, sizeof(buf_local),
 					      buf, count);
