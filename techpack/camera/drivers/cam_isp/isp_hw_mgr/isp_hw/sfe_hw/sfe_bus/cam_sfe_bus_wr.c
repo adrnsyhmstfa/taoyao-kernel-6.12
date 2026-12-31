@@ -426,9 +426,11 @@ static int cam_sfe_bus_acquire_wm(
 				ALIGNUP(rsrc_data->width * 8, 16) / 16;
 			rsrc_data->en_cfg = 0x1;
 			break;
-		default:
+		default: /* COS17_R10_W3A_CAM_SFE_BUS_WR_FIX */
 			CAM_ERR(CAM_SFE, "Unsupported RDI format %d",
 				rsrc_data->format);
+			wm_res->res_state = CAM_ISP_RESOURCE_STATE_AVAILABLE;
+			wm_res->tasklet_info = NULL;
 			return -EINVAL;
 		}
 
@@ -458,12 +460,16 @@ static int cam_sfe_bus_acquire_wm(
 		default:
 			CAM_ERR(CAM_SFE, "Invalid format %d out_type:%d",
 				rsrc_data->format, sfe_out_res_id);
+			wm_res->res_state = CAM_ISP_RESOURCE_STATE_AVAILABLE;
+			wm_res->tasklet_info = NULL;
 			return -EINVAL;
 		}
 
 	} else {
 		CAM_ERR(CAM_SFE, "Invalid out_type:%d requested",
 			sfe_out_res_id);
+		wm_res->res_state = CAM_ISP_RESOURCE_STATE_AVAILABLE;
+		wm_res->tasklet_info = NULL;
 		return -EINVAL;
 	}
 
@@ -933,13 +939,16 @@ static int cam_sfe_bus_acquire_sfe_out(void *priv, void *acquire_args,
 	enum cam_sfe_bus_wr_comp_grp_type       comp_grp_id;
 	uint32_t                                client_done_mask = 0;
 
-	if (!bus_priv || !acquire_args) {
+	if (!bus_priv || !acquire_args ||
+		args_size != sizeof(struct cam_sfe_acquire_args)) {
 		CAM_ERR(CAM_SFE, "Invalid Param");
 		return -EINVAL;
 	}
 
 	comp_grp_id = CAM_SFE_BUS_WR_COMP_GRP_MAX;
 	out_acquire_args = &acq_args->sfe_out;
+	if (!out_acquire_args->out_port_info)
+		return -EINVAL;
 	format = out_acquire_args->out_port_info->format;
 
 	CAM_DBG(CAM_SFE, "SFE:%d Acquire out_type:0x%X",
@@ -1038,7 +1047,7 @@ static int cam_sfe_bus_acquire_sfe_out(void *priv, void *acquire_args,
 			"Failed to acquire comp_grp SFE:%d out_type:%d rc:%d",
 			rsrc_data->common_data->core_index,
 			sfe_out_res_id, rc);
-		return rc;
+		goto release_wm;
 	}
 
 	rsrc_data->is_dual = out_acquire_args->is_dual;
@@ -1058,7 +1067,10 @@ release_wm:
 		cam_sfe_bus_release_wm(bus_priv,
 			&rsrc_data->wm_res[i]);
 
-	cam_sfe_bus_release_comp_grp(bus_priv, rsrc_data->comp_grp);
+	if (rsrc_data->comp_grp) {
+		cam_sfe_bus_release_comp_grp(bus_priv, rsrc_data->comp_grp);
+		rsrc_data->comp_grp = NULL;
+	}
 
 	return rc;
 }
@@ -1089,7 +1101,6 @@ static int cam_sfe_bus_release_sfe_out(void *bus_priv, void *release_args,
 
 	for (i = 0; i < rsrc_data->num_wm; i++)
 		cam_sfe_bus_release_wm(bus_priv, &rsrc_data->wm_res[i]);
-	rsrc_data->num_wm = 0;
 
 	if (rsrc_data->comp_grp)
 		cam_sfe_bus_release_comp_grp(bus_priv,
@@ -1303,6 +1314,9 @@ static int cam_sfe_bus_handle_sfe_out_done_top_half(
 	struct cam_sfe_bus_wr_comp_grp_data        *resource_data;
 	uint32_t                                    status_0;
 
+	if (!th_payload || th_payload->num_registers > CAM_SFE_BUS_IRQ_REGISTERS_MAX)
+		return -EINVAL;
+
 	sfe_out = th_payload->handler_priv;
 	if (!sfe_out) {
 		CAM_ERR_RATE_LIMIT(CAM_SFE, "No resource");
@@ -1310,6 +1324,8 @@ static int cam_sfe_bus_handle_sfe_out_done_top_half(
 	}
 
 	rsrc_data = sfe_out->res_priv;
+	if (!rsrc_data || !rsrc_data->comp_grp)
+		return -EINVAL;
 	resource_data = rsrc_data->comp_grp->res_priv;
 
 	CAM_DBG(CAM_SFE, "SFE:%d Bus IRQ status_0: 0x%X status_1: 0x%X",
@@ -1394,12 +1410,22 @@ static int cam_sfe_bus_handle_sfe_out_done_bottom_half(
 {
 	int                                    rc = -EINVAL, num_out = 0, i = 0;
 	struct cam_isp_resource_node          *sfe_out = handler_priv;
-	struct cam_sfe_bus_wr_out_data        *rsrc_data = sfe_out->res_priv;
+	struct cam_sfe_bus_wr_out_data        *rsrc_data;
 	struct cam_sfe_bus_wr_irq_evt_payload *evt_payload = evt_payload_priv;
 	struct cam_isp_hw_event_info           evt_info;
 	void                                  *ctx = NULL;
 	uint32_t                               evt_id = 0, comp_mask = 0;
 	uint32_t                       out_list[CAM_SFE_BUS_SFE_OUT_MAX];
+
+	if (!handler_priv || !evt_payload_priv)
+		return -EINVAL;
+	rsrc_data = sfe_out->res_priv;
+	if (!rsrc_data || !rsrc_data->comp_grp) {
+		if (rsrc_data && rsrc_data->common_data)
+			cam_sfe_bus_wr_put_evt_payload(
+				rsrc_data->common_data, &evt_payload);
+		return -EINVAL;
+	}
 
 	rc = cam_sfe_bus_handle_comp_done_bottom_half(
 		rsrc_data->comp_grp, evt_payload_priv, &comp_mask);
@@ -1486,10 +1512,18 @@ static int cam_sfe_bus_init_sfe_out_resource(
 	rsrc_data->secure_mode  = CAM_SECURE_MODE_NON_SECURE;
 	rsrc_data->num_wm       = hw_info->sfe_out_hw_info[index].num_wm;
 
-	rsrc_data->wm_res = kzalloc((sizeof(struct cam_isp_resource_node) *
-		rsrc_data->num_wm), GFP_KERNEL);
+	if (!rsrc_data->num_wm) {
+		kfree(rsrc_data);
+		sfe_out->res_priv = NULL;
+		return -EINVAL;
+	}
+
+	rsrc_data->wm_res = kcalloc(rsrc_data->num_wm,
+		sizeof(struct cam_isp_resource_node), GFP_KERNEL);
 	if (!rsrc_data->wm_res) {
 		CAM_ERR(CAM_SFE, "Failed to alloc for wm_res");
+		kfree(rsrc_data);
+		sfe_out->res_priv = NULL;
 		return -ENOMEM;
 	}
 
@@ -1500,6 +1534,10 @@ static int cam_sfe_bus_init_sfe_out_resource(
 	if (rc < 0) {
 		CAM_ERR(CAM_SFE, "SFE:%d init WM:%d failed rc:%d",
 			bus_priv->common_data.core_index, i, rc);
+		kfree(rsrc_data->wm_res);
+		kfree(rsrc_data);
+		sfe_out->res_priv = NULL;
+		sfe_out->res_state = CAM_ISP_RESOURCE_STATE_UNAVAILABLE;
 		return rc;
 	}
 
@@ -1552,6 +1590,7 @@ static int cam_sfe_bus_deinit_sfe_out_resource(
 				rsrc_data->common_data->core_index, i, rc);
 	}
 
+	kfree(rsrc_data->wm_res);
 	kfree(rsrc_data);
 
 	return 0;
@@ -1566,11 +1605,19 @@ static int cam_sfe_bus_wr_print_dimensions(
 	struct cam_sfe_bus_wr_wm_resource_data  *wm_data   = NULL;
 	int                                      i, wm_idx;
 
+	if (!bus_priv || !bus_priv->sfe_out ||
+		sfe_out_res_id >= CAM_SFE_BUS_SFE_OUT_MAX)
+		return -EINVAL;
+
 	rsrc_node = &bus_priv->sfe_out[sfe_out_res_id];
 	rsrc_data = rsrc_node->res_priv;
+	if (!rsrc_data || !rsrc_data->wm_res)
+		return -EINVAL;
 	for (i = 0; i < rsrc_data->num_wm; i++) {
 		wm_data = (struct cam_sfe_bus_wr_wm_resource_data  *)
-			&rsrc_data->wm_res[i].res_priv;
+			rsrc_data->wm_res[i].res_priv;
+		if (!wm_data || !wm_data->common_data)
+			continue;
 		wm_idx = wm_data->index;
 		if (wm_idx < 0 || wm_idx >= bus_priv->num_client) {
 			CAM_ERR(CAM_SFE, "Unsupported SFE out %d",
@@ -1597,6 +1644,9 @@ static int cam_sfe_bus_wr_handle_bus_irq(uint32_t    evt_id,
 	struct cam_sfe_bus_wr_priv          *bus_priv;
 	int rc = 0;
 
+	if (!th_payload || !th_payload->handler_priv)
+		return -EINVAL;
+
 	bus_priv = th_payload->handler_priv;
 	rc = cam_irq_controller_handle_irq(evt_id,
 		bus_priv->common_data.bus_irq_controller);
@@ -1608,9 +1658,14 @@ static int cam_sfe_bus_wr_err_irq_top_half(uint32_t evt_id,
 {
 
 	int i = 0, rc = 0;
-	struct cam_sfe_bus_wr_priv *bus_priv =
-		th_payload->handler_priv;
+	struct cam_sfe_bus_wr_priv *bus_priv;
 	struct cam_sfe_bus_wr_irq_evt_payload *evt_payload;
+
+	if (!th_payload || !th_payload->handler_priv ||
+		th_payload->num_registers > CAM_SFE_BUS_IRQ_REGISTERS_MAX)
+		return -EINVAL;
+
+	bus_priv = th_payload->handler_priv;
 
 	CAM_ERR_RATE_LIMIT(CAM_ISP, "SFE:%d BUS Err IRQ",
 		bus_priv->common_data.core_index);
@@ -1783,6 +1838,8 @@ static int cam_sfe_bus_wr_update_wm(void *priv, void *cmd_args,
 
 		/* WM Image address */
 		for (k = 0; k < loop_size; k++) {
+			if (j + 6 >= MAX_REG_VAL_PAIR_SIZE)
+				return -ENOMEM;
 			if (wm_data->en_cfg & (0x3 << 16))
 				CAM_SFE_ADD_REG_VAL_PAIR(reg_val_pair, j,
 					wm_data->hw_regs->image_addr,
@@ -1943,8 +2000,13 @@ static int cam_sfe_bus_wr_update_stripe_cfg(void *priv, void *cmd_args,
 	struct cam_isp_dual_stripe_config         *stripe_config;
 	uint32_t outport_id, ports_plane_idx, i;
 
+	if (!priv || !cmd_args)
+		return -EINVAL;
+
 	bus_priv = (struct cam_sfe_bus_wr_priv  *) priv;
 	stripe_args = (struct cam_isp_hw_dual_isp_update_args *)cmd_args;
+	if (!stripe_args->res || !stripe_args->dual_cfg)
+		return -EINVAL;
 
 	sfe_out_data = (struct cam_sfe_bus_wr_out_data *)
 		stripe_args->res->res_priv;
@@ -1962,7 +2024,7 @@ static int cam_sfe_bus_wr_update_stripe_cfg(void *priv, void *cmd_args,
 	ports_plane_idx = (stripe_args->split_id *
 	(stripe_args->dual_cfg->num_ports * CAM_PACKET_MAX_PLANES)) +
 	(outport_id * CAM_PACKET_MAX_PLANES);
-	for (i = 0; i < sfe_out_data->num_wm; i++) {
+	for (i = 0; i < sfe_out_data->num_wm && i < CAM_PACKET_MAX_PLANES; i++) {
 		wm_data = sfe_out_data->wm_res[i].res_priv;
 		stripe_config = (struct cam_isp_dual_stripe_config  *)
 			&stripe_args->dual_cfg->stripes_flex[ports_plane_idx + i];
@@ -2004,6 +2066,8 @@ static int cam_sfe_bus_wr_update_wm_config(
 	}
 
 	wm_config_update = cmd_args;
+	if (!wm_config_update->res)
+		return -EINVAL;
 	sfe_out_data = wm_config_update->res->res_priv;
 	wm_config = (struct cam_isp_vfe_wm_config  *)
 		wm_config_update->data;
@@ -2098,6 +2162,12 @@ static int cam_sfe_bus_wr_init_hw(void *hw_priv,
 		if (bus_priv->error_irq_handle < 1) {
 			CAM_ERR(CAM_SFE, "Failed to subscribe BUS Error IRQ");
 			bus_priv->error_irq_handle = 0;
+			if (bus_priv->bus_irq_handle > 0) {
+				cam_irq_controller_unsubscribe_irq(
+					bus_priv->common_data.sfe_irq_controller,
+					bus_priv->bus_irq_handle);
+				bus_priv->bus_irq_handle = 0;
+			}
 			return -EFAULT;
 		}
 	}
@@ -2125,7 +2195,19 @@ static int cam_sfe_bus_wr_deinit_hw(void *hw_priv,
 	if (!bus_priv->common_data.hw_init)
 		return 0;
 
-	/* To Do Unsubscribe IRQs */
+	if (bus_priv->bus_irq_handle > 0) {
+		cam_irq_controller_unsubscribe_irq(
+			bus_priv->common_data.sfe_irq_controller,
+			bus_priv->bus_irq_handle);
+		bus_priv->bus_irq_handle = 0;
+	}
+	if (bus_priv->error_irq_handle > 0) {
+		cam_irq_controller_unsubscribe_irq(
+			bus_priv->common_data.bus_irq_controller,
+			bus_priv->error_irq_handle);
+		bus_priv->error_irq_handle = 0;
+	}
+	bus_priv->common_data.hw_init = false;
 
 	return rc;
 }
@@ -2173,11 +2255,15 @@ static int cam_sfe_bus_wr_process_cmd(
 		struct cam_isp_hw_event_info  *event_info;
 		enum cam_sfe_bus_sfe_out_type  sfe_out_res_id;
 
+		if (!cmd_args || arg_size != sizeof(struct cam_isp_hw_event_info))
+			return -EINVAL;
 		event_info =
 			(struct cam_isp_hw_event_info *)cmd_args;
 		bus_priv = (struct cam_sfe_bus_wr_priv  *) priv;
 		sfe_out_res_id =
 			cam_sfe_bus_wr_get_out_res_id(event_info->res_id);
+		if (sfe_out_res_id >= CAM_SFE_BUS_SFE_OUT_MAX)
+			return -EINVAL;
 		rc = cam_sfe_bus_wr_print_dimensions(
 			sfe_out_res_id, bus_priv);
 		break;
@@ -2252,16 +2338,22 @@ int cam_sfe_bus_wr_init(
 		goto free_bus_priv;
 	}
 
-	bus_priv->comp_grp = kzalloc((sizeof(struct cam_isp_resource_node) *
-		bus_priv->num_comp_grp), GFP_KERNEL);
+	if (bus_priv->num_comp_grp > CAM_SFE_BUS_WR_COMP_GRP_MAX ||
+		bus_priv->num_out > CAM_SFE_BUS_SFE_OUT_MAX) {
+		rc = -EINVAL;
+		goto free_bus_priv;
+	}
+
+	bus_priv->comp_grp = kcalloc(bus_priv->num_comp_grp,
+		sizeof(struct cam_isp_resource_node), GFP_KERNEL);
 	if (!bus_priv->comp_grp) {
 		CAM_ERR(CAM_SFE, "Failed to alloc for bus comp groups");
 		rc = -ENOMEM;
 		goto free_bus_priv;
 	}
 
-	bus_priv->sfe_out = kzalloc((sizeof(struct cam_isp_resource_node) *
-		CAM_SFE_BUS_SFE_OUT_MAX), GFP_KERNEL);
+	bus_priv->sfe_out = kcalloc(CAM_SFE_BUS_SFE_OUT_MAX,
+		sizeof(struct cam_isp_resource_node), GFP_KERNEL);
 	if (!bus_priv->sfe_out) {
 		CAM_ERR(CAM_SFE, "Failed to alloc for bus out res");
 		rc = -ENOMEM;
@@ -2276,7 +2368,9 @@ int cam_sfe_bus_wr_init(
 		false);
 	if (rc) {
 		CAM_ERR(CAM_SFE, "Init bus_irq_controller failed");
-		goto free_bus_priv;
+		mutex_destroy(&bus_priv->common_data.bus_mutex);
+		kfree(bus_priv->sfe_out);
+		goto free_comp_grp;
 	}
 
 	INIT_LIST_HEAD(&bus_priv->free_comp_grp);
@@ -2329,16 +2423,16 @@ int cam_sfe_bus_wr_init(
 	return rc;
 
 deinit_sfe_out:
-	if (i < 0)
-		i = CAM_SFE_BUS_SFE_OUT_MAX;
-	for (--i; i >= 0; i--)
+	for (i = CAM_SFE_BUS_SFE_OUT_MAX - 1; i >= 0; i--)
 		cam_sfe_bus_deinit_sfe_out_resource(&bus_priv->sfe_out[i]);
+	i = bus_priv->num_comp_grp;
 
 deinit_comp_grp:
-	if (i < 0)
-		i = bus_priv->num_comp_grp;
 	for (--i; i >= 0; i--)
 		cam_sfe_bus_deinit_comp_grp(&bus_priv->comp_grp[i]);
+	cam_irq_controller_deinit(
+		&bus_priv->common_data.bus_irq_controller);
+	mutex_destroy(&bus_priv->common_data.bus_mutex);
 	kfree(bus_priv->sfe_out);
 
 free_comp_grp:
@@ -2382,7 +2476,7 @@ int cam_sfe_bus_wr_deinit(
 	bus_priv->common_data.hw_init = false;
 	spin_unlock_irqrestore(&bus_priv->common_data.spin_lock, flags);
 
-	for (i = 0; i < CAM_SFE_BUS_WR_COMP_GRP_MAX; i++) {
+	for (i = 0; i < bus_priv->num_comp_grp; i++) {
 		rc = cam_sfe_bus_deinit_comp_grp(&bus_priv->comp_grp[i]);
 		if (rc < 0)
 			CAM_ERR(CAM_SFE,
@@ -2402,6 +2496,10 @@ int cam_sfe_bus_wr_deinit(
 	INIT_LIST_HEAD(&bus_priv->free_comp_grp);
 	INIT_LIST_HEAD(&bus_priv->used_comp_grp);
 
+	cam_irq_controller_deinit(
+		&bus_priv->common_data.bus_irq_controller);
+	kfree(bus_priv->comp_grp);
+	kfree(bus_priv->sfe_out);
 	mutex_destroy(&bus_priv->common_data.bus_mutex);
 	kfree(sfe_bus_local->bus_priv);
 
