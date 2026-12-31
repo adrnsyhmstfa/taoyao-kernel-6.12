@@ -534,6 +534,7 @@ static QDF_STATUS lim_get_addn_ie_for_probe_resp(struct mac_context *mac,
 				return QDF_STATUS_E_FAILURE;
 			}
 			if (!((WLAN_ELEMID_VENDOR == elem_id) &&
+			      (elem_len >= SIR_MAC_P2P_OUI_SIZE) &&
 			      (memcmp
 				       (&ptr[2], SIR_MAC_P2P_OUI,
 				       SIR_MAC_P2P_OUI_SIZE) == 0))) {
@@ -594,7 +595,7 @@ static void lim_add_additional_ie(uint8_t *frame, uint32_t frame_offset,
 		qdf_mem_copy(frame + frame_offset, &noa_ie[0], noa_ie_len);
 	} else {
 		if (!p2p_ie || (p2p_ie < add_ie) ||
-		    (p2p_ie > (add_ie + add_ie_len))) {
+		    (p2p_ie + 2 > (add_ie + add_ie_len))) {
 			pe_err("invalid p2p ie");
 			return;
 		}
@@ -1800,7 +1801,7 @@ void lim_send_mscs_req_action_frame(struct mac_context *mac,
 			bytes);
 	}
 
-	bytes = payload + sizeof(struct qdf_mac_addr);
+	bytes = payload + sizeof(tSirMacMgmtHdr);
 
 	qdf_status = cds_packet_alloc((uint16_t) bytes, (void **)&frame,
 				      (void **)&packet);
@@ -1931,6 +1932,11 @@ static QDF_STATUS lim_assoc_rsp_tx_complete(
 		goto end;
 	}
 
+	if (!session_entry->parsedAssocReq ||
+	    sta_ds->assocId >= session_entry->dph.dphHashTable.size) {
+		pe_err("Invalid parsedAssocReq or assoc_id:%d", sta_ds->assocId);
+		goto end;
+	}
 	/* Get a copy of the already parsed Assoc Request */
 	assoc_req =
 		(tpSirAssocReq)session_entry->parsedAssocReq[sta_ds->assocId];
@@ -2263,6 +2269,8 @@ lim_send_assoc_rsp_mgmt_frame(struct mac_context *mac_ctx,
 	}
 
 	if (LIM_IS_AP_ROLE(pe_session) && sta &&
+	    pe_session->parsedAssocReq &&
+	    sta->assocId < pe_session->dph.dphHashTable.size &&
 	    QDF_STATUS_SUCCESS == status_code) {
 		assoc_req = (tpSirAssocReq)
 			pe_session->parsedAssocReq[sta->assocId];
@@ -3187,7 +3195,7 @@ lim_send_assoc_req_mgmt_frame(struct mac_context *mac_ctx,
 	uint16_t caps;
 	uint8_t *frame, *rsnx_ie = NULL;
 	QDF_STATUS sir_status;
-	tLimMlmAssocCnf assoc_cnf;
+	tLimMlmAssocCnf assoc_cnf = {0};
 	uint32_t bytes = 0, payload, status;
 	uint8_t qos_enabled, wme_enabled, wsm_enabled;
 	void *packet;
@@ -8687,14 +8695,14 @@ static QDF_STATUS lim_delba_tx_complete_cnf(void *context, qdf_nbuf_t buf,
 		goto error;
 	}
 	data = qdf_nbuf_data(buf);
-	if (!data) {
-		pe_err("Delba frame is NULL");
+	if (!data || qdf_nbuf_len(buf) <= sizeof(*mac_hdr)) {
+		pe_err("Delba frame is NULL or too short");
 		goto error;
 	}
 
 	mac_hdr = (tSirMacMgmtHdr *)data;
 	qdf_mem_zero((void *)&frm, sizeof(struct sDot11fdelba_req));
-	frame_len = sizeof(frm);
+	frame_len = qdf_nbuf_len(buf) - sizeof(*mac_hdr);
 	status = dot11f_unpack_delba_req(mac_ctx, (uint8_t *)data +
 					 sizeof(*mac_hdr), frame_len,
 					 &frm, false);
@@ -9162,14 +9170,21 @@ void lim_send_mgmt_frame_tx(struct mac_context *mac_ctx,
 {
 	struct sir_mgmt_msg *mb_msg = (struct sir_mgmt_msg *)msg->bodyptr;
 	uint32_t msg_len;
-	tpSirMacFrameCtl fc = (tpSirMacFrameCtl)mb_msg->data;
+	tpSirMacFrameCtl fc;
 	uint8_t vdev_id;
 	uint16_t auth_algo;
 
+	if (!mb_msg ||
+	    mb_msg->msg_len < sizeof(*mb_msg) + sizeof(tSirMacMgmtHdr)) {
+		pe_err("Invalid mgmt tx message");
+		return;
+	}
+	fc = (tpSirMacFrameCtl)mb_msg->data;
 	msg_len = mb_msg->msg_len - sizeof(*mb_msg);
 	vdev_id = mb_msg->vdev_id;
 
-	if (fc->subType == SIR_MAC_MGMT_AUTH) {
+	if (fc->subType == SIR_MAC_MGMT_AUTH &&
+	    msg_len >= sizeof(tSirMacMgmtHdr) + sizeof(uint16_t)) {
 		auth_algo = *(uint16_t *)(mb_msg->data +
 					sizeof(tSirMacMgmtHdr));
 		if (auth_algo == eSIR_AUTH_TYPE_SAE)
