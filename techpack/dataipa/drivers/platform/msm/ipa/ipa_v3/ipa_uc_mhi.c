@@ -487,6 +487,8 @@ struct ipa3_uc_mhi_ctx *ipa3_uc_mhi_ctx;
 static int ipa3_uc_mhi_response_hdlr(struct IpaHwSharedMemCommonMapping_t
 	*uc_sram_mmio, u32 *uc_status)
 {
+	if (!ipa3_uc_mhi_ctx || !uc_sram_mmio || !uc_status) /* COS17_R4_IPA_UC_MHI_FIX */
+		return -EINVAL;
 	IPADBG("responseOp=%d\n", uc_sram_mmio->responseOp);
 	if (uc_sram_mmio->responseOp == ipa3_uc_mhi_ctx->expected_responseOp &&
 	    uc_sram_mmio->responseParams ==
@@ -517,7 +519,8 @@ static void ipa3_uc_mhi_event_hdlr(struct IpaHwSharedMemCommonMapping_t
 		evt.raw32b = uc_sram_mmio->eventParams;
 		IPADBG("channelHandle=%d reserved=%d\n",
 			evt.params.channelHandle, evt.params.reserved);
-		ipa3_uc_mhi_ctx->wakeup_request_cb();
+		if (ipa3_uc_mhi_ctx && ipa3_uc_mhi_ctx->wakeup_request_cb)
+			ipa3_uc_mhi_ctx->wakeup_request_cb();
 	}
 }
 
@@ -557,6 +560,10 @@ static void ipa3_uc_mhi_event_log_info_hdlr(
 		return;
 	}
 
+	if (!ipa3_uc_mhi_ctx)
+		return;
+	if (ipa3_uc_mhi_ctx->mhi_uc_stats_mmio)
+		iounmap(ipa3_uc_mhi_ctx->mhi_uc_stats_mmio);
 	ipa3_uc_mhi_ctx->mhi_uc_stats_mmio =
 		ioremap(ipa3_ctx->ipa_wrapper_base +
 		ipa3_uc_mhi_ctx->mhi_uc_stats_ofst,
@@ -607,6 +614,8 @@ void ipa3_uc_mhi_cleanup(void)
 		return;
 	}
 	ipa3_uc_register_handlers(IPA_HW_FEATURE_MHI, &null_hdlrs);
+	if (ipa3_uc_mhi_ctx->mhi_uc_stats_mmio)
+		iounmap(ipa3_uc_mhi_ctx->mhi_uc_stats_mmio);
 	kfree(ipa3_uc_mhi_ctx);
 	ipa3_uc_mhi_ctx = NULL;
 
@@ -622,7 +631,7 @@ int ipa3_uc_mhi_init_engine(struct ipa_mhi_msi_info *msi, u32 mmio_addr,
 	struct IpaHwMhiInitCmdData_t *init_cmd_data;
 	struct IpaHwMhiMsiCmdData_t *msi_cmd;
 
-	if (!ipa3_uc_mhi_ctx) {
+	if (!ipa3_uc_mhi_ctx || !msi) {
 		IPAERR("Not initialized\n");
 		return -EFAULT;
 	}
@@ -886,7 +895,7 @@ int ipa3_uc_mhi_send_dl_ul_sync_info(union IpaHwMhiDlUlSyncCmdData_t *cmd)
 {
 	int res;
 
-	if (!ipa3_uc_mhi_ctx) {
+	if (!ipa3_uc_mhi_ctx || !cmd) {
 		IPAERR("Not initialized\n");
 		return -EFAULT;
 	}
@@ -917,7 +926,8 @@ int ipa3_uc_mhi_print_stats(char *dbg_buff, int size)
 	int nBytes = 0;
 	int i;
 
-	if (!ipa3_uc_mhi_ctx->mhi_uc_stats_mmio) {
+	if (!ipa3_uc_mhi_ctx || !ipa3_uc_mhi_ctx->mhi_uc_stats_mmio ||
+	    !dbg_buff || size <= 0) {
 		IPAERR("MHI uc stats is not valid\n");
 		return 0;
 	}
