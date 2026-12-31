@@ -90,8 +90,15 @@ static size_t glink_smem_rx_avail(struct qcom_glink_pipe *np)
 		pipe->native.length = len;
 	}
 
-	head = le32_to_cpu(*pipe->head);
-	tail = le32_to_cpu(*pipe->tail);
+	/* COS17_R12_W6_GLINK_SMEM_FIX */
+	if (!pipe->fifo || !pipe->native.length)
+		return 0;
+
+	head = le32_to_cpu(READ_ONCE(*pipe->head));
+	tail = le32_to_cpu(READ_ONCE(*pipe->tail));
+	if (WARN_ON_ONCE(head >= pipe->native.length ||
+			 tail >= pipe->native.length))
+		return 0;
 
 	if (head < tail)
 		len = pipe->native.length - tail + head;
@@ -149,13 +156,16 @@ static void glink_smem_rx_advance(struct qcom_glink_pipe *np,
 	struct glink_smem_pipe *pipe = to_smem_pipe(np);
 	u32 tail;
 
-	tail = le32_to_cpu(*pipe->tail);
+	if (!pipe->fifo || !pipe->native.length)
+		return;
 
-	tail += count;
-	if (tail >= pipe->native.length)
-		tail %= pipe->native.length;
+	tail = le32_to_cpu(READ_ONCE(*pipe->tail));
+	if (WARN_ON_ONCE(tail >= pipe->native.length))
+		return;
 
-	*pipe->tail = cpu_to_le32(tail);
+	tail = (u32)(((u64)tail + count) % pipe->native.length);
+
+	WRITE_ONCE(*pipe->tail, cpu_to_le32(tail));
 }
 
 static size_t glink_smem_tx_avail(struct qcom_glink_pipe *np)
@@ -165,8 +175,14 @@ static size_t glink_smem_tx_avail(struct qcom_glink_pipe *np)
 	u32 tail;
 	u32 avail;
 
-	head = le32_to_cpu(*pipe->head);
-	tail = le32_to_cpu(*pipe->tail);
+	if (!pipe->fifo || !pipe->native.length)
+		return 0;
+
+	head = le32_to_cpu(READ_ONCE(*pipe->head));
+	tail = le32_to_cpu(READ_ONCE(*pipe->tail));
+	if (WARN_ON_ONCE(head >= pipe->native.length ||
+			 tail >= pipe->native.length))
+		return 0;
 
 	if (tail <= head)
 		avail = pipe->native.length - head + tail;
@@ -190,7 +206,9 @@ static unsigned int glink_smem_tx_write_one(struct glink_smem_pipe *pipe,
 {
 	size_t len;
 
-	if (WARN_ON_ONCE(head > pipe->native.length))
+	if (!pipe->fifo || !pipe->native.length || !data ||
+	    WARN_ON_ONCE(head >= pipe->native.length) ||
+	    count > pipe->native.length)
 		return head;
 
 	len = min_t(size_t, count, pipe->native.length - head);
@@ -200,9 +218,8 @@ static unsigned int glink_smem_tx_write_one(struct glink_smem_pipe *pipe,
 	if (len != count)
 		memcpy(pipe->fifo, data + len, count - len);
 
-	head += count;
-	if (head >= pipe->native.length)
-		head -= pipe->native.length;
+	head = (unsigned int)(((u64)head + count) %
+			      pipe->native.length);
 
 	return head;
 }
@@ -280,7 +297,9 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 	dev->parent = parent;
 	dev->of_node = node;
 	dev->release = qcom_glink_smem_release;
-	dev_set_name(dev, "%s:%pOFn", dev_name(parent->parent), node);
+	dev_set_name(dev, "%s:%pOFn",
+		     (parent && parent->parent) ? dev_name(parent->parent) : "glink",
+		     node);
 	ret = device_register(dev);
 	if (ret) {
 		pr_err("failed to register glink edge\n");
@@ -342,6 +361,14 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 	if (IS_ERR(tx_pipe->fifo)) {
 		dev_err(dev, "failed to acquire TX fifo\n");
 		ret = PTR_ERR(tx_pipe->fifo);
+		goto err_put_dev;
+	}
+	if (tx_pipe->native.length <
+	    (FIFO_FULL_RESERVE + TX_BLOCKED_CMD_RESERVE) ||
+	    (tx_pipe->native.length & 7)) {
+		dev_err(dev, "invalid TX fifo length %zu\n",
+			tx_pipe->native.length);
+		ret = -EINVAL;
 		goto err_put_dev;
 	}
 
