@@ -120,16 +120,24 @@ static void __spi_pin_write(unsigned int pin, unsigned int val)
 
 static int spi_configure_type(irq_hw_number_t hwirq, unsigned int type)
 {
-	int spi = hwirq - 32;
-	u32 pin = spi / 32;
-	u32 mask = BIT(spi % 32);
+	unsigned int spi;
+	u32 pin;
+	u32 mask;
 	u32 val;
 	unsigned long flags;
 
 	if (!spi_cfg)
 		return 0;
 
-	if (pin * 4 > spi_cfg->size)
+	if (hwirq < 32)
+		return -EINVAL;
+
+	spi = hwirq - 32;
+	pin = spi / 32;
+	mask = BIT(spi % 32);
+
+	if (spi_cfg->size < sizeof(u32) ||
+	    (resource_size_t)pin * sizeof(u32) > spi_cfg->size - sizeof(u32))
 		return -EFAULT;
 
 	raw_spin_lock_irqsave(&pdc_lock, flags);
