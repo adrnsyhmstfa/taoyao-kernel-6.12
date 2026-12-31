@@ -552,7 +552,9 @@ static unsigned long msm_vidc_max_freq(struct msm_vidc_core *core, u32 sid)
 	struct allowed_clock_rates_table *allowed_clks_tbl = NULL;
 	unsigned long freq = 0;
 
-	allowed_clks_tbl = core->resources.allowed_clks_tbl;
+	allowed_clks_tbl = core->resources.allowed_clks_tbl; /* COS17_R6_VIDC_CLOCKS_FIX */
+	if (!allowed_clks_tbl || !core->resources.allowed_clks_tbl_size)
+		return 0;
 	freq = allowed_clks_tbl[0].clock_rate;
 	s_vpr_l(sid, "Max rate = %lu\n", freq);
 	return freq;
@@ -613,6 +615,9 @@ static unsigned long msm_vidc_calc_freq_ar50_lt(struct msm_vidc_inst *inst,
 	u64 rate = 0, fps;
 	struct clock_data *dcvs = NULL;
 
+	if (!inst || !inst->core || !inst->clk_data.entry)
+		return 0;
+
 	core = inst->core;
 	dcvs = &inst->clk_data;
 
@@ -635,20 +640,23 @@ static unsigned long msm_vidc_calc_freq_ar50_lt(struct msm_vidc_inst *inst,
 			inst->clk_data.entry->low_power_cycles :
 			inst->clk_data.entry->vpp_cycles;
 
-		vpp_cycles = mbs_per_second * vpp_cycles_per_mb;
+		vpp_cycles = (u64)mbs_per_second * vpp_cycles_per_mb;
 		/* 21 / 20 is minimum overhead factor */
 		vpp_cycles += max(vpp_cycles / 20, fw_vpp_cycles);
 
-		vsp_cycles = mbs_per_second * inst->clk_data.entry->vsp_cycles;
+		vsp_cycles = (u64)mbs_per_second *
+			inst->clk_data.entry->vsp_cycles;
 
 		/* 10 / 7 is overhead factor */
-		vsp_cycles += (inst->clk_data.bitrate * 10) / 7;
+		vsp_cycles += div_u64((u64)inst->clk_data.bitrate * 10, 7);
 	} else if (inst->session_type == MSM_VIDC_DECODER) {
-		vpp_cycles = mbs_per_second * inst->clk_data.entry->vpp_cycles;
+		vpp_cycles = (u64)mbs_per_second *
+			inst->clk_data.entry->vpp_cycles;
 		/* 21 / 20 is minimum overhead factor */
 		vpp_cycles += max(vpp_cycles / 20, fw_vpp_cycles);
 
-		vsp_cycles = mbs_per_second * inst->clk_data.entry->vsp_cycles;
+		vsp_cycles = (u64)mbs_per_second *
+			inst->clk_data.entry->vsp_cycles;
 		/* 10 / 7 is overhead factor */
 		vsp_cycles += div_u64((fps * filled_len * 8 * 10), 7);
 
@@ -662,6 +670,8 @@ static unsigned long msm_vidc_calc_freq_ar50_lt(struct msm_vidc_inst *inst,
 
 	s_vpr_l(inst->sid, "Update DCVS Load\n");
 	allowed_clks_tbl = core->resources.allowed_clks_tbl;
+	if (!allowed_clks_tbl || !core->resources.allowed_clks_tbl_size)
+		return (unsigned long)freq;
 	for (i = core->resources.allowed_clks_tbl_size - 1; i >= 0; i--) {
 		rate = allowed_clks_tbl[i].clock_rate;
 		if (rate >= freq)
@@ -692,6 +702,11 @@ static unsigned long msm_vidc_calc_freq_iris2(struct msm_vidc_inst *inst,
 	u32 codec = 0;
 	u64 bitrate = 0;
 
+	if (!inst || !inst->core || !inst->clk_data.entry)
+		return 0;
+	if (!inst->clk_data.work_route)
+		return msm_vidc_max_freq(inst->core, inst->sid);
+
 	core = inst->core;
 	dcvs = &inst->clk_data;
 
@@ -706,16 +721,16 @@ static unsigned long msm_vidc_calc_freq_iris2(struct msm_vidc_inst *inst,
 	 * between them.
 	 */
 
-	fw_cycles = fps * inst->core->resources.fw_cycles;
-	fw_vpp_cycles = fps * inst->core->resources.fw_vpp_cycles;
+	fw_cycles = (u64)fps * inst->core->resources.fw_cycles;
+	fw_vpp_cycles = (u64)fps * inst->core->resources.fw_vpp_cycles;
 
 	if (inst->session_type == MSM_VIDC_ENCODER) {
 		vpp_cycles_per_mb = inst->flags & VIDC_LOW_POWER ?
 			inst->clk_data.entry->low_power_cycles :
 			inst->clk_data.entry->vpp_cycles;
 
-		vpp_cycles = mbs_per_second * vpp_cycles_per_mb /
-				inst->clk_data.work_route;
+		vpp_cycles = div_u64((u64)mbs_per_second * vpp_cycles_per_mb,
+				inst->clk_data.work_route);
 		/* Factor 1.25 for IbP and 1.375 for I1B2b1P GOP structure */
 		if (is_hier_b_session(inst)) {
 			vpp_cycles += (vpp_cycles / 4) + (vpp_cycles / 8);
@@ -771,12 +786,13 @@ static unsigned long msm_vidc_calc_freq_iris2(struct msm_vidc_inst *inst,
 		if (inst->clk_data.work_mode == HFI_WORKMODE_1)
 			vsp_cycles = vsp_cycles * 3;
 
-		vsp_cycles += mbs_per_second * base_cycles;
+		vsp_cycles += (u64)mbs_per_second * base_cycles;
 
 	} else if (inst->session_type == MSM_VIDC_DECODER) {
 		/* VPP */
-		vpp_cycles = mbs_per_second * inst->clk_data.entry->vpp_cycles /
-				inst->clk_data.work_route;
+		vpp_cycles = div_u64((u64)mbs_per_second *
+				inst->clk_data.entry->vpp_cycles,
+				inst->clk_data.work_route);
 		/* 21 / 20 is minimum overhead factor */
 		vpp_cycles += max(vpp_cycles / 20, fw_vpp_cycles);
 		/* 1.059 is multi-pipe overhead */
@@ -787,7 +803,7 @@ static unsigned long msm_vidc_calc_freq_iris2(struct msm_vidc_inst *inst,
 		codec = get_v4l2_codec(inst);
 		base_cycles = inst->has_bframe ?
 				80 : inst->clk_data.entry->vsp_cycles;
-		bitrate = fps * filled_len * 8;
+		bitrate = (u64)fps * filled_len * 8;
 		vsp_cycles = bitrate;
 
 		if (codec == V4L2_PIX_FMT_VP9) {
@@ -804,7 +820,7 @@ static unsigned long msm_vidc_calc_freq_iris2(struct msm_vidc_inst *inst,
 		if (inst->clk_data.work_mode == HFI_WORKMODE_1)
 			vsp_cycles = vsp_cycles * 3;
 
-		vsp_cycles += mbs_per_second * base_cycles;
+		vsp_cycles += (u64)mbs_per_second * base_cycles;
 
 		if (codec == V4L2_PIX_FMT_VP9 &&
 		    inst->clk_data.work_mode == HFI_WORKMODE_2 &&
@@ -838,10 +854,14 @@ int msm_vidc_set_clocks(struct msm_vidc_core *core, u32 sid)
 	bool increment, decrement;
 	u64 curr_time_ns;
 
+	if (!core || !core->device) {
+		s_vpr_e(sid, "%s: Invalid core\n", __func__);
+		return -EINVAL;
+	}
 	hdev = core->device;
 	curr_time_ns = ktime_get_ns();
 	allowed_clks_tbl = core->resources.allowed_clks_tbl;
-	if (!allowed_clks_tbl) {
+	if (!allowed_clks_tbl || !core->resources.allowed_clks_tbl_size) {
 		s_vpr_e(sid, "%s: Invalid parameters\n", __func__);
 		return -EINVAL;
 	}
@@ -1149,6 +1169,8 @@ void msm_clock_data_reset(struct msm_vidc_inst *inst)
 	load = msm_comm_get_inst_load_per_core(inst, LOAD_POWER);
 	cycles = inst->clk_data.entry->vpp_cycles;
 	allowed_clks_tbl = core->resources.allowed_clks_tbl;
+	if (!allowed_clks_tbl || !core->resources.allowed_clks_tbl_size)
+		return;
 	if (inst->session_type == MSM_VIDC_ENCODER &&
 		inst->flags & VIDC_LOW_POWER)
 		cycles = inst->clk_data.entry->low_power_cycles;
@@ -1512,7 +1534,7 @@ void msm_vidc_init_core_clk_ops(struct msm_vidc_core *core)
 {
 	uint32_t vpu;
 
-	if (!core)
+	if (!core || !core->platform_data)
 		return;
 
 	vpu = core->platform_data->vpu_ver;
