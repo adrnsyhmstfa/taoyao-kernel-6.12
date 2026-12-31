@@ -102,14 +102,16 @@ static struct proxy_consumer *regulator_proxy_consumer_add(struct device *dev,
 	of_property_read_string(node, "qcom,proxy-consumer-name", &supply_name);
 
 	consumer->reg = regulator_get(dev, supply_name);
+	/* COS17_R12_W5_PROXY_CONSUMER_FIX */
 	if (IS_ERR_OR_NULL(consumer->reg)) {
-		ret = PTR_ERR(consumer->reg);
+		ret = consumer->reg ? PTR_ERR(consumer->reg) : -ENODEV;
 		pr_err("regulator_get(%s) failed for %s, ret=%d\n", supply_name,
 			reg_name, ret);
 		goto free_consumer;
 	}
 
-	if (consumer->max_uV > 0 && consumer->min_uV <= consumer->max_uV) {
+	if (consumer->max_uV > 0 && consumer->min_uV >= 0 &&
+	    consumer->min_uV <= consumer->max_uV) {
 		ret = regulator_set_voltage(consumer->reg, consumer->min_uV,
 						consumer->max_uV);
 		if (ret) {
@@ -143,9 +145,12 @@ static struct proxy_consumer *regulator_proxy_consumer_add(struct device *dev,
 	return consumer;
 
 remove_current:
-	regulator_set_load(consumer->reg, 0);
+	if (consumer->current_uA > 0)
+		regulator_set_load(consumer->reg, 0);
 remove_voltage:
-	regulator_set_voltage(consumer->reg, 0, INT_MAX);
+	if (consumer->max_uV > 0 && consumer->min_uV >= 0 &&
+	    consumer->min_uV <= consumer->max_uV)
+		regulator_set_voltage(consumer->reg, 0, INT_MAX);
 free_regulator:
 	regulator_put(consumer->reg);
 free_consumer:
@@ -199,7 +204,8 @@ static int regulator_proxy_consumer_remove(struct proxy_consumer *consumer)
 				ret);
 	}
 
-	if (consumer->max_uV > 0 && consumer->min_uV <= consumer->max_uV) {
+	if (consumer->max_uV > 0 && consumer->min_uV >= 0 &&
+	    consumer->min_uV <= consumer->max_uV) {
 		ret = regulator_set_voltage(consumer->reg, 0, INT_MAX);
 		if (ret)
 			pr_err("regulator_set_voltage failed, ret=%d\n", ret);
@@ -224,9 +230,15 @@ static int regulator_proxy_consumer_remove(struct proxy_consumer *consumer)
  *
  * Returns 0 on success or an errno on failure.
  */
+static void devm_regulator_proxy_consumer_release(struct device *dev,
+						  void *res);
+static int devm_regulator_proxy_consumer_match(struct device *dev, void *res,
+					       void *data);
+
 void regulator_proxy_consumer_unregister(struct device *dev)
 {
 	struct proxy_consumer *consumer, *temp;
+	void *res;
 
 	if (IS_ERR_OR_NULL(dev)) {
 		pr_err("invalid device pointer\n");
@@ -235,8 +247,15 @@ void regulator_proxy_consumer_unregister(struct device *dev)
 
 	mutex_lock(&proxy_consumer_list_lock);
 	list_for_each_entry_safe(consumer, temp, &proxy_consumer_list, list) {
-		if (consumer->dev == dev)
+		if (consumer->dev == dev) {
+			res = devres_remove(dev,
+				devm_regulator_proxy_consumer_release,
+				devm_regulator_proxy_consumer_match,
+				consumer);
 			regulator_proxy_consumer_remove(consumer);
+			if (res)
+				devres_free(res);
+		}
 	}
 	mutex_unlock(&proxy_consumer_list_lock);
 }
@@ -339,17 +358,23 @@ static int devm_regulator_proxy_consumer_match(struct device *dev, void *res,
 void devm_regulator_proxy_consumer_unregister(struct device *dev)
 {
 	struct proxy_consumer *consumer, *temp;
+	void *res;
 
 	if (IS_ERR_OR_NULL(dev))
 		return;
 
 	mutex_lock(&proxy_consumer_list_lock);
 	list_for_each_entry_safe(consumer, temp, &proxy_consumer_list, list) {
-		if (consumer->dev == dev)
-			devres_release(dev,
-					_devm_regulator_proxy_consumer_release,
-					devm_regulator_proxy_consumer_match,
-					consumer);
+		if (consumer->dev == dev) {
+			res = devres_remove(dev,
+				devm_regulator_proxy_consumer_release,
+				devm_regulator_proxy_consumer_match,
+				consumer);
+			if (res) {
+				regulator_proxy_consumer_remove(consumer);
+				devres_free(res);
+			}
+		}
 	}
 	mutex_unlock(&proxy_consumer_list_lock);
 }
