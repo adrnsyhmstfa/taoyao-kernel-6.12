@@ -36,7 +36,13 @@ QDF_STATUS pmo_tgt_send_gtk_offload_req(struct wlan_objmgr_vdev *vdev,
 	struct pmo_vdev_priv_obj *vdev_ctx;
 	struct wlan_pmo_tx_ops pmo_tx_ops;
 
+	/* COS17_R7_W5_PMO_TGT_GTK_FIX */
 	pmo_enter();
+	if (!gtk_req) {
+		pmo_err("gtk_req is null");
+		status = QDF_STATUS_E_NULL_VALUE;
+		goto out;
+	}
 	psoc = wlan_vdev_get_psoc(vdev);
 	if (!psoc) {
 		pmo_err("Failed to find psoc from from vdev:%pK",
@@ -61,6 +67,11 @@ QDF_STATUS pmo_tgt_send_gtk_offload_req(struct wlan_objmgr_vdev *vdev,
 	}
 
 	if (gtk_req->flags == PMO_GTK_OFFLOAD_ENABLE) {
+		if (gtk_req->kck_len > (uint8_t)sizeof(op_gtk_req->kck)) {
+			pmo_err("Invalid kck_len %u", gtk_req->kck_len);
+			status = QDF_STATUS_E_INVAL;
+			goto out;
+		}
 		qdf_atomic_set(&vdev_ctx->gtk_err_enable, true);
 		qdf_mem_copy(op_gtk_req->kck, gtk_req->kck,
 			     gtk_req->kck_len);
