@@ -1235,7 +1235,7 @@ int hdd_ndp_new_peer_handler(uint8_t vdev_id, uint16_t sta_id,
 
 	roam_info = qdf_mem_malloc(sizeof(*roam_info));
 	if (!roam_info) {
-		hdd_delete_peer(sta_ctx, peer_mac_addr);
+		hdd_delete_peer(adapter, sta_ctx, peer_mac_addr);
 		return -ENOMEM;
 	}
 	qdf_copy_macaddr(&roam_info->bssid, peer_mac_addr);
