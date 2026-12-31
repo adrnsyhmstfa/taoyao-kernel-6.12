@@ -601,7 +601,8 @@ static void __hdd_hard_start_xmit(struct sk_buff *skb,
 		osif_dp_ndp_set_peer_bw(skb);
 
 	/* Get TL AC corresponding to Qdisc queue index/AC. */
-	ac = hdd_qdisc_ac_to_tl_ac[skb->queue_mapping];
+	ac = (skb->queue_mapping < QDF_ARRAY_SIZE(hdd_qdisc_ac_to_tl_ac)) ?
+	     hdd_qdisc_ac_to_tl_ac[skb->queue_mapping] : SME_AC_BE;
 
 	/*
 	 * user priority from IP header, which is already extracted and set from
@@ -762,6 +763,8 @@ static void __hdd_tx_timeout(struct net_device *dev)
 	int i = 0;
 
 	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	if (wlan_hdd_validate_context(hdd_ctx))
+		return;
 
 	if (hdd_ctx->hdd_wlan_suspended) {
 		hdd_debug("Device is suspended, ignore WD timeout");
@@ -926,6 +929,9 @@ const char *hdd_action_type_to_string(enum netif_action_type action)
 static void wlan_hdd_update_queue_oper_stats(struct hdd_adapter *adapter,
 	enum netif_action_type action, enum netif_reason_type reason)
 {
+	if ((unsigned int)reason >= WLAN_REASON_TYPE_MAX)
+		return;
+
 	switch (action) {
 	case WLAN_STOP_ALL_NETIF_QUEUE:
 	case WLAN_STOP_ALL_NETIF_QUEUE_N_CARRIER:
