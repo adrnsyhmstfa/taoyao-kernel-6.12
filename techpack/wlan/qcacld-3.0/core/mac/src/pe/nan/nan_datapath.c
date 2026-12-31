@@ -81,16 +81,18 @@ static QDF_STATUS lim_add_ndi_peer(struct mac_context *mac_ctx,
 	pe_info("Need to create NDI Peer :" QDF_MAC_ADDR_FMT,
 		QDF_MAC_ADDR_REF(peer_mac_addr.bytes));
 
+	/* COS17_R7_W3_NAN_DATAPATH_FIX */
 	peer_idx = lim_assign_peer_idx(mac_ctx, session);
 	if (!peer_idx) {
 		pe_err("Invalid peer_idx: %d", peer_idx);
-		return QDF_STATUS_SUCCESS;
+		return QDF_STATUS_E_RESOURCES;
 	}
 
 	sta_ds = dph_add_hash_entry(mac_ctx, peer_mac_addr.bytes, peer_idx,
 			&session->dph.dphHashTable);
 	if (!sta_ds) {
 		pe_err("Couldn't add dph entry");
+		lim_release_peer_idx(mac_ctx, peer_idx, session);
 		/* couldn't add dph entry */
 		return QDF_STATUS_E_FAILURE;
 	}
@@ -495,6 +497,7 @@ void lim_ndp_add_sta_rsp(struct mac_context *mac_ctx, struct pe_session *session
 			add_sta_rsp->status,
 			QDF_MAC_ADDR_REF(add_sta_rsp->staMac));
 		/* delete the sta_ds allocated during ADD STA */
+		lim_release_peer_idx(mac_ctx, peer_idx, session);
 		lim_delete_dph_hash_entry(mac_ctx, add_sta_rsp->staMac,
 				      peer_idx, session);
 		qdf_mem_free(add_sta_rsp);
