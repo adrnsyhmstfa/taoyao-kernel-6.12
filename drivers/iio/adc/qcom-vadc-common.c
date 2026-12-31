@@ -1048,7 +1048,7 @@ static int qcom_vadc5_scale_hw_calib_current(
 		positive = false;
 	}
 
-	if (!data || !prescale || !prescale->num)
+	if (!data || !prescale || !prescale->numerator)
 		return -EINVAL;
 	voltage = (s64)(s16) adc_code * data->full_scale_code_cur * 1000;
 	voltage = div64_s64(voltage, VADC5_MAX_CODE);
@@ -1360,7 +1360,7 @@ static int qcom_adc5_gen3_scale_hw_calib_usb_in_current(
 		positive = false;
 	}
 
-	if (!prescale || !prescale->num)
+	if (!prescale || !prescale->numerator)
 		return -EINVAL;
 	voltage = (s64)(s16) adc_code * 1000000;
 	voltage = div64_s64(voltage, PMIC5_GEN3_USB_IN_I_SCALE_FACTOR);
