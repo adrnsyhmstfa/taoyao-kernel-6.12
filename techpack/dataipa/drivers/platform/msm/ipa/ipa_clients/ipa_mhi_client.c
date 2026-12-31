@@ -882,7 +882,11 @@ static int ipa_mhi_read_ch_ctx(struct ipa_mhi_channel_ctx *channel)
 
 static void ipa_mhi_gsi_ev_err_cb(struct gsi_evt_err_notify *notify)
 {
-	struct ipa_mhi_channel_ctx *channel = notify->user_data;
+	struct ipa_mhi_channel_ctx *channel;
+
+	if (!notify || !notify->user_data) /* COS17_R4_IPA_MHI_CLIENT_FIX */
+		return;
+	channel = notify->user_data;
 
 	IPA_MHI_ERR("channel id=%d client=%d state=%d\n",
 		channel->id, channel->client, channel->state);
@@ -908,7 +912,11 @@ static void ipa_mhi_gsi_ev_err_cb(struct gsi_evt_err_notify *notify)
 
 static void ipa_mhi_gsi_ch_err_cb(struct gsi_chan_err_notify *notify)
 {
-	struct ipa_mhi_channel_ctx *channel = notify->chan_user_data;
+	struct ipa_mhi_channel_ctx *channel;
+
+	if (!notify || !notify->chan_user_data)
+		return;
+	channel = notify->chan_user_data;
 
 	IPA_MHI_ERR("channel id=%d client=%d state=%d\n",
 		channel->id, channel->client, channel->state);
@@ -1295,9 +1303,12 @@ int ipa_mhi_connect_pipe(struct ipa_mhi_connect_params *in, u32 *clnt_hdl)
 		return -EINVAL;
 	}
 
+	if (!ipa_mhi_client_ctx) {
+		IPA_MHI_ERR("IPA MHI was not initialized\n");
+		return -EINVAL;
+	}
 	spin_lock_irqsave(&ipa_mhi_client_ctx->state_lock, flags);
-	if (!ipa_mhi_client_ctx ||
-			ipa_mhi_client_ctx->state != IPA_MHI_STATE_STARTED) {
+	if (ipa_mhi_client_ctx->state != IPA_MHI_STATE_STARTED) {
 		IPA_MHI_ERR("IPA MHI was not started\n");
 		spin_unlock_irqrestore(&ipa_mhi_client_ctx->state_lock, flags);
 		return -EINVAL;
@@ -1336,6 +1347,7 @@ int ipa_mhi_connect_pipe(struct ipa_mhi_connect_params *in, u32 *clnt_hdl)
 	res = ipa_mhi_read_ch_ctx(channel);
 	if (res) {
 		IPA_MHI_ERR("ipa_mhi_read_ch_ctx failed %d\n", res);
+		mutex_unlock(&mhi_client_general_mutex);
 		goto fail_start_channel;
 	}
 
@@ -1374,10 +1386,11 @@ int ipa_mhi_connect_pipe(struct ipa_mhi_connect_params *in, u32 *clnt_hdl)
 			sizeof(((struct ipa_mhi_ch_ctx *)0)->chstate));
 	if (res) {
 		IPA_MHI_ERR("ipa_mhi_read_write_host failed\n");
+		ipa3_disconnect_mhi_pipe(*clnt_hdl);
+		channel->state = IPA_HW_MHI_CHANNEL_STATE_DISABLE;
 		mutex_unlock(&mhi_client_general_mutex);
 		IPA_ACTIVE_CLIENTS_DEC_EP(in->sys.client);
 		return res;
-
 	}
 
 	if (in->sys.client == IPA_CLIENT_MHI_LOW_LAT_PROD)
@@ -1690,6 +1703,7 @@ static int ipa_mhi_suspend_ul(bool force, bool *empty, bool *force_clear)
 		}
 		IPA_MHI_DBG("force clear datapath disabled\n");
 		ipa_mhi_client_ctx->qmi_req_id++;
+		*force_clear = false;
 	}
 
 	if (!force) {
@@ -2387,9 +2401,9 @@ int ipa_mhi_is_using_dma(bool *flag)
 {
 	IPA_MHI_FUNC_ENTRY();
 
-	if (!ipa_mhi_client_ctx) {
-		IPA_MHI_ERR("not initialized\n");
-		return -EPERM;
+	if (!ipa_mhi_client_ctx || !flag) {
+		IPA_MHI_ERR("not initialized or invalid flag\n");
+		return -EINVAL;
 	}
 
 	*flag = ipa_mhi_client_ctx->use_ipadma ? true : false;
