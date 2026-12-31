@@ -594,6 +594,7 @@ int __ipa_commit_rt_v3(enum ipa_ip_type ip)
 			&reg_write_coal_close, false);
 		if (!cmd_pyld[num_cmd]) {
 			IPAERR("failed to construct coal close IC\n");
+			rc = -ENOMEM;
 			goto fail_size_valid;
 		}
 		ipa3_init_imm_cmd_desc(&desc[num_cmd], cmd_pyld[num_cmd]);
@@ -638,6 +639,7 @@ int __ipa_commit_rt_v3(enum ipa_ip_type ip)
 		if (!cmd_pyld[num_cmd]) {
 			IPAERR(
 			"fail construct register_write imm cmd. IP %d\n", ip);
+			rc = -ENOMEM;
 			goto fail_imm_cmd_construct;
 		}
 		ipa3_init_imm_cmd_desc(&desc[num_cmd], cmd_pyld[num_cmd]);
@@ -654,6 +656,7 @@ int __ipa_commit_rt_v3(enum ipa_ip_type ip)
 		IPA_IMM_CMD_DMA_SHARED_MEM, &mem_cmd, false);
 	if (!cmd_pyld[num_cmd]) {
 		IPAERR("fail construct dma_shared_mem imm cmd. IP %d\n", ip);
+		rc = -ENOMEM;
 		goto fail_imm_cmd_construct;
 	}
 	ipa3_init_imm_cmd_desc(&desc[num_cmd], cmd_pyld[num_cmd]);
@@ -675,6 +678,7 @@ int __ipa_commit_rt_v3(enum ipa_ip_type ip)
 		if (!cmd_pyld[num_cmd]) {
 			IPAERR(
 			"fail construct dma_shared_mem imm cmd. IP %d\n", ip);
+			rc = -ENOMEM;
 			goto fail_imm_cmd_construct;
 		}
 		ipa3_init_imm_cmd_desc(&desc[num_cmd], cmd_pyld[num_cmd]);
@@ -700,6 +704,7 @@ int __ipa_commit_rt_v3(enum ipa_ip_type ip)
 		if (!cmd_pyld[num_cmd]) {
 			IPAERR("fail construct dma_shared_mem cmd. IP %d\n",
 				ip);
+			rc = -ENOMEM;
 			goto fail_imm_cmd_construct;
 		}
 		ipa3_init_imm_cmd_desc(&desc[num_cmd], cmd_pyld[num_cmd]);
@@ -724,6 +729,7 @@ int __ipa_commit_rt_v3(enum ipa_ip_type ip)
 		if (!cmd_pyld[num_cmd]) {
 			IPAERR("fail construct dma_shared_mem cmd. IP %d\n",
 				ip);
+			rc = -ENOMEM;
 			goto fail_imm_cmd_construct;
 		}
 		ipa3_init_imm_cmd_desc(&desc[num_cmd], cmd_pyld[num_cmd]);
@@ -817,7 +823,7 @@ int ipa3_query_rt_index(struct ipa_ioc_get_rt_tbl_indx *in)
 {
 	struct ipa3_rt_tbl *entry;
 
-	if (in->ip >= IPA_IP_MAX) {
+	if (!in || in->ip >= IPA_IP_MAX) {
 		IPAERR_RL("bad param\n");
 		return -EINVAL;
 	}
@@ -1132,6 +1138,7 @@ static int __ipa_finish_rt_rule_add(struct ipa3_rt_entry *entry, u32 *rule_hdl,
 	return 0;
 
 ipa_insert_failed:
+	tbl->rule_cnt--;
 	if (entry->hdr)
 		entry->hdr->ref_cnt--;
 	else if (entry->proc_ctx)
@@ -1393,7 +1400,8 @@ int ipa3_add_rt_rule_usr_v2(struct ipa_ioc_add_rt_rule_v2 *rules,
 	int i;
 	int ret;
 
-	if (rules == NULL || rules->num_rules == 0 || rules->ip >= IPA_IP_MAX) {
+	if (rules == NULL || rules->num_rules == 0 ||
+	    !rules->rules || rules->ip >= IPA_IP_MAX) {
 		IPAERR_RL("bad param\n");
 		return -EINVAL;
 	}
@@ -1676,7 +1684,8 @@ int ipa3_add_rt_rule_after_v2(struct ipa_ioc_add_rt_rule_after_v2
 	struct ipa3_rt_tbl *tbl = NULL;
 	struct ipa3_rt_entry *entry = NULL;
 
-	if (rules == NULL || rules->num_rules == 0 || rules->ip >= IPA_IP_MAX) {
+	if (rules == NULL || rules->num_rules == 0 ||
+	    !rules->rules || rules->ip >= IPA_IP_MAX) {
 		IPAERR_RL("bad param\n");
 		return -EINVAL;
 	}
@@ -2325,7 +2334,8 @@ int ipa3_mdfy_rt_rule_v2(struct ipa_ioc_mdfy_rt_rule_v2 *hdls)
 	int i;
 	int result;
 
-	if (hdls == NULL || hdls->num_rules == 0 || hdls->ip >= IPA_IP_MAX) {
+	if (hdls == NULL || hdls->num_rules == 0 ||
+	    !hdls->rules || hdls->ip >= IPA_IP_MAX) {
 		IPAERR_RL("bad param\n");
 		return -EINVAL;
 	}
@@ -2453,6 +2463,11 @@ int ipa3_rt_read_tbl_from_hw(u32 tbl_idx, enum ipa_ip_type ip_type,
 	 * SRAM memory not allocated to hash tables. Reading of hash table
 	 * rules operation not supported
 	 */
+	if (!entry || !num_entry || ip_type >= IPA_IP_MAX) {
+		IPAERR_RL("Invalid params\n");
+		return -EFAULT;
+	}
+
 	if (hashable && ipa3_ctx->ipa_fltrt_not_hashable) {
 		IPADBG("Reading hashable rules not supported\n");
 		*num_entry = 0;
