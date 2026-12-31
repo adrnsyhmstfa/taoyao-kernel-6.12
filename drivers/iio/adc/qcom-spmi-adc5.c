@@ -621,7 +621,7 @@ static int adc5_fwnode_xlate(struct iio_dev *indio_dev,
 	struct adc5_chip *adc = iio_priv(indio_dev);
 	int i;
 
-	if (!iiospec || iiospec->args_count < 1)
+	if (!iiospec || iiospec->nargs < 1)
 		return -EINVAL;
 	for (i = 0; i < adc->nchannels; i++)
 		if (adc->chan_props[i].channel == iiospec->args[0])
@@ -636,7 +636,7 @@ static int adc7_fwnode_xlate(struct iio_dev *indio_dev,
 	struct adc5_chip *adc = iio_priv(indio_dev);
 	int i, v_channel;
 
-	if (!iiospec || iiospec->args_count < 1)
+	if (!iiospec || iiospec->nargs < 1)
 		return -EINVAL;
 	for (i = 0; i < adc->nchannels; i++) {
 		v_channel = (adc->chan_props[i].sid << ADC_CHANNEL_OFFSET) |
@@ -804,8 +804,6 @@ static int adc7_sw_calib_read_raw(struct iio_dev *indio_dev,
 	if (chan->address >= adc->nchannels)
 		return -EINVAL;
 	prop = &adc->chan_props[chan->address];
-	if (prop->prescale >= ARRAY_SIZE(adc5_prescale_ratios))
-		return -EINVAL;
 
 	switch (mask) {
 	case IIO_CHAN_INFO_PROCESSED:
