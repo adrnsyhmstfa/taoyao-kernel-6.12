@@ -573,9 +573,19 @@ static void ipa3_event_ring_hdlr(void)
 	struct eventElement_t *e_b = NULL, *e_q = NULL, *e_h = NULL;
 	int mul = 0;
 
+	if (!ipa3_ctx->uc_ctx.uc_event_ring_valid || /* COS17_R4_IPA_UC_FIX */
+	    !ipa3_ctx->uc_ctx.event_ring.base ||
+	    ipa3_ctx->uc_ctx.event_ring.size < sizeof(struct eventElement_t))
+		return;
 	ering_rp = ipahal_read_reg_mn(IPA_UC_MAILBOX_m_n,
 		IPA_UC_ERING_m, IPA_UC_ERING_n_r);
 	offset = sizeof(struct eventElement_t);
+	if (ering_rp >= ipa3_ctx->uc_ctx.event_ring.size ||
+	    (ering_rp % offset) != 0) {
+		IPAERR_RL("invalid ering_rp=%u size=%u\n",
+			  ering_rp, ipa3_ctx->uc_ctx.event_ring.size);
+		return;
+	}
 	ipa3_ctx->uc_ctx.ering_rp = ering_rp;
 
 	while (ipa3_ctx->uc_ctx.ering_rp_local != ering_rp) {
@@ -1284,8 +1294,8 @@ void ipa3_uc_register_handlers(enum ipa3_hw_features feature,
 {
 	unsigned long flags = 0;
 
-	if (0 > feature || IPA_HW_FEATURE_MAX <= feature) {
-		IPAERR("Feature %u is invalid, not registering hdlrs\n",
+	if (!hdlrs || (unsigned int)feature >= IPA_HW_FEATURE_MAX) {
+		IPAERR("Feature %u or hdlrs invalid, not registering\n",
 		       feature);
 		return;
 	}
@@ -1300,7 +1310,7 @@ void ipa3_uc_register_handlers(enum ipa3_hw_features feature,
 int ipa3_uc_is_gsi_channel_empty(enum ipa_client_type ipa_client)
 {
 	const struct ipa_gsi_ep_config *gsi_ep_info;
-	union IpaHwChkChEmptyCmdData_t cmd;
+	union IpaHwChkChEmptyCmdData_t cmd = { 0 };
 	int ret;
 
 	gsi_ep_info = ipa_get_gsi_ep_info(ipa_client);
@@ -1387,7 +1397,7 @@ int ipa3_uc_add_holb_monitor(uint16_t gsi_ch, uint32_t action_mask,
  */
 int ipa3_uc_del_holb_monitor(uint16_t gsi_ch, uint8_t ee)
 {
-	union IpaDelHolbMonitorCmdData_t cmd;
+	union IpaDelHolbMonitorCmdData_t cmd = { 0 };
 	int ret;
 
 	cmd.params.ipaProdGsiChid = gsi_ch;
@@ -1661,8 +1671,22 @@ int ipa3_uc_debug_stats_dealloc(uint32_t prot_id)
 		ipa3_ctx->wdi2_ctx.dbg_stats.uc_dbg_stats_mmio = NULL;
 		break;
 	case IPA_HW_PROTOCOL_WDI3:
-		iounmap(ipa3_ctx->wdi3_ctx.dbg_stats.uc_dbg_stats_mmio);
-		ipa3_ctx->wdi3_ctx.dbg_stats.uc_dbg_stats_mmio = NULL;
+		if (ipa3_ctx->wdi3_ctx.dbg_stats.uc_dbg_stats_mmio) {
+			iounmap(ipa3_ctx->wdi3_ctx.dbg_stats.uc_dbg_stats_mmio);
+			ipa3_ctx->wdi3_ctx.dbg_stats.uc_dbg_stats_mmio = NULL;
+		}
+		break;
+	case IPA_HW_PROTOCOL_MHIP:
+		if (ipa3_ctx->mhip_ctx.dbg_stats.uc_dbg_stats_mmio) {
+			iounmap(ipa3_ctx->mhip_ctx.dbg_stats.uc_dbg_stats_mmio);
+			ipa3_ctx->mhip_ctx.dbg_stats.uc_dbg_stats_mmio = NULL;
+		}
+		break;
+	case IPA_HW_PROTOCOL_USB:
+		if (ipa3_ctx->usb_ctx.dbg_stats.uc_dbg_stats_mmio) {
+			iounmap(ipa3_ctx->usb_ctx.dbg_stats.uc_dbg_stats_mmio);
+			ipa3_ctx->usb_ctx.dbg_stats.uc_dbg_stats_mmio = NULL;
+		}
 		break;
 	default:
 		IPAERR("unknown protocols %d\n", prot_id);
@@ -1714,6 +1738,9 @@ int ipa3_uc_setup_event_ring(void)
 			ring_info->event.ring_base_pa,
 			ring_info->event.ring_base_pa_hi,
 			ring_info->event.ring_size);
+		dma_free_coherent(ipa3_ctx->uc_pdev, ring->size,
+			ring->base, ring->phys_base);
+		ring->base = NULL;
 		goto free_cmd;
 	}
 
@@ -1917,6 +1944,8 @@ int ipa3_set_wlan_tx_info(struct ipa_wdi_tx_info *info)
 	struct ipa_flt_rt_stats stats;
 	struct ipacm_fnr_info fnr_info;
 
+	if (!info)
+		return -EINVAL;
 	memset(&fnr_info, 0, sizeof(struct ipacm_fnr_info));
 	if (!ipa_get_fnr_info(&fnr_info)) {
 		IPAERR("FNR counter haven't configured\n");
