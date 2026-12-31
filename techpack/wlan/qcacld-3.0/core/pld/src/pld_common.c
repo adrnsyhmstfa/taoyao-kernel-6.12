@@ -128,9 +128,10 @@ void pld_deinit(void)
 	}
 	spin_unlock_irqrestore(&pld_context->pld_lock, flags);
 
-	kfree(pld_context);
-
+	/* COS17_R7_W4_PLD_COMMON_FIX */
 	pld_ctx = NULL;
+
+	kfree(pld_context);
 }
 
 int pld_set_mode(u8 mode)
@@ -1406,6 +1407,10 @@ void pld_disable_irq(struct device *dev, unsigned int ce_id)
 int pld_get_soc_info(struct device *dev, struct pld_soc_info *info)
 {
 	int ret = 0;
+
+	if (!info)
+		return -EINVAL;
+
 	memset(info, 0, sizeof(*info));
 
 	switch (pld_get_bus_type(dev)) {
