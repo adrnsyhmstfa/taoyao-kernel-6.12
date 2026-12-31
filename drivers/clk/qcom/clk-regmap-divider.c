@@ -54,15 +54,17 @@ static int div_set_rate(struct clk_hw *hw, unsigned long rate,
 {
 	struct clk_regmap_div *divider = to_clk_regmap_div(hw);
 	struct clk_regmap *clkr = &divider->clkr;
-	u32 div;
+	int div;
 
 	div = divider_get_val(rate, parent_rate, divider->table,
 			      divider->width, CLK_DIVIDER_ROUND_CLOSEST |
 			      divider->flags);
+	if (div < 0)
+		return div;
 
 	return regmap_update_bits(clkr->regmap, divider->reg,
 				  (BIT(divider->width) - 1) << divider->shift,
-				  div << divider->shift);
+				  (u32)div << divider->shift);
 }
 
 static unsigned long div_recalc_rate(struct clk_hw *hw,
@@ -70,9 +72,10 @@ static unsigned long div_recalc_rate(struct clk_hw *hw,
 {
 	struct clk_regmap_div *divider = to_clk_regmap_div(hw);
 	struct clk_regmap *clkr = &divider->clkr;
-	u32 div;
+	u32 div = 0;
 
-	regmap_read(clkr->regmap, divider->reg, &div);
+	if (regmap_read(clkr->regmap, divider->reg, &div))
+		return 0;
 	div >>= divider->shift;
 	div &= BIT(divider->width) - 1;
 
