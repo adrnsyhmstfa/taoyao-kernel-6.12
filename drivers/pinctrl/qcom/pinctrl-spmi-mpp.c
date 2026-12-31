@@ -450,7 +450,10 @@ static int pmic_mpp_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 			pad->output_enabled = true;
 			pad->out_value = arg;
 			break;
+		/* COS17_R12_W5_SPMI_MPP_FIX */
 		case PMIC_MPP_CONF_DTEST_SELECTOR:
+			if (arg > 4)
+				return -EINVAL;
 			pad->dtest = arg;
 			break;
 		case PIN_CONFIG_DRIVE_STRENGTH:
@@ -539,11 +542,15 @@ static void pmic_mpp_config_dbg_show(struct pinctrl_dev *pctldev,
 		}
 
 		seq_printf(s, " %-4s", pad->output_enabled ? "out" : "in");
-		seq_printf(s, " %-7s", pmic_mpp_functions[pad->function]);
+		seq_printf(s, " %-7s",
+			pad->function < ARRAY_SIZE(pmic_mpp_functions)
+				? pmic_mpp_functions[pad->function] : "unknown");
 		seq_printf(s, " vin-%d", pad->power_source);
 		seq_printf(s, " %d", pad->aout_level);
 		if (pad->has_pullup)
-			seq_printf(s, " %-8s", biases[pad->pullup]);
+			seq_printf(s, " %-8s",
+				pad->pullup < ARRAY_SIZE(biases)
+					? biases[pad->pullup] : "unknown");
 		seq_printf(s, " %-4s", pad->out_value ? "high" : "low");
 		if (pad->dtest)
 			seq_printf(s, " dtest%d", pad->dtest);
@@ -614,6 +621,10 @@ static int pmic_mpp_of_xlate(struct gpio_chip *chip,
 			     u32 *flags)
 {
 	if (chip->of_gpio_n_cells < 2)
+		return -EINVAL;
+
+	if (gpio_desc->args[0] < PMIC_MPP_PHYSICAL_OFFSET ||
+	    gpio_desc->args[0] >= PMIC_MPP_PHYSICAL_OFFSET + chip->ngpio)
 		return -EINVAL;
 
 	if (flags)
@@ -735,7 +746,7 @@ static int pmic_mpp_populate(struct pmic_mpp_state *state,
 	sel &= PMIC_MPP_REG_MODE_FUNCTION_MASK;
 
 	if (sel >= PMIC_MPP_SELECTOR_DTEST_FIRST)
-		pad->dtest = sel + 1;
+		pad->dtest = sel - PMIC_MPP_SELECTOR_DTEST_FIRST + 1;
 	else if (sel == PMIC_MPP_SELECTOR_PAIRED)
 		pad->paired = true;
 
@@ -870,7 +881,10 @@ static int pmic_mpp_probe(struct platform_device *pdev)
 
 	npins = (uintptr_t) device_get_match_data(&pdev->dev);
 
-	BUG_ON(npins > ARRAY_SIZE(pmic_mpp_groups));
+	if (npins > (int)ARRAY_SIZE(pmic_mpp_groups))
+		return -EINVAL;
+	if (!dev->parent)
+		return -ENODEV;
 
 	state = devm_kzalloc(dev, sizeof(*state), GFP_KERNEL);
 	if (!state)
@@ -880,6 +894,8 @@ static int pmic_mpp_probe(struct platform_device *pdev)
 
 	state->dev = &pdev->dev;
 	state->map = dev_get_regmap(dev->parent, NULL);
+	if (!state->map)
+		return -ENODEV;
 
 	pindesc = devm_kcalloc(dev, npins, sizeof(*pindesc), GFP_KERNEL);
 	if (!pindesc)
