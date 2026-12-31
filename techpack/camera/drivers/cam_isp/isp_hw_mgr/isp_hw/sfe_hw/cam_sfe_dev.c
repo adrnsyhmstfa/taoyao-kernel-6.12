@@ -18,7 +18,7 @@
 
 static struct cam_hw_intf *cam_sfe_hw_list[CAM_SFE_HW_NUM_MAX];
 
-/* COS17_R10_W3A_CAM_SFE_DEV_FIX */
+static char sfe_dev_name[8]; /* COS17_R10_W3A_CAM_SFE_DEV_FIX */
 static uint32_t g_num_sfe_hws;
 
 static int cam_sfe_component_bind(struct device *dev,
