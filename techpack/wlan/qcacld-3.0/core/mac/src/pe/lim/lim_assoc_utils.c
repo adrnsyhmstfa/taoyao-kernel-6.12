@@ -2780,10 +2780,11 @@ lim_del_sta(struct mac_context *mac,
 		if (pe_session->ht_client_cnt) {
 			pe_session->ht_client_cnt--;
 			if (pe_session->ht_client_cnt == 0) {
-			pe_debug("clearing SMPS intolrent vdev_param");
-			wma_cli_set_command(pe_session->smeSessionId,
-				(int)wmi_vdev_param_smps_intolerant,
-				0, VDEV_CMD);
+				pe_debug("clearing SMPS intolrent vdev_param");
+				wma_cli_set_command(pe_session->smeSessionId,
+					(int)wmi_vdev_param_smps_intolerant,
+					0, VDEV_CMD);
+			}
 		}
 	}
 
