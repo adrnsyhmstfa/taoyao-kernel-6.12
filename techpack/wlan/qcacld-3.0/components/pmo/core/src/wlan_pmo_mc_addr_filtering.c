@@ -42,6 +42,13 @@ static void pmo_core_fill_mc_list(struct pmo_vdev_priv_obj **vdev_ctx,
 	addr_fp = temp_ctx->addr_filter_pattern;
 	op_list = &temp_ctx->vdev_mc_list_req;
 
+	/* COS17_R7_W5_PMO_MC_ADDR_FIX */
+	if (ip->count > PMO_MAX_MC_ADDR_LIST) {
+		pmo_err("Invalid MC count %u exceeds max %u",
+			ip->count, PMO_MAX_MC_ADDR_LIST);
+		return;
+	}
+
 	qdf_spin_lock_bh(&temp_ctx->pmo_vdev_lock);
 	op_list->mc_cnt = ip->count;
 	qdf_spin_unlock_bh(&temp_ctx->pmo_vdev_lock);
@@ -151,7 +158,8 @@ QDF_STATUS pmo_core_set_mc_filter_req(struct wlan_objmgr_vdev *vdev,
 		pmo_tgt_set_multiple_mc_filter_req(vdev, mc_list);
 	} else {
 		pmo_debug("FW does not support multiple mcast filter");
-		for (i = 0; i < mc_list->mc_cnt; i++)
+		for (i = 0; i < mc_list->mc_cnt &&
+		     i < PMO_MAX_MC_ADDR_LIST; i++)
 			pmo_tgt_set_mc_filter_req(vdev, mc_list->mc_addr[i]);
 	}
 
@@ -168,7 +176,8 @@ QDF_STATUS pmo_core_clear_mc_filter_req(struct wlan_objmgr_vdev *vdev,
 		pmo_tgt_clear_multiple_mc_filter_req(vdev, mc_list);
 	} else {
 		pmo_debug("FW does not support multiple mcast filter");
-		for (i = 0; i < mc_list->mc_cnt; i++)
+		for (i = 0; i < mc_list->mc_cnt &&
+		     i < PMO_MAX_MC_ADDR_LIST; i++)
 			pmo_tgt_clear_mc_filter_req(vdev, mc_list->mc_addr[i]);
 	}
 
@@ -283,7 +292,8 @@ void pmo_core_set_mc_addr_list_count(struct wlan_objmgr_psoc *psoc,
 
 	vdev_ctx = pmo_vdev_get_priv(vdev);
 	qdf_spin_lock_bh(&vdev_ctx->pmo_vdev_lock);
-	vdev_ctx->vdev_mc_list_req.mc_cnt = count;
+	vdev_ctx->vdev_mc_list_req.mc_cnt =
+		QDF_MIN(count, (uint8_t)PMO_MAX_MC_ADDR_LIST);
 	qdf_spin_unlock_bh(&vdev_ctx->pmo_vdev_lock);
 
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_PMO_ID);
@@ -327,9 +337,16 @@ QDF_STATUS pmo_core_cache_mc_addr_list(
 	struct wlan_objmgr_vdev *vdev;
 	QDF_STATUS status;
 
-	if (!mc_list_config->psoc) {
-		pmo_err("psoc is NULL");
+	if (!mc_list_config || !mc_list_config->psoc) {
+		pmo_err("mc_list_config or psoc is NULL");
 		status = QDF_STATUS_E_NULL_VALUE;
+		goto out;
+	}
+
+	if (mc_list_config->count > PMO_MAX_MC_ADDR_LIST) {
+		pmo_err("Invalid mc count %u exceeds max %u",
+			mc_list_config->count, PMO_MAX_MC_ADDR_LIST);
+		status = QDF_STATUS_E_INVAL;
 		goto out;
 	}
 
