@@ -5956,13 +5956,16 @@ void wlan_mlme_get_sae_single_pmk_info(struct wlan_objmgr_vdev *vdev,
 	pmksa->pmk_info.spmk_timestamp = pmk_info->spmk_timestamp;
 
 	if (pmk_info->pmk_len) {
-		qdf_mem_copy(pmksa->pmk_info.pmk, pmk_info->pmk,
-			     pmk_info->pmk_len);
-		pmksa->pmk_info.pmk_len = pmk_info->pmk_len;
+		uint32_t copy_len = pmk_info->pmk_len > sizeof(pmksa->pmk_info.pmk) ?
+				    sizeof(pmksa->pmk_info.pmk) :
+				    pmk_info->pmk_len;
+
+		qdf_mem_copy(pmksa->pmk_info.pmk, pmk_info->pmk, copy_len);
+		pmksa->pmk_info.pmk_len = copy_len;
 		return;
 	}
 
-	qdf_mem_zero(pmksa->pmk_info.pmk, sizeof(*pmksa->pmk_info.pmk));
+	qdf_mem_zero(pmksa->pmk_info.pmk, sizeof(pmksa->pmk_info.pmk));
 	pmksa->pmk_info.pmk_len = 0;
 }
 
@@ -5985,7 +5988,8 @@ void wlan_mlme_clear_sae_single_pmk_info(struct wlan_objmgr_vdev *vdev,
 		mlme_legacy_debug("Flush sae_single_pmk info");
 		qdf_mem_zero(&sae_single_pmk->pmk_info,
 			     sizeof(sae_single_pmk->pmk_info));
-	} else if (pmk_recv->pmk_len != sae_single_pmk->pmk_info.pmk_len) {
+	} else if (pmk_recv->pmk_len != sae_single_pmk->pmk_info.pmk_len ||
+		   pmk_recv->pmk_len > sizeof(sae_single_pmk->pmk_info.pmk)) {
 		mlme_legacy_debug("Invalid pmk len");
 		return;
 	} else if (!qdf_mem_cmp(&sae_single_pmk->pmk_info.pmk, pmk_recv->pmk,
