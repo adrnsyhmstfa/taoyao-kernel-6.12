@@ -348,6 +348,11 @@ static int qcom_llcc_edac_probe(struct platform_device *pdev)
 			return rc;
 	}
 
+	if (!llcc_driv_data || !llcc_driv_data->num_banks ||
+	    !llcc_driv_data->offsets || !llcc_driv_data->regmap ||
+	    !llcc_driv_data->bcast_regmap)
+		return -EINVAL;
+
 	/* Allocate edac control info */
 	edev_ctl = edac_device_alloc_ctl_info(0, "qcom-llcc", 1, "bank",
 					      llcc_driv_data->num_banks, 1,
@@ -395,6 +400,8 @@ static void qcom_llcc_edac_remove(struct platform_device *pdev)
 {
 	struct edac_device_ctl_info *edev_ctl = dev_get_drvdata(&pdev->dev);
 
+	if (!edev_ctl)
+		return 0;
 	edac_device_del_device(edev_ctl->dev);
 	edac_device_free_ctl_info(edev_ctl);
 }
