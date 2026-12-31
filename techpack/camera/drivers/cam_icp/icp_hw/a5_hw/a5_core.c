@@ -42,13 +42,18 @@ static int cam_a5_cpas_vote(struct cam_a5_device_core_info *core_info,
 {
 	int rc = 0;
 
+	int axi_rc = 0; /* COS17_R10_W4_A5_CORE_FIX */
+
 	if (cpas_vote->ahb_vote_valid)
 		rc = cam_cpas_update_ahb_vote(core_info->cpas_handle,
 			&cpas_vote->ahb_vote);
 
-	if (cpas_vote->axi_vote_valid)
-		rc = cam_cpas_update_axi_vote(core_info->cpas_handle,
+	if (cpas_vote->axi_vote_valid) {
+		axi_rc = cam_cpas_update_axi_vote(core_info->cpas_handle,
 			&cpas_vote->axi_vote);
+		if (!rc)
+			rc = axi_rc;
+	}
 
 	if (rc)
 		CAM_ERR(CAM_ICP, "cpas vote is failed: %d", rc);
@@ -56,11 +61,11 @@ static int cam_a5_cpas_vote(struct cam_a5_device_core_info *core_info,
 	return rc;
 }
 
-static int32_t cam_icp_validate_fw(const uint8_t *elf)
+static int32_t cam_icp_validate_fw(const uint8_t *elf, size_t elf_size)
 {
 	struct elf32_hdr *elf_hdr;
 
-	if (!elf) {
+	if (!elf || elf_size < sizeof(struct elf32_hdr)) {
 		CAM_ERR(CAM_ICP, "Invalid params");
 		return -EINVAL;
 	}
@@ -87,17 +92,19 @@ static int32_t cam_icp_validate_fw(const uint8_t *elf)
 	return 0;
 }
 
-static int32_t cam_icp_get_fw_size(const uint8_t *elf, uint32_t *fw_size)
+static int32_t cam_icp_get_fw_size(const uint8_t *elf, size_t elf_size,
+	uint32_t *fw_size)
 {
 	int32_t rc = 0;
-	int32_t i = 0;
+	uint32_t i = 0;
 	uint32_t num_prg_hdrs;
+	uint32_t align;
 	unsigned char *icp_prg_hdr_tbl;
 	uint32_t seg_mem_size = 0;
 	struct elf32_hdr *elf_hdr;
 	struct elf32_phdr *prg_hdr;
 
-	if (!elf || !fw_size) {
+	if (!elf || !fw_size || elf_size < sizeof(struct elf32_hdr)) {
 		CAM_ERR(CAM_ICP, "invalid args");
 		return -EINVAL;
 	}
@@ -106,24 +113,41 @@ static int32_t cam_icp_get_fw_size(const uint8_t *elf, uint32_t *fw_size)
 
 	elf_hdr = (struct elf32_hdr *)elf;
 	num_prg_hdrs = elf_hdr->e_phnum;
+	if (elf_hdr->e_phentsize != sizeof(struct elf32_phdr) ||
+		elf_hdr->e_phoff > elf_size ||
+		num_prg_hdrs > (elf_size - elf_hdr->e_phoff) /
+		sizeof(struct elf32_phdr)) {
+		CAM_ERR(CAM_ICP, "invalid elf program header table");
+		return -EINVAL;
+	}
 	icp_prg_hdr_tbl = (unsigned char *)elf + elf_hdr->e_phoff;
 	prg_hdr = (struct elf32_phdr *)&icp_prg_hdr_tbl[0];
 
-	if (!prg_hdr) {
-		CAM_ERR(CAM_ICP, "failed to get elf program header attr");
-		return -EINVAL;
-	}
-
-	CAM_DBG(CAM_ICP, "num_prg_hdrs = %d", num_prg_hdrs);
+	CAM_DBG(CAM_ICP, "num_prg_hdrs = %u", num_prg_hdrs);
 	for (i = 0; i < num_prg_hdrs; i++, prg_hdr++) {
 		if (prg_hdr->p_flags == 0)
 			continue;
 
-		seg_mem_size = (prg_hdr->p_memsz + prg_hdr->p_align - 1) &
-					~(prg_hdr->p_align - 1);
+		align = prg_hdr->p_align;
+		if (align > 1) {
+			if ((align & (align - 1)) != 0 ||
+				prg_hdr->p_memsz > U32_MAX - (align - 1)) {
+				CAM_ERR(CAM_ICP, "invalid elf seg align/memsz");
+				return -EINVAL;
+			}
+			seg_mem_size = (prg_hdr->p_memsz + align - 1) &
+				~(align - 1);
+		} else {
+			seg_mem_size = prg_hdr->p_memsz;
+		}
+		if (prg_hdr->p_memsz < prg_hdr->p_filesz ||
+			seg_mem_size > U32_MAX - prg_hdr->p_vaddr) {
+			CAM_ERR(CAM_ICP, "invalid elf seg size/addr");
+			return -EINVAL;
+		}
 		seg_mem_size += prg_hdr->p_vaddr;
 		CAM_DBG(CAM_ICP, "memsz:%x align:%x addr:%x seg_mem_size:%x",
-			(int)prg_hdr->p_memsz, (int)prg_hdr->p_align,
+			(int)prg_hdr->p_memsz, (int)align,
 			(int)prg_hdr->p_vaddr, (int)seg_mem_size);
 		if (*fw_size < seg_mem_size)
 			*fw_size = seg_mem_size;
@@ -138,27 +162,33 @@ static int32_t cam_icp_get_fw_size(const uint8_t *elf, uint32_t *fw_size)
 	return rc;
 }
 
-static int32_t cam_icp_program_fw(const uint8_t *elf,
+static int32_t cam_icp_program_fw(const uint8_t *elf, size_t elf_size,
 		struct cam_a5_device_core_info *core_info)
 {
 	int32_t rc = 0;
 	uint32_t num_prg_hdrs;
 	unsigned char *icp_prg_hdr_tbl;
-	int32_t i = 0;
+	uint32_t i = 0;
 	u8 *dest;
 	u8 *src;
 	struct elf32_hdr *elf_hdr;
 	struct elf32_phdr *prg_hdr;
 
+	if (!elf || !core_info || !core_info->fw_kva_addr ||
+		elf_size < sizeof(struct elf32_hdr))
+		return -EINVAL;
+
 	elf_hdr = (struct elf32_hdr *)elf;
 	num_prg_hdrs = elf_hdr->e_phnum;
-	icp_prg_hdr_tbl = (unsigned char *)elf + elf_hdr->e_phoff;
-	prg_hdr = (struct elf32_phdr *)&icp_prg_hdr_tbl[0];
-
-	if (!prg_hdr) {
-		CAM_ERR(CAM_ICP, "failed to get elf program header attr");
+	if (elf_hdr->e_phentsize != sizeof(struct elf32_phdr) ||
+		elf_hdr->e_phoff > elf_size ||
+		num_prg_hdrs > (elf_size - elf_hdr->e_phoff) /
+		sizeof(struct elf32_phdr)) {
+		CAM_ERR(CAM_ICP, "invalid elf program header table");
 		return -EINVAL;
 	}
+	icp_prg_hdr_tbl = (unsigned char *)elf + elf_hdr->e_phoff;
+	prg_hdr = (struct elf32_phdr *)&icp_prg_hdr_tbl[0];
 
 	for (i = 0; i < num_prg_hdrs; i++, prg_hdr++) {
 		if (prg_hdr->p_flags == 0)
@@ -167,6 +197,14 @@ static int32_t cam_icp_program_fw(const uint8_t *elf,
 		CAM_DBG(CAM_ICP, "Loading FW header size: %u",
 			prg_hdr->p_filesz);
 		if (prg_hdr->p_filesz != 0) {
+			if (prg_hdr->p_offset > elf_size ||
+				prg_hdr->p_filesz > elf_size - prg_hdr->p_offset ||
+				prg_hdr->p_vaddr > core_info->fw_buf_len ||
+				prg_hdr->p_filesz >
+				core_info->fw_buf_len - prg_hdr->p_vaddr) {
+				CAM_ERR(CAM_ICP, "fw segment out of bounds");
+				return -EINVAL;
+			}
 			src = (u8 *)((u8 *)elf + prg_hdr->p_offset);
 			dest = (u8 *)(((u8 *)core_info->fw_kva_addr) +
 				prg_hdr->p_vaddr);
@@ -219,20 +257,22 @@ static int32_t cam_a5_download_fw(void *device_priv)
 		}
 	}
 
-	if (!core_info->fw_elf) {
+	if (!core_info->fw_elf || !core_info->fw_elf->data ||
+		core_info->fw_elf->size < sizeof(struct elf32_hdr)) {
 		CAM_ERR(CAM_ICP, "Invalid elf size");
 		rc = -EINVAL;
 		goto fw_download_failed;
 	}
 
 	fw_start = core_info->fw_elf->data;
-	rc = cam_icp_validate_fw(fw_start);
+	rc = cam_icp_validate_fw(fw_start, core_info->fw_elf->size);
 	if (rc) {
 		CAM_ERR(CAM_ICP, "fw elf validation failed");
 		goto fw_download_failed;
 	}
 
-	rc = cam_icp_get_fw_size(fw_start, &fw_size);
+	rc = cam_icp_get_fw_size(fw_start, core_info->fw_elf->size,
+		&fw_size);
 	if (rc) {
 		CAM_ERR(CAM_ICP, "unable to get fw size");
 		goto fw_download_failed;
@@ -245,7 +285,8 @@ static int32_t cam_a5_download_fw(void *device_priv)
 		goto fw_download_failed;
 	}
 
-	rc = cam_icp_program_fw(fw_start, core_info);
+	rc = cam_icp_program_fw(fw_start, core_info->fw_elf->size,
+		core_info);
 	if (rc) {
 		CAM_ERR(CAM_ICP, "fw program is failed");
 		goto fw_download_failed;
@@ -253,6 +294,7 @@ static int32_t cam_a5_download_fw(void *device_priv)
 
 fw_download_failed:
 	release_firmware(core_info->fw_elf);
+	core_info->fw_elf = NULL;
 	return rc;
 }
 
@@ -276,18 +318,21 @@ static int cam_a5_fw_dump(
 		return -EINVAL;
 	}
 
-	size_required = core_info->fw_buf_len +
-		sizeof(struct cam_icp_dump_header);
-
 	if (dump_args->buf_len <= dump_args->offset) {
 		CAM_WARN(CAM_ICP, "Dump offset overshoot len %zu offset %zu",
 			dump_args->buf_len, dump_args->offset);
 		return -ENOSPC;
 	}
 
-	if ((dump_args->buf_len - dump_args->offset) < size_required) {
-		CAM_WARN(CAM_ICP, "Dump buffer exhaust required %llu len %llu",
-			size_required, core_info->fw_buf_len);
+	if (sizeof(struct cam_icp_dump_header) >
+		(dump_args->buf_len - dump_args->offset) ||
+		core_info->fw_buf_len >
+		((dump_args->buf_len - dump_args->offset) -
+		sizeof(struct cam_icp_dump_header))) {
+		size_required = core_info->fw_buf_len +
+			sizeof(struct cam_icp_dump_header);
+		CAM_WARN(CAM_ICP, "Dump buffer exhaust required %llu len %zu",
+			size_required, dump_args->buf_len - dump_args->offset);
 		return -ENOSPC;
 	}
 
@@ -363,7 +408,10 @@ int cam_a5_init_hw(void *device_priv,
 			CAM_ERR(CAM_ICP, "cpas stop is failed");
 		else
 			core_info->cpas_start = false;
-	} else {
+		goto error;
+	}
+
+	if (a5_soc_info) {
 		CAM_DBG(CAM_ICP, "a5_qos %d", a5_soc_info->a5_qos_val);
 		if (a5_soc_info->a5_qos_val)
 			cam_io_w_mb(a5_soc_info->a5_qos_val,
@@ -434,6 +482,10 @@ static int cam_a5_power_resume(struct cam_hw_info *a5_info, bool debug_enabled)
 	base = a5_info->soc_info.reg_map[A5_SIERRA_BASE].mem_base;
 	soc_info = &a5_info->soc_info;
 	a5_soc_info = soc_info->soc_private;
+	if (!a5_soc_info) {
+		CAM_ERR(CAM_ICP, "A5 private soc info is NULL");
+		return -EINVAL;
+	}
 
 	cam_io_w_mb(A5_CSR_A5_CPU_EN, base + ICP_SIERRA_A5_CSR_A5_CONTROL);
 	cam_io_w_mb(A5_CSR_FUNC_RESET, base + ICP_SIERRA_A5_CSR_NSEC_RESET);
@@ -567,6 +619,10 @@ void __iomem *cam_a5_iface_addr(void *priv)
 	}
 
 	base = a5_info->soc_info.reg_map[A5_SIERRA_BASE].mem_base;
+	if (!base) {
+		CAM_ERR(CAM_ICP, "invalid A5 reg base");
+		return ERR_PTR(-EINVAL);
+	}
 
 	return base + A5_GEN_PURPOSE_REG_OFFSET;
 }
@@ -607,6 +663,10 @@ int cam_a5_process_cmd(void *device_priv, uint32_t cmd_type,
 		rc = cam_a5_power_collapse(a5_dev);
 		break;
 	case CAM_ICP_CMD_POWER_RESUME:
+		if (!cmd_args) {
+			CAM_ERR(CAM_ICP, "cmd args NULL");
+			return -EINVAL;
+		}
 		rc = cam_a5_power_resume(a5_dev, *((bool *)cmd_args));
 		break;
 	case CAM_ICP_CMD_SET_FW_BUF: {
@@ -657,7 +717,7 @@ int cam_a5_process_cmd(void *device_priv, uint32_t cmd_type,
 			return -EINVAL;
 		}
 
-		cam_a5_cpas_vote(core_info, cpas_vote);
+		rc = cam_a5_cpas_vote(core_info, cpas_vote);
 		break;
 	}
 
@@ -673,7 +733,8 @@ int cam_a5_process_cmd(void *device_priv, uint32_t cmd_type,
 			rc = cam_cpas_start(core_info->cpas_handle,
 					&cpas_vote->ahb_vote,
 					&cpas_vote->axi_vote);
-			core_info->cpas_start = true;
+			if (!rc)
+				core_info->cpas_start = true;
 		}
 		break;
 	}
