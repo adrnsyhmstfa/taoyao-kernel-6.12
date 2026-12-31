@@ -73,10 +73,12 @@ static void hdd_encrypt_decrypt_msg_cb(void *cookie,
 		return;
 	}
 
-	print_hex_dump(KERN_INFO, "Data in hdd_encrypt_decrypt_msg_cb: ",
-		DUMP_PREFIX_NONE, 16, 1,
-		resp->data,
-		resp->data_len, 0);
+	/* COS17_R7_W1_HDD_DISA_FIX */
+	if (resp->data && resp->data_len)
+		print_hex_dump(KERN_INFO, "Data in hdd_encrypt_decrypt_msg_cb: ",
+			DUMP_PREFIX_NONE, 16, 1,
+			resp->data,
+			resp->data_len, 0);
 
 	hdd_debug("vdev_id: %d status:%d data_length: %d",
 		resp->vdev_id,
@@ -86,7 +88,7 @@ static void hdd_encrypt_decrypt_msg_cb(void *cookie,
 	context = osif_request_priv(request);
 	context->response = *resp;
 	context->status = 0;
-	if (resp->data_len) {
+	if (resp->data && resp->data_len) {
 		context->response.data =
 			qdf_mem_malloc(sizeof(uint8_t) *
 				resp->data_len);
@@ -175,7 +177,8 @@ hdd_fill_encrypt_decrypt_params(struct disa_encrypt_decrypt_req_params
 				int data_len)
 {
 	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_ENCRYPTION_TEST_MAX + 1];
-	uint8_t len, mac_hdr_len;
+	uint16_t len;
+	uint8_t mac_hdr_len;
 	uint8_t *tmp;
 	uint8_t fc[2];
 
@@ -435,7 +438,7 @@ static int __wlan_hdd_cfg80211_encrypt_decrypt_msg(struct wiphy *wiphy,
 	struct net_device *dev = wdev->netdev;
 	struct hdd_adapter *adapter = NULL;
 	int ret;
-	bool is_bmps_enabled;
+	bool is_bmps_enabled = false;
 
 	hdd_enter_dev(dev);
 
