@@ -582,8 +582,9 @@ static ssize_t spi_slave_state_show(struct device *dev,
 
 	geni_mas = spi_controller_get_devdata(spi);
 
+	/* COS17_R12_W6_SPI_GENI_FIX */
 	if (geni_mas)
-		ret = scnprintf(buf, sizeof(int), "%d\n",
+		ret = scnprintf(buf, PAGE_SIZE, "%d\n",
 				geni_mas->slave_state);
 	return ret;
 }
@@ -592,7 +593,7 @@ static ssize_t spi_slave_state_store(struct device *dev,
 			struct device_attribute *attr,
 			const char *buf, size_t count)
 {
-	return 1;
+	return count;
 }
 
 static DEVICE_ATTR_RW(spi_slave_state);
@@ -723,6 +724,8 @@ static int get_spi_clk_cfg(u32 speed_hz, struct spi_geni_master *mas,
 		return ret;
 	}
 
+	if (!speed_hz || !mas->oversampling)
+		return -EINVAL;
 	*clk_div = DIV_ROUND_UP(sclk_freq,  (mas->oversampling*speed_hz));
 
 	if (!(*clk_div)) {
@@ -2219,6 +2222,8 @@ static int spi_geni_mas_setup(struct spi_controller *spi)
 			dev_info(mas->dev, "Failed to get rx DMA ch %ld\n",
 						PTR_ERR(mas->rx));
 			dma_release_channel(mas->tx);
+			mas->tx = NULL;
+			mas->rx = NULL;
 			goto setup_ipc;
 		}
 		mas->gsi = devm_kzalloc(mas->dev,
@@ -2501,6 +2506,8 @@ static int setup_fifo_xfer(struct spi_transfer *xfer, struct spi_geni_master *ma
 	if (!spi->target)
 		spi_tx_cfg &= ~CS_TOGGLE;
 
+	if (!mas->cur_word_len)
+		return -EINVAL;
 	if (!(mas->cur_word_len % MIN_WORD_LEN)) {
 		trans_len =
 			((xfer->len << 3) / mas->cur_word_len) & TRANS_LEN_MSK;
