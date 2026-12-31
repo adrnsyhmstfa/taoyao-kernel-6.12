@@ -67,22 +67,20 @@ int cam_lrme_soc_disable_resources(struct cam_hw_info *lrme_hw)
 {
 	struct cam_hw_soc_info *soc_info = &lrme_hw->soc_info;
 	struct cam_lrme_soc_private *soc_private;
-	int rc = 0;
+	int rc = 0, cpas_rc; /* COS17_R10_W4_CAM_LRME_HW_SOC_FIX */
 
 	soc_private = soc_info->soc_private;
 
 	cam_lrme_set_irq(lrme_hw, CAM_LRME_IRQ_DISABLE);
 
 	rc = cam_soc_util_disable_platform_resource(soc_info, true, true);
-	if (rc) {
-		CAM_ERR(CAM_LRME, "Failed to disable platform resource");
-		return rc;
-	}
-	rc = cam_cpas_stop(soc_private->cpas_handle);
 	if (rc)
+		CAM_ERR(CAM_LRME, "Failed to disable platform resource");
+	cpas_rc = cam_cpas_stop(soc_private->cpas_handle);
+	if (cpas_rc)
 		CAM_ERR(CAM_LRME, "Failed to stop cpas");
 
-	return rc;
+	return rc ? rc : cpas_rc;
 }
 
 int cam_lrme_soc_init_resources(struct cam_hw_soc_info *soc_info,
