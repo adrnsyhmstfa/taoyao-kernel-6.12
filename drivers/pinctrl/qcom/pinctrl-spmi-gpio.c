@@ -628,7 +628,7 @@ static int pmic_gpio_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 		if (ret < 0)
 			return ret;
 
-		val = pad->atest - 1;
+		val = pad->atest ? pad->atest - 1 : 0;
 		ret = pmic_gpio_write(state, pad,
 				PMIC_GPIO_REG_LV_MV_ANA_PASS_THRU_SEL, val);
 		if (ret < 0)
@@ -710,10 +710,17 @@ static void pmic_gpio_config_dbg_show(struct pinctrl_dev *pctldev,
 			seq_printf(s, " %-4s",
 					pad->output_enabled ? "out" : "in");
 		seq_printf(s, " %-4s", pad->out_value ? "high" : "low");
-		seq_printf(s, " %-7s", pmic_gpio_functions[function]);
+		seq_printf(s, " %-7s",
+			(function >= 0 &&
+			 function < (int)ARRAY_SIZE(pmic_gpio_functions))
+				? pmic_gpio_functions[function] : "unknown");
 		seq_printf(s, " vin-%d", pad->power_source);
-		seq_printf(s, " %-27s", biases[pad->pullup]);
-		seq_printf(s, " %-10s", buffer_types[pad->buffer_type]);
+		seq_printf(s, " %-27s",
+			pad->pullup < ARRAY_SIZE(biases)
+				? biases[pad->pullup] : "unknown");
+		seq_printf(s, " %-10s",
+			pad->buffer_type < ARRAY_SIZE(buffer_types)
+				? buffer_types[pad->buffer_type] : "unknown");
 		seq_printf(s, " %-7s", strengths[pad->strength]);
 		seq_printf(s, " atest-%d", pad->atest);
 		seq_printf(s, " dtest-%d", pad->dtest_buffer);
@@ -785,6 +792,10 @@ static int pmic_gpio_of_xlate(struct gpio_chip *chip,
 			      u32 *flags)
 {
 	if (chip->of_gpio_n_cells < 2)
+		return -EINVAL;
+
+	if (gpio_desc->args[0] < PMIC_GPIO_PHYSICAL_OFFSET ||
+	    gpio_desc->args[0] >= PMIC_GPIO_PHYSICAL_OFFSET + chip->ngpio)
 		return -EINVAL;
 
 	if (flags)
@@ -1116,6 +1127,10 @@ static int pmic_gpio_probe(struct platform_device *pdev)
 	}
 
 	npins = (uintptr_t) device_get_match_data(&pdev->dev);
+	if (npins <= 0 || npins > (int)ARRAY_SIZE(pmic_gpio_groups))
+		return -EINVAL;
+	if (!dev->parent)
+		return -ENODEV;
 
 	state = devm_kzalloc(dev, sizeof(*state), GFP_KERNEL);
 	if (!state)
@@ -1125,6 +1140,8 @@ static int pmic_gpio_probe(struct platform_device *pdev)
 
 	state->dev = &pdev->dev;
 	state->map = dev_get_regmap(dev->parent, NULL);
+	if (!state->map)
+		return -ENODEV;
 	parent_spmi_dev = to_spmi_device(dev->parent);
 	state->usid = parent_spmi_dev->usid;
 	state->pid_base = reg >> 8;
