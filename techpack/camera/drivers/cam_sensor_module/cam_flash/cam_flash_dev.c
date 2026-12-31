@@ -598,17 +598,6 @@ free_resource:
 	kfree(fctrl);
 	fctrl = NULL;
 	return rc;
-free_after_powerup:
-	cam_flash_put_source_node_data(fctrl);
-	kfree(fctrl->power_info.gpio_num_info);
-	kfree(fctrl->io_master_info.cci_client);
-	kfree(fctrl->i2c_data.per_frame);
-	kfree(fctrl->soc_info.soc_private);
-	cam_soc_util_release_platform_resource(&fctrl->soc_info);
-	fctrl->soc_info.soc_private = NULL;
-	platform_set_drvdata(pdev, NULL);
-	kfree(fctrl);
-	return rc;
 }
 
 static void cam_flash_component_unbind(struct device *dev,
