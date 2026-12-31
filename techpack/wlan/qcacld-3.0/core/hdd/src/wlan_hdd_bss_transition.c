@@ -91,10 +91,11 @@ btm_params_policy[QCA_WLAN_VENDOR_ATTR_MAX + 1] = {
 			VENDOR_NLA_POLICY_NESTED(btm_cand_list_policy),
 };
 
+/* COS17_R7_W1_BSS_TRANS_FIX */
 const struct nla_policy
 btm_cand_list_policy[QCA_WLAN_VENDOR_ATTR_BTM_CANDIDATE_INFO_MAX + 1]
-	= {[QCA_WLAN_VENDOR_ATTR_BTM_CANDIDATE_INFO_BSSID] = {
-					.len = QDF_MAC_ADDR_SIZE},
+	= {[QCA_WLAN_VENDOR_ATTR_BTM_CANDIDATE_INFO_BSSID] =
+					VENDOR_NLA_POLICY_MAC_ADDR,
 	   [QCA_WLAN_VENDOR_ATTR_BTM_CANDIDATE_INFO_STATUS] = {
 						.type = NLA_U32},
 };
@@ -125,7 +126,7 @@ __wlan_hdd_cfg80211_fetch_bss_transition_status(struct wiphy *wiphy,
 	int rem, j;
 	int ret;
 	bool is_bt_in_progress;
-	struct bss_candidate_info candidate_info[MAX_CANDIDATE_INFO];
+	struct bss_candidate_info candidate_info[MAX_CANDIDATE_INFO] = {0};
 	uint16_t nof_candidates, i = 0;
 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
 	struct net_device *dev = wdev->netdev;
@@ -180,8 +181,10 @@ __wlan_hdd_cfg80211_fetch_bss_transition_status(struct wiphy *wiphy,
 			return -EINVAL;
 		}
 
-		if (!tb_msg[QCA_WLAN_VENDOR_ATTR_BTM_CANDIDATE_INFO_BSSID]) {
-			hdd_err("Missing BSSID attribute");
+		if (!tb_msg[QCA_WLAN_VENDOR_ATTR_BTM_CANDIDATE_INFO_BSSID] ||
+		    nla_len(tb_msg[QCA_WLAN_VENDOR_ATTR_BTM_CANDIDATE_INFO_BSSID]) !=
+		    QDF_MAC_ADDR_SIZE) {
+			hdd_err("Missing or invalid BSSID attribute");
 			return -EINVAL;
 		}
 
