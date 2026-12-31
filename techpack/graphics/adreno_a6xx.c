@@ -988,7 +988,7 @@ void a6xx_spin_idle_debug(struct adreno_device *adreno_dev,
 	unsigned int status, status3, intstatus;
 	unsigned int hwfault;
 
-	dev_err(device->dev, str);
+	dev_err(device->dev, "%s", str);
 
 	kgsl_regread(device, A6XX_CP_RB_RPTR, &rptr);
 	kgsl_regread(device, A6XX_CP_RB_WPTR, &wptr);
@@ -1997,6 +1997,8 @@ static int a6xx_probe(struct platform_device *pdev,
 
 	adreno_dev = (struct adreno_device *)
 		of_device_get_match_data(&pdev->dev);
+	if (!adreno_dev)
+		return -ENODEV;
 
 	memset(adreno_dev, 0, sizeof(*adreno_dev));
 
