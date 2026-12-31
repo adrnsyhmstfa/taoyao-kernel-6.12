@@ -101,7 +101,10 @@ static int clk_hfpll_enable(struct clk_hw *hw)
 	u32 mode;
 
 	spin_lock_irqsave(&h->lock, flags);
-	regmap_read(regmap, hd->mode_reg, &mode);
+	if (regmap_read(regmap, hd->mode_reg, &mode)) {
+		spin_unlock_irqrestore(&h->lock, flags);
+		return -EIO;
+	}
 	if (!(mode & (PLL_BYPASSNL | PLL_RESET_N | PLL_OUTCTRL)))
 		__clk_hfpll_enable(hw);
 	spin_unlock_irqrestore(&h->lock, flags);
@@ -162,6 +165,9 @@ static int clk_hfpll_set_rate(struct clk_hw *hw, unsigned long rate,
 	u32 l_val, val;
 	bool enabled;
 
+	if (!parent_rate)
+		return -EINVAL;
+
 	l_val = rate / parent_rate;
 
 	spin_lock_irqsave(&h->lock, flags);
@@ -172,7 +178,12 @@ static int clk_hfpll_set_rate(struct clk_hw *hw, unsigned long rate,
 
 	/* Pick the right VCO. */
 	if (hd->user_reg && hd->user_vco_mask) {
-		regmap_read(regmap, hd->user_reg, &val);
+		if (regmap_read(regmap, hd->user_reg, &val)) {
+			if (enabled)
+				__clk_hfpll_enable(hw);
+			spin_unlock_irqrestore(&h->lock, flags);
+			return -EIO;
+		}
 		if (rate <= hd->low_vco_max_rate)
 			val &= ~hd->user_vco_mask;
 		else
@@ -196,9 +207,10 @@ static unsigned long clk_hfpll_recalc_rate(struct clk_hw *hw,
 	struct clk_hfpll *h = to_clk_hfpll(hw);
 	struct hfpll_data const *hd = h->d;
 	struct regmap *regmap = h->clkr.regmap;
-	u32 l_val;
+	u32 l_val = 0;
 
-	regmap_read(regmap, hd->l_reg, &l_val);
+	if (regmap_read(regmap, hd->l_reg, &l_val))
+		return 0;
 
 	return l_val * parent_rate;
 }
@@ -234,9 +246,10 @@ static int hfpll_is_enabled(struct clk_hw *hw)
 	struct clk_hfpll *h = to_clk_hfpll(hw);
 	struct hfpll_data const *hd = h->d;
 	struct regmap *regmap = h->clkr.regmap;
-	u32 mode;
+	u32 mode = 0;
 
-	regmap_read(regmap, hd->mode_reg, &mode);
+	if (regmap_read(regmap, hd->mode_reg, &mode))
+		return 0;
 	mode &= 0x7;
 	return mode == (PLL_BYPASSNL | PLL_RESET_N | PLL_OUTCTRL);
 }
