@@ -711,6 +711,9 @@ int cam_ife_csid_cid_reserve(struct cam_ife_csid_hw *csid_hw,
 	uint32_t res_type;
 	struct cam_csid_soc_private *soc_priv;
 
+	if (!cid_reserv->in_port) /* COS17_R10_W3A_CAM_IFE_CSID_CORE_FIX */
+		return -EINVAL;
+
 	CAM_DBG(CAM_ISP,
 		"CSID:%d res_sel:0x%x Lane type:%d lane_num:%d dt:%d vc:%d cust_node:%u",
 		csid_hw->hw_intf->hw_idx,
@@ -723,6 +726,9 @@ int cam_ife_csid_cid_reserve(struct cam_ife_csid_hw *csid_hw,
 
 	soc_priv = (struct cam_csid_soc_private *)
 		(csid_hw->hw_info->soc_info.soc_private);
+
+	if (!soc_priv)
+		return -EINVAL;
 
 	if (soc_priv->is_ife_csid_lite && !cid_reserv->can_use_lite) {
 		CAM_DBG(CAM_ISP, "CSID[%u] not lite context",
@@ -768,6 +774,10 @@ int cam_ife_csid_cid_reserve(struct cam_ife_csid_hw *csid_hw,
 	}
 
 	valid_vc_dt = cid_reserv->in_port->num_valid_vc_dt;
+	if (valid_vc_dt > CAM_ISP_VC_DT_CFG) {
+		rc = -EINVAL;
+		goto end;
+	}
 
 	/* CSID  CSI2 v2.0 supports 31 vc  */
 	for (i = 0; i < valid_vc_dt; i++) {
@@ -782,9 +792,10 @@ int cam_ife_csid_cid_reserve(struct cam_ife_csid_hw *csid_hw,
 		}
 	}
 
-	if (cid_reserv->in_port->res_type == CAM_ISP_IFE_IN_RES_TPG && (
-		(cid_reserv->in_port->format < CAM_FORMAT_MIPI_RAW_8 &&
-		cid_reserv->in_port->format > CAM_FORMAT_MIPI_RAW_16))) {
+	if (cid_reserv->in_port->res_type == CAM_ISP_IFE_IN_RES_TPG &&
+		(cid_reserv->in_port->format != CAM_FORMAT_YUV422) &&
+		(cid_reserv->in_port->format < CAM_FORMAT_MIPI_RAW_8 ||
+		cid_reserv->in_port->format > CAM_FORMAT_MIPI_RAW_16)) {
 		CAM_ERR(CAM_ISP, " CSID:%d Invalid tpg decode fmt %d",
 			 csid_hw->hw_intf->hw_idx,
 			cid_reserv->in_port->format);
@@ -1348,7 +1359,7 @@ int cam_ife_csid_path_reserve(struct cam_ife_csid_hw *csid_hw,
 	default:
 		path_data->dt = reserve->in_port->dt[0];
 		path_data->vc = reserve->in_port->vc[0];
-		if (reserve->in_port->num_valid_vc_dt) {
+		if (reserve->in_port->num_valid_vc_dt > 1) {
 			path_data->dt1 = reserve->in_port->dt[1];
 			path_data->vc1 = reserve->in_port->vc[1];
 			path_data->is_valid_vc1_dt1 = 1;
@@ -1364,6 +1375,7 @@ int cam_ife_csid_path_reserve(struct cam_ife_csid_hw *csid_hw,
 		if ((reserve->res_id == CAM_IFE_PIX_PATH_RES_IPP) &&
 			!(cam_ife_csid_is_resolution_supported(csid_hw,
 			width))) {
+			res->res_state = CAM_ISP_RESOURCE_STATE_AVAILABLE;
 			rc = -EINVAL;
 			goto end;
 		}
@@ -1393,6 +1405,7 @@ int cam_ife_csid_path_reserve(struct cam_ife_csid_hw *csid_hw,
 		if ((reserve->res_id == CAM_IFE_PIX_PATH_RES_IPP) &&
 			!(cam_ife_csid_is_resolution_supported(csid_hw,
 			width))) {
+			res->res_state = CAM_ISP_RESOURCE_STATE_AVAILABLE;
 			rc = -EINVAL;
 			goto end;
 		}
@@ -1419,6 +1432,7 @@ int cam_ife_csid_path_reserve(struct cam_ife_csid_hw *csid_hw,
 		if ((reserve->res_id == CAM_IFE_PIX_PATH_RES_IPP) &&
 			!(cam_ife_csid_is_resolution_supported(csid_hw,
 			width))) {
+			res->res_state = CAM_ISP_RESOURCE_STATE_AVAILABLE;
 			rc = -EINVAL;
 			goto end;
 		}
@@ -2593,7 +2607,7 @@ static int cam_ife_csid_init_config_rdi_path(
 	soc_info = &csid_hw->hw_info->soc_info;
 
 	id = res->res_id;
-	if (!csid_reg->rdi_reg[id]) {
+	if (id >= CAM_IFE_CSID_RDI_MAX || !csid_reg->rdi_reg[id]) {
 		CAM_ERR(CAM_ISP, "CSID:%d RDI:%d is not supported on HW",
 			 csid_hw->hw_intf->hw_idx, id);
 		return -EINVAL;
@@ -3335,21 +3349,23 @@ static int cam_ife_csid_poll_stop_status(
 			continue;
 		val = 0;
 
-		if (res_id == CAM_IFE_PIX_PATH_RES_IPP) {
+		if (res_id == CAM_IFE_PIX_PATH_RES_IPP && csid_reg->ipp_reg) {
 			csid_status_addr =
 			csid_reg->ipp_reg->csid_pxl_status_addr;
-		} else if (res_id == CAM_IFE_PIX_PATH_RES_PPP) {
+		} else if (res_id == CAM_IFE_PIX_PATH_RES_PPP && csid_reg->ppp_reg) {
 			csid_status_addr =
 				csid_reg->ppp_reg->csid_pxl_status_addr;
-		} else if (res_id == CAM_IFE_PIX_PATH_RES_RDI_0 ||
+		} else if ((res_id == CAM_IFE_PIX_PATH_RES_RDI_0 ||
 			res_id == CAM_IFE_PIX_PATH_RES_RDI_1 ||
 			res_id == CAM_IFE_PIX_PATH_RES_RDI_2 ||
-			res_id == CAM_IFE_PIX_PATH_RES_RDI_3) {
+			res_id == CAM_IFE_PIX_PATH_RES_RDI_3) &&
+			csid_reg->rdi_reg[res_id]) {
 			csid_status_addr =
 				csid_reg->rdi_reg[res_id]->csid_rdi_status_addr;
-		} else if (res_id == CAM_IFE_PIX_PATH_RES_UDI_0 ||
+		} else if ((res_id == CAM_IFE_PIX_PATH_RES_UDI_0 ||
 			res_id == CAM_IFE_PIX_PATH_RES_UDI_1 ||
-			res_id == CAM_IFE_PIX_PATH_RES_UDI_2) {
+			res_id == CAM_IFE_PIX_PATH_RES_UDI_2) &&
+			csid_reg->udi_reg[res_id - CAM_IFE_PIX_PATH_RES_UDI_0]) {
 			id = res_id - CAM_IFE_PIX_PATH_RES_UDI_0;
 			csid_status_addr =
 				csid_reg->udi_reg[id]->csid_udi_status_addr;
@@ -3408,28 +3424,30 @@ static int cam_ife_csid_get_hbi_vbi(
 		return -EINVAL;
 	}
 
-	if (res->res_id == CAM_IFE_PIX_PATH_RES_IPP) {
+	if (res->res_id == CAM_IFE_PIX_PATH_RES_IPP && csid_reg->ipp_reg) {
 		hbi = cam_io_r_mb(soc_info->reg_map[0].mem_base +
 			csid_reg->ipp_reg->csid_pxl_format_measure1_addr);
 		vbi = cam_io_r_mb(soc_info->reg_map[0].mem_base +
 			csid_reg->ipp_reg->csid_pxl_format_measure2_addr);
-	} else if (res->res_id == CAM_IFE_PIX_PATH_RES_PPP) {
+	} else if (res->res_id == CAM_IFE_PIX_PATH_RES_PPP && csid_reg->ppp_reg) {
 		hbi = cam_io_r_mb(soc_info->reg_map[0].mem_base +
 			csid_reg->ppp_reg->csid_pxl_format_measure1_addr);
 		vbi = cam_io_r_mb(soc_info->reg_map[0].mem_base +
 			csid_reg->ppp_reg->csid_pxl_format_measure2_addr);
-	} else if (res->res_id == CAM_IFE_PIX_PATH_RES_RDI_0 ||
+	} else if ((res->res_id == CAM_IFE_PIX_PATH_RES_RDI_0 ||
 		res->res_id == CAM_IFE_PIX_PATH_RES_RDI_1 ||
 		res->res_id == CAM_IFE_PIX_PATH_RES_RDI_2 ||
-		res->res_id == CAM_IFE_PIX_PATH_RES_RDI_3) {
+		res->res_id == CAM_IFE_PIX_PATH_RES_RDI_3) &&
+		csid_reg->rdi_reg[res->res_id]) {
 		rdi_reg = csid_reg->rdi_reg[res->res_id];
 		hbi = cam_io_r_mb(soc_info->reg_map[0].mem_base +
 			rdi_reg->csid_rdi_format_measure1_addr);
 		vbi = cam_io_r_mb(soc_info->reg_map[0].mem_base +
 			rdi_reg->csid_rdi_format_measure2_addr);
-	} else if (res->res_id == CAM_IFE_PIX_PATH_RES_UDI_0 ||
+	} else if ((res->res_id == CAM_IFE_PIX_PATH_RES_UDI_0 ||
 		res->res_id == CAM_IFE_PIX_PATH_RES_UDI_1 ||
-		res->res_id == CAM_IFE_PIX_PATH_RES_UDI_2) {
+		res->res_id == CAM_IFE_PIX_PATH_RES_UDI_2) &&
+		csid_reg->udi_reg[res->res_id - CAM_IFE_PIX_PATH_RES_UDI_0]) {
 		id = res->res_id - CAM_IFE_PIX_PATH_RES_UDI_0;
 		udi_reg = csid_reg->udi_reg[id];
 		hbi = cam_io_r_mb(soc_info->reg_map[0].mem_base +
@@ -3466,6 +3484,9 @@ static int cam_ife_csid_get_time_stamp(
 	res = time_stamp->node_res;
 	csid_reg = csid_hw->csid_info->csid_reg;
 	soc_info = &csid_hw->hw_info->soc_info;
+
+	if (!res)
+		return -EINVAL;
 
 	if (res->res_type != CAM_ISP_RESOURCE_PIX_PATH ||
 		res->res_id >= CAM_IFE_PIX_PATH_RES_MAX) {
@@ -3581,7 +3602,8 @@ int cam_ife_csid_get_hw_caps(void *hw_priv,
 	const struct cam_ife_csid_reg_offset  *csid_reg;
 	struct cam_csid_soc_private           *soc_priv = NULL;
 
-	if (!hw_priv || !get_hw_cap_args) {
+	if (!hw_priv || !get_hw_cap_args ||
+		arg_size != sizeof(struct cam_ife_csid_hw_caps)) {
 		CAM_ERR(CAM_ISP, "CSID: Invalid args");
 		return -EINVAL;
 	}
@@ -3944,6 +3966,7 @@ int cam_ife_csid_init_hw(void *hw_priv,
 		} else {
 			CAM_ERR(CAM_ISP, "Invalid res_id: %u", res->res_id);
 			rc = -EINVAL;
+			cam_ife_csid_disable_hw(csid_hw);
 			goto end;
 		}
 
@@ -3955,9 +3978,11 @@ int cam_ife_csid_init_hw(void *hw_priv,
 		break;
 	}
 
-	rc = cam_ife_csid_reset_regs(csid_hw, true);
-	if (rc < 0)
-		CAM_ERR(CAM_ISP, "CSID: Failed in HW reset");
+	if (!rc) {
+		rc = cam_ife_csid_reset_regs(csid_hw, true);
+		if (rc < 0)
+			CAM_ERR(CAM_ISP, "CSID: Failed in HW reset");
+	}
 
 	if (rc)
 		cam_ife_csid_disable_hw(csid_hw);
@@ -4134,6 +4159,8 @@ int cam_ife_csid_halt(struct cam_ife_csid_hw *csid_hw,
 
 	/* Change the halt mode */
 	res = csid_halt->node_res;
+	if (!res)
+		return -EINVAL;
 	CAM_DBG(CAM_ISP, "CSID:%d res_type %d res_id %d",
 		csid_hw->hw_intf->hw_idx,
 		res->res_type, res->res_id);
@@ -4194,9 +4221,14 @@ int cam_ife_csid_stop(void *hw_priv,
 	cam_ife_csid_csi2_irq_ctrl(csid_hw, false);
 	spin_unlock_irqrestore(&csid_hw->lock_state, flags);
 
+	if (!csid_stop->node_res)
+		return -EINVAL;
+
 	/* Stop the resource first */
 	for (i = 0; i < csid_stop->num_res; i++) {
 		res = csid_stop->node_res[i];
+		if (!res)
+			continue;
 		CAM_DBG(CAM_ISP, "CSID:%d res_type %d res_id %d",
 			csid_hw->hw_intf->hw_idx,
 			res->res_type, res->res_id);
@@ -4242,7 +4274,8 @@ int cam_ife_csid_stop(void *hw_priv,
 
 	for (i = 0; i < csid_stop->num_res; i++) {
 		res = csid_stop->node_res[i];
-		res->res_state = CAM_ISP_RESOURCE_STATE_INIT_HW;
+		if (res)
+			res->res_state = CAM_ISP_RESOURCE_STATE_INIT_HW;
 	}
 
 	csid_hw->error_irq_count = 0;
@@ -4508,7 +4541,12 @@ static int cam_ife_csid_dump_hw(
 			dump_args->offset, dump_args->buf_len);
 		return -ENOSPC;
 	}
-	min_len = soc_info->reg_map[0].size +
+	if (!soc_info->mem_block[0] || !soc_info->reg_map[0].mem_base ||
+		soc_info->reg_map[0].size > (UINT_MAX -
+		sizeof(struct cam_isp_hw_dump_header) -
+		sizeof(uint32_t)) / 2)
+		return -EINVAL;
+	min_len = soc_info->reg_map[0].size * 2 +
 		sizeof(struct cam_isp_hw_dump_header) +
 		sizeof(uint32_t);
 	remain_len = dump_args->buf_len - dump_args->offset;
@@ -4684,7 +4722,7 @@ static int cam_csid_put_evt_payload(
 {
 	unsigned long flags;
 
-	if (*evt_payload == NULL) {
+	if (!evt_payload || *evt_payload == NULL) {
 		CAM_ERR_RATE_LIMIT(CAM_ISP, "Invalid payload core %d",
 			csid_hw->hw_intf->hw_idx);
 		return -EINVAL;
@@ -4883,14 +4921,14 @@ irqreturn_t cam_ife_csid_irq(int irq_num, void *data)
 	uint32_t                                        event_type = 0;
 	unsigned long                                   flags;
 
-	csid_hw = (struct cam_ife_csid_hw *)data;
-
-	CAM_DBG(CAM_ISP, "CSID %d IRQ Handling", csid_hw->hw_intf->hw_idx);
-
 	if (!data) {
 		CAM_ERR(CAM_ISP, "CSID: Invalid arguments");
 		return IRQ_HANDLED;
 	}
+
+	csid_hw = (struct cam_ife_csid_hw *)data;
+
+	CAM_DBG(CAM_ISP, "CSID %d IRQ Handling", csid_hw->hw_intf->hw_idx);
 
 	csid_reg = csid_hw->csid_info->csid_reg;
 	soc_info = &csid_hw->hw_info->soc_info;
@@ -5655,9 +5693,20 @@ int cam_ife_csid_hw_probe_init(struct cam_hw_intf  *csid_hw_intf,
 	ife_csid_hw->hw_intf->hw_ops.write       = cam_ife_csid_write;
 	ife_csid_hw->hw_intf->hw_ops.process_cmd = cam_ife_csid_process_cmd;
 
+	if (ife_csid_hw->csid_info->csid_reg->cmn_reg->num_rdis >
+		CAM_IFE_CSID_RDI_MAX ||
+		ife_csid_hw->csid_info->csid_reg->cmn_reg->num_udis >
+		CAM_IFE_CSID_UDI_MAX) {
+		rc = -EINVAL;
+		goto err;
+	}
 	num_paths = ife_csid_hw->csid_info->csid_reg->cmn_reg->num_pix +
 		ife_csid_hw->csid_info->csid_reg->cmn_reg->num_rdis +
 		ife_csid_hw->csid_info->csid_reg->cmn_reg->num_udis;
+	if (num_paths > CAM_IFE_CSID_CID_MAX) {
+		rc = -EINVAL;
+		goto err;
+	}
 
 	/* Initialize the CID resource */
 	for (i = 0; i < num_paths; i++) {
@@ -5773,21 +5822,28 @@ int cam_ife_csid_hw_probe_init(struct cam_hw_intf  *csid_hw_intf,
 	return 0;
 err:
 	if (rc) {
+		if (ife_csid_hw->tasklet)
+			cam_tasklet_deinit(&ife_csid_hw->tasklet);
 		kfree(ife_csid_hw->ipp_res.res_priv);
+		ife_csid_hw->ipp_res.res_priv = NULL;
 		kfree(ife_csid_hw->ppp_res.res_priv);
-		for (i = 0; i <
-			ife_csid_hw->csid_info->csid_reg->cmn_reg->num_rdis;
-			i++)
+		ife_csid_hw->ppp_res.res_priv = NULL;
+		for (i = 0; i < CAM_IFE_CSID_RDI_MAX; i++) {
 			kfree(ife_csid_hw->rdi_res[i].res_priv);
-
-		for (i = 0; i <
-			ife_csid_hw->csid_info->csid_reg->cmn_reg->num_udis;
-			i++)
+			ife_csid_hw->rdi_res[i].res_priv = NULL;
+		}
+		for (i = 0; i < CAM_IFE_CSID_UDI_MAX; i++) {
 			kfree(ife_csid_hw->udi_res[i].res_priv);
-
-		for (i = 0; i < CAM_IFE_CSID_CID_MAX; i++)
+			ife_csid_hw->udi_res[i].res_priv = NULL;
+		}
+		for (i = 0; i < CAM_IFE_CSID_CID_MAX; i++) {
 			kfree(ife_csid_hw->cid_res[i].res_priv);
-
+			ife_csid_hw->cid_res[i].res_priv = NULL;
+		}
+		if (ife_csid_hw->hw_info &&
+			ife_csid_hw->hw_info->soc_info.soc_private)
+			cam_ife_csid_deinit_soc_resources(
+				&ife_csid_hw->hw_info->soc_info);
 	}
 
 	return rc;
@@ -5805,20 +5861,24 @@ int cam_ife_csid_hw_deinit(struct cam_ife_csid_hw *ife_csid_hw)
 	}
 
 	/* release the privdate data memory from resources */
+	if (ife_csid_hw->tasklet)
+		cam_tasklet_deinit(&ife_csid_hw->tasklet);
 	kfree(ife_csid_hw->ipp_res.res_priv);
+	ife_csid_hw->ipp_res.res_priv = NULL;
 	kfree(ife_csid_hw->ppp_res.res_priv);
-	for (i = 0; i <
-		ife_csid_hw->csid_info->csid_reg->cmn_reg->num_rdis;
-		i++) {
+	ife_csid_hw->ppp_res.res_priv = NULL;
+	for (i = 0; i < CAM_IFE_CSID_RDI_MAX; i++) {
 		kfree(ife_csid_hw->rdi_res[i].res_priv);
+		ife_csid_hw->rdi_res[i].res_priv = NULL;
 	}
-	for (i = 0; i <
-		ife_csid_hw->csid_info->csid_reg->cmn_reg->num_udis;
-		i++) {
+	for (i = 0; i < CAM_IFE_CSID_UDI_MAX; i++) {
 		kfree(ife_csid_hw->udi_res[i].res_priv);
+		ife_csid_hw->udi_res[i].res_priv = NULL;
 	}
-	for (i = 0; i < CAM_IFE_CSID_CID_MAX; i++)
+	for (i = 0; i < CAM_IFE_CSID_CID_MAX; i++) {
 		kfree(ife_csid_hw->cid_res[i].res_priv);
+		ife_csid_hw->cid_res[i].res_priv = NULL;
+	}
 
 	cam_ife_csid_deinit_soc_resources(&ife_csid_hw->hw_info->soc_info);
 
