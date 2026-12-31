@@ -34,7 +34,8 @@ struct bcl_device {
 	long					trip_temp;
 	int					trip_val;
 	struct mutex				state_trans_lock;
-	bool					irq_enabled;
+	bool					irq_enabled; /* COS17_R12_W2_BCL_SOC_FIX */
+	bool					psy_nb_registered;
 	bool					removing;
 	bool					psy_nb_registered;
 	struct mutex				psy_lock;
