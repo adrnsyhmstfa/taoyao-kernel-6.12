@@ -1488,6 +1488,7 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 	struct ipahal_reg_coal_qmap_cfg qmap_cfg;
 	char buff[IPA_RESOURCE_NAME_MAX];
 	struct ipa_ep_cfg ep_cfg_copy;
+	enum ipa_client_type orig_client;
 	int (*tx_completion_func)(struct napi_struct *, int);
 #ifdef CONFIG_IPA_RMNET_MEM
 	int pool_capacity = 0;
