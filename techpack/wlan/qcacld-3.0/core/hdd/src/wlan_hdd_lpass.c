@@ -126,16 +126,22 @@ static int wlan_hdd_gen_wlan_status_pack(struct wlan_status_data *data,
 	else
 		data->lpss_support = 0;
 
+	/* COS17_R7_W1_HDD_LPASS_FIX */
 	chan_freq_list =
-		qdf_mem_malloc(sizeof(uint32_t) * WLAN_SVC_MAX_NUM_CHAN);
+		qdf_mem_malloc(sizeof(uint32_t) * CFG_VALID_CHANNEL_LIST_LEN);
 	if (!chan_freq_list)
 		return -ENOMEM;
 
-	chan_freq_len = WLAN_SVC_MAX_NUM_CHAN;
-	sme_get_cfg_valid_channels(chan_freq_list, &chan_freq_len);
+	chan_freq_len = CFG_VALID_CHANNEL_LIST_LEN;
+	status = sme_get_cfg_valid_channels(chan_freq_list, &chan_freq_len);
+	if (QDF_IS_STATUS_ERROR(status))
+		chan_freq_len = 0;
+	else if (chan_freq_len > CFG_VALID_CHANNEL_LIST_LEN)
+		chan_freq_len = CFG_VALID_CHANNEL_LIST_LEN;
 
 	data->numChannels = 0;
-	for (i = 0; i < chan_freq_len; i++) {
+	for (i = 0; i < chan_freq_len &&
+	     data->numChannels < WLAN_SVC_MAX_NUM_CHAN; i++) {
 		if (!wls_6ghz_capable &&
 		    wlan_reg_is_6ghz_chan_freq(chan_freq_list[i]))
 			continue;
