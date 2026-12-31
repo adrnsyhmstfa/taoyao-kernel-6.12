@@ -404,6 +404,9 @@ static int adreno_ib_find_objs(struct kgsl_device *device,
 	struct kgsl_mem_entry *entry;
 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
 
+	if (ib_level > 3 || dwords > (U64_MAX >> 2))
+		return -EINVAL;
+
 	/* check that this IB is not already on list */
 	for (i = 0; i < ib_obj_list->num_objs; i++) {
 		ib_obj = &(ib_obj_list->obj_list[i]);
@@ -470,7 +473,7 @@ static int adreno_ib_find_objs(struct kgsl_device *device,
 			} else {
 				ret = ib_parse_type7(device, &src[i], process,
 						ib_obj_list,
-						&ib_parse_vars);
+						&ib_parse_vars, ib_level);
 				/*
 				 * If the parse function failed (probably
 				 * because of a bad decode) then bail out and
@@ -549,6 +552,8 @@ int adreno_ib_create_object_list(struct kgsl_device *device,
 	/* Even if there was an error return the remaining objects found */
 	if (ib_obj_list->num_objs)
 		*out_ib_obj_list = ib_obj_list;
+	else
+		adreno_ib_destroy_obj_list(ib_obj_list);
 
 	return ret;
 }
