@@ -40,7 +40,8 @@ hdd_enable_default_pkt_filters(struct hdd_context *hdd_ctx, uint8_t vdev_id)
 
 	filters = ucfg_pmo_get_pkt_filter_bitmap(hdd_ctx->psoc);
 
-	while (filters != 0) {
+	/* COS17_R7_W1_PKT_FILTER_FIX */
+	while (filters != 0 && i < MAX_NUM_PACKET_FILTERS) {
 		if (filters & 0x1) {
 			hdd_err("setting filter[%d], of id = %d",
 				i+1, filter_id);
@@ -70,7 +71,7 @@ hdd_disable_default_pkt_filters(struct hdd_context *hdd_ctx, uint8_t vdev_id)
 
 	filters = ucfg_pmo_get_pkt_filter_bitmap(hdd_ctx->psoc);
 
-	while (filters != 0) {
+	while (filters != 0 && i < MAX_NUM_PACKET_FILTERS) {
 		if (filters & 0x1) {
 			hdd_err("Clearing filter[%d], of id = %d",
 				i+1, filter_id);
