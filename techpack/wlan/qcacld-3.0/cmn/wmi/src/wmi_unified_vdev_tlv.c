@@ -357,14 +357,18 @@ static QDF_STATUS extract_tbttoffset_update_params_tlv(
 	tbtt_offset_event = param_buf->fixed_param;
 	vdev_map = tbtt_offset_event->vdev_map;
 	tbtt_param->vdev_id = wmi_vdev_map_to_vdev_id(vdev_map, idx);
-	if (tbtt_param->vdev_id == WLAN_INVALID_VDEV_ID)
+	if (tbtt_param->vdev_id == WLAN_INVALID_VDEV_ID || /* COS17_R3_WMI_VDEV_TBTT_BOUNDS_FIX */
+	    !param_buf->tbttoffset_list ||
+	    tbtt_param->vdev_id >= param_buf->num_tbttoffset_list)
 		return QDF_STATUS_E_INVAL;
 	tbtt_param->tbttoffset =
 		param_buf->tbttoffset_list[tbtt_param->vdev_id];
-	if (param_buf->tbtt_qtime_low_us_list)
+	if (param_buf->tbtt_qtime_low_us_list &&
+	    tbtt_param->vdev_id < param_buf->num_tbtt_qtime_low_us_list)
 		tbtt_param->vdev_tbtt_qtime_lo =
 		    param_buf->tbtt_qtime_low_us_list[tbtt_param->vdev_id];
-	if (param_buf->tbtt_qtime_high_us_list)
+	if (param_buf->tbtt_qtime_high_us_list &&
+	    tbtt_param->vdev_id < param_buf->num_tbtt_qtime_high_us_list)
 		tbtt_param->vdev_tbtt_qtime_hi =
 		    param_buf->tbtt_qtime_high_us_list[tbtt_param->vdev_id];
 
@@ -380,7 +384,8 @@ static QDF_STATUS extract_ext_tbttoffset_update_params_tlv(
 	wmi_tbtt_offset_info *tbtt_offset_info;
 
 	param_buf = (WMI_TBTTOFFSET_EXT_UPDATE_EVENTID_param_tlvs *)evt_buf;
-	if (!param_buf) {
+	if (!param_buf || !param_buf->tbtt_offset_info ||
+	    idx >= param_buf->num_tbtt_offset_info) {
 		wmi_err("Invalid tbtt update event buffer");
 		return QDF_STATUS_E_INVAL;
 	}
