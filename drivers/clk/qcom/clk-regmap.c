@@ -9,12 +9,24 @@
 #include <linux/regmap.h>
 #include <linux/export.h>
 #include <linux/pm_runtime.h>
+#include <linux/spinlock.h> /* COS17_R12_W3_REGMAP_FIX */
 
 #include "clk-regmap.h"
 #include "clk-debug.h"
 #include "gdsc.h"
 
 static LIST_HEAD(clk_regmap_list);
+static DEFINE_SPINLOCK(clk_regmap_list_lock);
+
+static void devm_clk_regmap_list_del(void *data)
+{
+	struct clk_regmap *rclk = data;
+	unsigned long flags;
+
+	spin_lock_irqsave(&clk_regmap_list_lock, flags);
+	list_del_init(&rclk->list_node);
+	spin_unlock_irqrestore(&clk_regmap_list_lock, flags);
+}
 static DEFINE_SPINLOCK(clk_regmap_lock);
 
 /**
@@ -325,7 +337,13 @@ EXPORT_SYMBOL_GPL(devm_clk_register_regmap);
  */
 void devm_clk_regmap_list_node(struct device *dev, struct clk_regmap *rclk)
 {
+	unsigned long flags;
+
+	spin_lock_irqsave(&clk_regmap_list_lock, flags);
 	list_add(&rclk->list_node, &clk_regmap_list);
+	spin_unlock_irqrestore(&clk_regmap_list_lock, flags);
+	if (dev)
+		devm_add_action_or_reset(dev, devm_clk_regmap_list_del, rclk);
 }
 EXPORT_SYMBOL_GPL(devm_clk_regmap_list_node);
 
@@ -339,7 +357,7 @@ int clk_runtime_get_regmap(struct clk_regmap *rclk)
 			return ret;
 	}
 
-	if (pm_runtime_enabled(rclk->dev)) {
+	if (rclk && rclk->dev && pm_runtime_enabled(rclk->dev)) {
 		ret = pm_runtime_get_sync(rclk->dev);
 		if (ret < 0)
 			return ret;
@@ -351,7 +369,7 @@ EXPORT_SYMBOL(clk_runtime_get_regmap);
 
 void clk_runtime_put_regmap(struct clk_regmap *rclk)
 {
-	if (pm_runtime_enabled(rclk->dev))
+	if (rclk && rclk->dev && pm_runtime_enabled(rclk->dev))
 		pm_runtime_put_sync(rclk->dev);
 
 	if (rclk->dev->parent && pm_runtime_enabled(rclk->dev->parent))
