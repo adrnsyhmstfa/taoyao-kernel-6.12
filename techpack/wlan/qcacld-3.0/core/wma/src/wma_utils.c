@@ -1983,6 +1983,11 @@ static QDF_STATUS wma_get_dp_peer_stats(wmi_unified_t wmi_handle,
 	uint8_t vdev_id;
 	QDF_STATUS status;
 
+	if (!dp_soc) {
+		wma_err("NULL dp_soc ptr");
+		return QDF_STATUS_E_INVAL;
+	}
+
 	status = cdp_peer_get_vdevid(dp_soc, peer_mac, &vdev_id);
 	if (!QDF_IS_STATUS_SUCCESS(status)) {
 		wma_err("Unable to find peer ["QDF_MAC_ADDR_FMT"]",
