@@ -681,11 +681,23 @@ void sme_set_tspec_uapsd_mask_per_session(struct mac_context *mac_ctx,
 					  struct mac_ts_info *ts_info,
 					  uint8_t session_id)
 {
-	uint8_t user_prio = (uint8_t) ts_info->traffic.userPrio;
-	uint16_t direction = ts_info->traffic.direction;
-	uint8_t ac = upToAc(user_prio);
-	struct ps_global_info *ps_global_info = &mac_ctx->sme.ps_global_info;
-	struct ps_params *ps_param = &ps_global_info->ps_params[session_id];
+	/* COS17_R7_W4_SME_PS_FIX */
+	uint8_t user_prio;
+	uint16_t direction;
+	uint8_t ac;
+	struct ps_global_info *ps_global_info;
+	struct ps_params *ps_param;
+
+	if (!mac_ctx || !ts_info || session_id >= WLAN_MAX_VDEVS) {
+		sme_err("Invalid params or session_id %u", session_id);
+		return;
+	}
+
+	user_prio = (uint8_t) ts_info->traffic.userPrio;
+	direction = ts_info->traffic.direction;
+	ac = upToAc(user_prio);
+	ps_global_info = &mac_ctx->sme.ps_global_info;
+	ps_param = &ps_global_info->ps_params[session_id];
 
 	sme_debug("Set UAPSD mask for AC: %d dir: %d action: %d",
 		  ac, direction, ts_info->traffic.psb);
@@ -923,10 +935,16 @@ QDF_STATUS sme_ps_enable_auto_ps_timer(mac_handle_t mac_handle,
 {
 	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
 	struct ps_global_info *ps_global_info = &mac_ctx->sme.ps_global_info;
-	struct ps_params *ps_param = &ps_global_info->ps_params[session_id];
+	struct ps_params *ps_param;
 	QDF_STATUS qdf_status;
 	QDF_TIMER_STATE cur_state;
 	bool usr_cfg_ps_enable;
+
+	if (session_id >= WLAN_MAX_VDEVS) {
+		sme_err("Invalid session_id %u", session_id);
+		return QDF_STATUS_E_INVAL;
+	}
+	ps_param = &ps_global_info->ps_params[session_id];
 
 	usr_cfg_ps_enable =
 		mlme_get_user_ps(mac_ctx->psoc, session_id);
@@ -1009,7 +1027,13 @@ QDF_STATUS sme_ps_open_per_session(mac_handle_t mac_handle, uint32_t session_id)
 {
 	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
 	struct ps_global_info *ps_global_info = &mac_ctx->sme.ps_global_info;
-	struct ps_params *ps_param = &ps_global_info->ps_params[session_id];
+	struct ps_params *ps_param;
+
+	if (session_id >= WLAN_MAX_VDEVS) {
+		sme_err("Invalid session_id %u", session_id);
+		return QDF_STATUS_E_INVAL;
+	}
+	ps_param = &ps_global_info->ps_params[session_id];
 
 	ps_param->session_id = session_id;
 	ps_param->mac_ctx = mac_ctx;
@@ -1071,11 +1095,16 @@ QDF_STATUS sme_ps_close(mac_handle_t mac_handle)
 QDF_STATUS sme_ps_close_per_session(mac_handle_t mac_handle,
 				    uint32_t session_id)
 {
-
 	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
 	struct ps_global_info *ps_global_info = &mac_ctx->sme.ps_global_info;
-	struct ps_params *ps_param = &ps_global_info->ps_params[session_id];
+	struct ps_params *ps_param;
 	QDF_STATUS qdf_status = QDF_STATUS_SUCCESS;
+
+	if (session_id >= WLAN_MAX_VDEVS) {
+		sme_err("Invalid session_id %u", session_id);
+		return QDF_STATUS_E_INVAL;
+	}
+	ps_param = &ps_global_info->ps_params[session_id];
 
 	/*
 	 * Stop the auto ps entry timer if running
