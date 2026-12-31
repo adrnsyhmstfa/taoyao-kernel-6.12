@@ -90,6 +90,8 @@ static ssize_t ipa_odl_ctl_fops_read(struct file *filp, char __user *buf,
 	static bool old_state;
 	bool new_state = false;
 
+	if (!ipa3_odl_ctx || count < sizeof(data)) /* COS17_R4_IPA_ODL_FIX */
+		return -EINVAL;
 	start = buf;
 	ipa3_odl_ctx->odl_ctl_msg_wq_flag = false;
 
@@ -241,7 +243,6 @@ int ipa3_send_adpl_msg(unsigned long skb_data)
 		kfree(msg);
 		return -ENOMEM;
 	}
-	memcpy(data, skb->data, skb->len);
 	msg->buff = data;
 	msg->len = skb->len;
 	mutex_lock(&ipa3_odl_ctx->adpl_msg_lock);
@@ -271,10 +272,12 @@ static void odl_ipa_packet_receive_notify(void *priv,
 		unsigned long data)
 {
 	IPADBG_LOW("Rx packet was received\n");
-	if (evt == IPA_RECEIVE)
+	if (evt == IPA_RECEIVE) {
 		ipa3_send_adpl_msg(data);
-	else
+		dev_kfree_skb_any((struct sk_buff *)data);
+	} else {
 		IPAERR("Invalid evt %d received in wan_ipa_receive\n", evt);
+	}
 }
 
 int ipa_setup_odl_pipe(void)
@@ -434,10 +437,16 @@ static int ipa_adpl_open(struct inode *inode, struct file *filp)
 				!ipa3_odl_ctx->odl_state.adpl_open) {
 		/* Activate ipa_pm*/
 		ret = ipa_pm_activate_sync(ipa3_odl_ctx->odl_pm_hdl);
-		if (ret)
+		if (ret) {
 			IPAERR("failed to activate pm\n");
-		ipa3_odl_ctx->odl_state.adpl_open = true;
-		ret = ipa3_odl_pipe_open();
+		} else {
+			ipa3_odl_ctx->odl_state.adpl_open = true;
+			ret = ipa3_odl_pipe_open();
+			if (ret) {
+				ipa3_odl_ctx->odl_state.adpl_open = false;
+				ipa_pm_deactivate_sync(ipa3_odl_ctx->odl_pm_hdl);
+			}
+		}
 	} else {
 		IPAERR("Before odl init trying to open adpl pipe\n");
 		print_ipa_odl_state_bit_mask();
@@ -601,7 +610,6 @@ static ssize_t ipa_adpl_read(struct file *filp, char __user *buf, size_t count,
 					kfree(msg->buff);
 					kfree(msg);
 					msg = NULL;
-					ret = -EAGAIN;
 					break;
 				}
 				buf += msg->len;
@@ -635,7 +643,7 @@ static ssize_t ipa_adpl_read(struct file *filp, char __user *buf, size_t count,
 static long ipa_adpl_ioctl(struct file *filp,
 	unsigned int cmd, unsigned long arg)
 {
-	struct odl_agg_pipe_info odl_pipe_info;
+	struct odl_agg_pipe_info odl_pipe_info = { 0 }; /* COS17_IPA_ODL_STACK_INIT_FIX */
 	int retval = 0;
 
 	if (!ipa3_odl_ctx->odl_state.odl_connected) {
@@ -846,6 +854,7 @@ device1_create_fail:
 alloc_chrdev1_region_fail:
 	class_destroy(odl_cdev[1].class);
 create_char_dev1_fail:
+	cdev_del(&odl_cdev[0].cdev);
 cdev0_add_fail:
 	device_destroy(odl_cdev[0].class, odl_cdev[0].dev_num);
 device0_create_fail:
@@ -869,17 +878,25 @@ void ipa_odl_cleanup(void)
 	odl_cdev = ipa3_odl_ctx->odl_cdev;
 
 	ipa_pm_deregister(ipa3_odl_ctx->odl_pm_hdl);
+	cdev_del(&odl_cdev[1].cdev);
 	device_destroy(odl_cdev[1].class, odl_cdev[1].dev_num);
 	unregister_chrdev_region(odl_cdev[1].dev_num, 1);
 	class_destroy(odl_cdev[1].class);
+	cdev_del(&odl_cdev[0].cdev);
 	device_destroy(odl_cdev[0].class, odl_cdev[0].dev_num);
 	unregister_chrdev_region(odl_cdev[0].dev_num, 1);
 	class_destroy(odl_cdev[0].class);
+	mutex_lock(&ipa3_odl_ctx->adpl_msg_lock);
+	while (!list_empty(&ipa3_odl_ctx->adpl_msg_list))
+		delete_first_node();
+	mutex_unlock(&ipa3_odl_ctx->adpl_msg_lock);
 	kfree(ipa3_odl_ctx);
 	ipa3_odl_ctx = NULL;
 }
 
 bool ipa3_is_odl_connected(void)
 {
+	if (!ipa3_odl_ctx)
+		return false;
 	return ipa3_odl_ctx->odl_state.odl_connected;
 }
