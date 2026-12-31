@@ -530,6 +530,10 @@ QDF_STATUS ucfg_tdls_update_config(struct wlan_objmgr_psoc *psoc,
 		soc_obj->max_num_tdls_sta =
 			WLAN_TDLS_STA_P_UAPSD_OFFCHAN_MAX_NUM;
 
+	/* COS17_R7_W5_TDLS_UCFG_API_FIX */
+	if (soc_obj->max_num_tdls_sta > WLAN_TDLS_STA_MAX_NUM)
+		soc_obj->max_num_tdls_sta = WLAN_TDLS_STA_MAX_NUM;
+
 	for (sta_idx = 0; sta_idx < soc_obj->max_num_tdls_sta; sta_idx++) {
 		soc_obj->tdls_conn_info[sta_idx].valid_entry = false;
 		soc_obj->tdls_conn_info[sta_idx].index =
@@ -606,14 +610,20 @@ QDF_STATUS ucfg_tdls_psoc_enable(struct wlan_objmgr_psoc *psoc)
 					tdls_scan_serialization_comp_info_cb);
 	if (QDF_STATUS_SUCCESS != status) {
 		tdls_err("Serialize scan cmd register failed ");
+		tgt_tdls_unregister_ev_handler(psoc);
 		return status;
 	}
 
 	/* register callbacks with tx/rx mgmt */
 	status = tdls_mgmt_rx_ops(psoc, true);
-	if (status != QDF_STATUS_SUCCESS)
+	if (status != QDF_STATUS_SUCCESS) {
 		tdls_err("Failed to register mgmt rx callback, status:%d",
 			status);
+		wlan_serialization_deregister_comp_info_cb(psoc,
+					WLAN_UMAC_COMP_TDLS,
+					WLAN_SER_CMD_SCAN);
+		tgt_tdls_unregister_ev_handler(psoc);
+	}
 	return status;
 }
 
@@ -631,6 +641,12 @@ QDF_STATUS ucfg_tdls_psoc_disable(struct wlan_objmgr_psoc *psoc)
 	status = tgt_tdls_unregister_ev_handler(psoc);
 	if (QDF_IS_STATUS_ERROR(status))
 		tdls_err("Failed to unregister tdls event handler");
+
+	status = wlan_serialization_deregister_comp_info_cb(psoc,
+					WLAN_UMAC_COMP_TDLS,
+					WLAN_SER_CMD_SCAN);
+	if (QDF_IS_STATUS_ERROR(status))
+		tdls_err("Failed to deregister scan comp info cb");
 
 	status = tdls_mgmt_rx_ops(psoc, false);
 	if (QDF_IS_STATUS_ERROR(status))
@@ -669,8 +685,12 @@ QDF_STATUS ucfg_tdls_psoc_close(struct wlan_objmgr_psoc *psoc)
 
 static QDF_STATUS ucfg_tdls_post_msg_flush_cb(struct scheduler_msg *msg)
 {
-	void *ptr = msg->bodyptr;
+	void *ptr;
 	struct wlan_objmgr_vdev *vdev = NULL;
+
+	if (!msg || !msg->bodyptr)
+		return QDF_STATUS_E_INVAL;
+	ptr = msg->bodyptr;
 
 	switch (msg->type) {
 	case TDLS_NOTIFY_RESET_ADAPTERS:
@@ -1062,7 +1082,8 @@ QDF_STATUS ucfg_tdls_set_operating_mode(
 	if (!set_mode)
 		return QDF_STATUS_E_NULL_VALUE;
 
-	status = wlan_objmgr_vdev_try_get_ref(set_mode->vdev, WLAN_TDLS_NB_ID);
+	status = wlan_objmgr_vdev_try_get_ref(set_mode_params->vdev,
+					      WLAN_TDLS_NB_ID);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		tdls_err("failed to get vdev ref");
 		qdf_mem_free(set_mode);
@@ -1088,7 +1109,7 @@ QDF_STATUS ucfg_tdls_set_operating_mode(
 
 	tdls_debug("Exit ");
 
-	return QDF_STATUS_SUCCESS;
+	return status;
 }
 
 QDF_STATUS ucfg_tdls_antenna_switch(struct wlan_objmgr_vdev *vdev,
@@ -1097,6 +1118,11 @@ QDF_STATUS ucfg_tdls_antenna_switch(struct wlan_objmgr_vdev *vdev,
 	QDF_STATUS status;
 	struct tdls_antenna_switch_request *req;
 	struct scheduler_msg msg = {0, };
+
+	if (!vdev) {
+		tdls_err("vdev is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 
 	req = qdf_mem_malloc(sizeof(*req));
 	if (!req)
@@ -1139,6 +1165,11 @@ QDF_STATUS ucfg_set_tdls_offchannel(struct wlan_objmgr_vdev *vdev,
 	struct scheduler_msg msg = {0, };
 	struct tdls_set_offchannel *req;
 
+	if (!vdev) {
+		tdls_err("vdev is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
 	req = qdf_mem_malloc(sizeof(*req));
 	if (!req)
 		return QDF_STATUS_E_NOMEM;
@@ -1180,6 +1211,11 @@ QDF_STATUS ucfg_set_tdls_offchan_mode(struct wlan_objmgr_vdev *vdev,
 	struct scheduler_msg msg = {0, };
 	struct tdls_set_offchanmode *req;
 
+	if (!vdev) {
+		tdls_err("vdev is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
 	req = qdf_mem_malloc(sizeof(*req));
 	if (!req)
 		return QDF_STATUS_E_NOMEM;
@@ -1220,6 +1256,11 @@ QDF_STATUS ucfg_set_tdls_secoffchanneloffset(struct wlan_objmgr_vdev *vdev,
 	int status = QDF_STATUS_SUCCESS;
 	struct scheduler_msg msg = {0, };
 	struct tdls_set_secoffchanneloffset *req;
+
+	if (!vdev) {
+		tdls_err("vdev is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 
 	req = qdf_mem_malloc(sizeof(*req));
 	if (!req)
