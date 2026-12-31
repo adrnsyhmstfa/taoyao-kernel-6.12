@@ -168,7 +168,12 @@ QDF_STATUS disa_psoc_object_destroyed_notification(
 
 	DISA_ENTER();
 
+	/* COS17_R7_W6_DISA_OBJ_MGMT_FIX */
 	disa_priv = disa_psoc_get_priv(psoc);
+	if (!disa_priv) {
+		disa_err("disa_priv is NULL");
+		return QDF_STATUS_E_FAILURE;
+	}
 
 	status = wlan_objmgr_psoc_component_obj_detach(psoc,
 			 WLAN_UMAC_COMP_DISA,
