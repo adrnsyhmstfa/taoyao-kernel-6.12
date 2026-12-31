@@ -139,6 +139,8 @@ static int sdpm_clock_notifier(struct notifier_block *nb,
 	struct sdpm_clk_data *sdpm_data = container_of(nb,
 				struct sdpm_clk_data, clk_rate_nb);
 
+	if (!ndata)
+		return NOTIFY_DONE;
 	dev_dbg(sdpm_data->sdpm_inst->dev, "clock:%s event:%lu\n",
 			sdpm_data->clock_name, event);
 	switch (event) {
