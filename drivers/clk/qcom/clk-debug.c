@@ -13,6 +13,9 @@
 #include <linux/bitops.h>
 #include <linux/clk/qcom.h>
 #include <linux/mfd/syscon.h>
+#include <linux/irqflags.h> /* COS17_R12_W3_CLK_DEBUG_FIX */
+#include <linux/pm_runtime.h>
+#include <linux/preempt.h>
 #include <soc/qcom/minidump.h>
 #include <trace/events/power.h>
 
@@ -91,10 +94,12 @@ static void clk_runtime_put_debug_mux(struct clk_debug_mux *mux)
 }
 
 /* Sample clock for 'ticks' reference clock ticks. */
-static u32 run_measurement(unsigned int ticks, struct regmap *regmap,
-		u32 ctl_reg, u32 status_reg)
+static int run_measurement(unsigned int ticks, struct regmap *regmap,
+		u32 ctl_reg, u32 status_reg, u32 *out)
 {
-	u32 regval;
+	unsigned int count = 200000;
+	u32 regval = 0;
+	int ret;
 
 	/*
 	 * Clear CNT_EN to bring it to good known state and
@@ -122,19 +127,32 @@ static u32 run_measurement(unsigned int ticks, struct regmap *regmap,
 
 	regmap_update_bits(regmap, ctl_reg, CNT_EN, CNT_EN);
 
-	regmap_read(regmap, status_reg, &regval);
+	ret = regmap_read(regmap, status_reg, &regval);
+	if (ret)
+		goto stop_cnt;
 
 	while ((regval & XO_DIV4_CNT_DONE) == 0) {
-		cpu_relax();
-		regmap_read(regmap, status_reg, &regval);
+		if (!count--) {
+			ret = -ETIMEDOUT;
+			goto stop_cnt;
+		}
+		udelay(1);
+		ret = regmap_read(regmap, status_reg, &regval);
+		if (ret)
+			goto stop_cnt;
 	}
 
+stop_cnt:
 	regmap_update_bits(regmap, ctl_reg, CNT_EN, 0x0);
+	if (ret)
+		return ret;
 
-	regmap_read(regmap, status_reg, &regval);
-	regval &= MEASURE_CNT;
+	ret = regmap_read(regmap, status_reg, &regval);
+	if (ret)
+		return ret;
+	*out = regval & MEASURE_CNT;
 
-	return regval;
+	return 0;
 }
 
 /*
@@ -144,17 +162,24 @@ static u32 run_measurement(unsigned int ticks, struct regmap *regmap,
 static unsigned long clk_debug_mux_measure_rate(struct clk_hw *hw)
 {
 	unsigned long flags, ret = 0;
-	u32 gcc_xo4_reg, multiplier = 1;
+	u32 gcc_xo4_reg = 0, multiplier = 1;
+	u32 count_short = 0, count_full = 0;
 	u64 raw_count_short, raw_count_full;
 	struct clk_debug_mux *meas = to_clk_measure(hw);
 	struct measure_clk_data *data = meas->priv;
+	int rc;
 
-	clk_prepare_enable(data->cxo);
+	if (!data || !data->cxo || !meas->regmap)
+		return 0;
+
+	if (clk_prepare_enable(data->cxo))
+		return 0;
 
 	spin_lock_irqsave(&clk_reg_lock, flags);
 
 	/* Enable CXO/4 and RINGOSC branch. */
-	regmap_read(meas->regmap, data->xo_div4_cbcr, &gcc_xo4_reg);
+	if (regmap_read(meas->regmap, data->xo_div4_cbcr, &gcc_xo4_reg))
+		goto out_unlock;
 	gcc_xo4_reg |= BIT(0);
 	regmap_write(meas->regmap, data->xo_div4_cbcr, gcc_xo4_reg);
 
@@ -166,15 +191,25 @@ static unsigned long clk_debug_mux_measure_rate(struct clk_hw *hw)
 	 */
 
 	/* Run a short measurement. (~1ms) */
-	raw_count_short = run_measurement(SAMPLE_TICKS_1_MS, meas->regmap,
-				data->ctl_reg, data->status_reg);
+	rc = run_measurement(SAMPLE_TICKS_1_MS, meas->regmap,
+			     data->ctl_reg, data->status_reg, &count_short);
+	if (rc) {
+		gcc_xo4_reg &= ~BIT(0);
+		regmap_write(meas->regmap, data->xo_div4_cbcr, gcc_xo4_reg);
+		goto out_unlock;
+	}
 
 	/* Run a full measurement. (~27ms) */
-	raw_count_full = run_measurement(SAMPLE_TICKS_27_MS, meas->regmap,
-				data->ctl_reg, data->status_reg);
+	rc = run_measurement(SAMPLE_TICKS_27_MS, meas->regmap,
+			     data->ctl_reg, data->status_reg, &count_full);
 
 	gcc_xo4_reg &= ~BIT(0);
 	regmap_write(meas->regmap, data->xo_div4_cbcr, gcc_xo4_reg);
+	if (rc)
+		goto out_unlock;
+
+	raw_count_short = count_short;
+	raw_count_full = count_full;
 
 	/* Return 0 if the clock is off. */
 	if (raw_count_full == raw_count_short)
@@ -185,6 +220,8 @@ static unsigned long clk_debug_mux_measure_rate(struct clk_hw *hw)
 		do_div(raw_count_full, ((SAMPLE_TICKS_27_MS * 10) + 35));
 		ret = (raw_count_full * multiplier);
 	}
+
+out_unlock:
 
 	spin_unlock_irqrestore(&clk_reg_lock, flags);
 
@@ -528,6 +565,9 @@ EXPORT_SYMBOL(devm_clk_register_debug_mux);
 
 int clk_debug_measure_register(struct clk_hw *hw)
 {
+	if (IS_ERR_OR_NULL(hw))
+		return -EINVAL;
+
 	if (IS_ERR_OR_NULL(measure)) {
 		if (clk_is_debug_mux(hw)) {
 			measure = hw;
@@ -691,10 +731,13 @@ static int list_rates_show(struct seq_file *s, void *unused)
 	 */
 	clk_round_rate(hw->clk, 0);
 
+	if (!rclk->ops || !rclk->ops->list_rate)
+		return 0;
+
 	/* Find max frequency supported within voltage constraints. */
 	if (!vdd_class) {
 		rate_max = ULONG_MAX;
-	} else {
+	} else if (vdd_data->rate_max) {
 		for (level = 0; level < vdd_data->num_rate_max; level++)
 			if (vdd_data->rate_max[level])
 				rate_max = vdd_data->rate_max[level];
@@ -706,7 +749,7 @@ static int list_rates_show(struct seq_file *s, void *unused)
 	 * be listed.
 	 */
 	while (!IS_ERR_VALUE(rate = rclk->ops->list_rate(hw, i++, rate_max))) {
-		if (rate <= 0)
+		if (!rate)
 			break;
 		seq_printf(s, "%lu\n", rate);
 	}
@@ -737,15 +780,28 @@ void clk_debug_print_hw(struct clk_hw *hw, struct seq_file *f)
 	clock_debug_output(f, "%s\n", clk_hw_get_name(hw));
 
 	if (clk_is_regmap_clk(hw)) {
+		bool atomic_ctx = in_atomic() || irqs_disabled();
+		int rpm_ret = 0;
+
 		rclk = to_clk_regmap(hw);
 
-		if (clk_runtime_get_regmap(rclk))
+		if (atomic_ctx) {
+			if (rclk->dev) {
+				rpm_ret = pm_runtime_get_if_in_use(rclk->dev);
+				if (rpm_ret == 0)
+					return;
+			}
+		} else if (clk_runtime_get_regmap(rclk)) {
 			return;
+		}
 
 		if (rclk->ops && rclk->ops->list_registers)
 			rclk->ops->list_registers(f, hw);
 
-		clk_runtime_put_regmap(rclk);
+		if (!atomic_ctx)
+			clk_runtime_put_regmap(rclk);
+		else if (rpm_ret > 0)
+			pm_runtime_put(rclk->dev);
 	}
 }
 
