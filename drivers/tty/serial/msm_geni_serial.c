@@ -499,6 +499,7 @@ struct msm_geni_serial_port {
 	unsigned int tx_fifo_depth;
 	unsigned int tx_fifo_width;
 	unsigned int rx_fifo_depth;
+	unsigned int rx_fifo_alloc_depth;
 	unsigned int tx_wm;
 	unsigned int rx_wm;
 	unsigned int rx_rfr;
@@ -1284,7 +1285,8 @@ static ssize_t loopback_show(struct device *dev,
 	struct platform_device *pdev = to_platform_device(dev);
 	struct msm_geni_serial_port *port = platform_get_drvdata(pdev);
 
-	return scnprintf(buf, sizeof(int), "%d\n", port->loopback);
+	/* COS17_R12_W6_SERIAL_GENI_FIX */
+	return scnprintf(buf, PAGE_SIZE, "%d\n", port->loopback);
 }
 
 static ssize_t loopback_store(struct device *dev,
@@ -1414,6 +1416,8 @@ static void dump_ipc(struct uart_port *uport, void *ipc_ctx, char *prefix,
 	char data[DATA_BYTES_PER_LINE * 3];
 	int len = 0;
 
+	if (!ipc_ctx || !string || size <= 0)
+		return;
 	len = min(size, DATA_BYTES_PER_LINE);
 	hex_dump_to_buffer(string, len, DATA_BYTES_PER_LINE, 1, buf,
 						sizeof(buf), false);
@@ -2223,6 +2227,8 @@ static int handle_rx_console(struct uart_port *uport,
 	struct tty_port *tport;
 	struct msm_geni_serial_port *msm_port = GET_DEV_PORT(uport);
 
+	if (!msm_port->rx_fifo || !uport->state)
+		return 0;
 	tport = &uport->state->port;
 	for (i = 0; i < rx_fifo_wc; i++) {
 		int bytes = 4;
@@ -2234,7 +2240,7 @@ static int handle_rx_console(struct uart_port *uport,
 		rx_char = (unsigned char *)msm_port->rx_fifo;
 
 		if (i == (rx_fifo_wc - 1)) {
-			if (rx_last && rx_last_byte_valid)
+			if (rx_last && rx_last_byte_valid && rx_last_byte_valid < 4)
 				bytes = rx_last_byte_valid;
 		}
 		for (c = 0; c < bytes; c++) {
@@ -3946,8 +3952,14 @@ static int handle_rx_hs(struct uart_port *uport,
 	int ret;
 	int rx_bytes = 0;
 
+	if (!rx_fifo_wc || !msm_port->rx_fifo ||
+	    !msm_port->rx_fifo_alloc_depth || !uport->state)
+		return 0;
+	rx_fifo_wc = min_t(unsigned int, rx_fifo_wc,
+			   msm_port->rx_fifo_alloc_depth);
 	rx_bytes = (msm_port->tx_fifo_width * (rx_fifo_wc - 1)) >> 3;
-	rx_bytes += ((rx_last && rx_last_byte_valid) ?
+	rx_bytes += ((rx_last && rx_last_byte_valid &&
+		      rx_last_byte_valid <= (msm_port->tx_fifo_width >> 3)) ?
 			rx_last_byte_valid : msm_port->tx_fifo_width >> 3);
 
 	tport = &uport->state->port;
@@ -6097,7 +6109,8 @@ static int msm_geni_serial_get_irq_pinctrl(struct platform_device *pdev,
 	dev_port->serial_rsc.geni_pinctrl = devm_pinctrl_get(&pdev->dev);
 	if (IS_ERR_OR_NULL(dev_port->serial_rsc.geni_pinctrl)) {
 		dev_err(&pdev->dev, "No pinctrl config specified!\n");
-		return PTR_ERR(dev_port->serial_rsc.geni_pinctrl);
+		return IS_ERR(dev_port->serial_rsc.geni_pinctrl) ?
+		       PTR_ERR(dev_port->serial_rsc.geni_pinctrl) : -ENODEV;
 	}
 
 	dev_port->serial_rsc.geni_gpio_active =
@@ -6114,7 +6127,8 @@ static int msm_geni_serial_get_irq_pinctrl(struct platform_device *pdev,
 							PINCTRL_DEFAULT);
 		if (IS_ERR_OR_NULL(dev_port->serial_rsc.geni_gpio_active)) {
 			dev_err(&pdev->dev, "No default config specified!\n");
-			return PTR_ERR(dev_port->serial_rsc.geni_gpio_active);
+			return IS_ERR(dev_port->serial_rsc.geni_gpio_active) ?
+			       PTR_ERR(dev_port->serial_rsc.geni_gpio_active) : -ENODEV;
 		}
 	}
 
@@ -6813,7 +6827,7 @@ static int msm_geni_serial_runtime_suspend(struct device *dev)
 	/* Flow off from UART only for In band sleep(IBS)
 	 * Avoid manual RFR FLOW ON for Out of band sleep(OBS).
 	 */
-	if (port->wakeup_byte && port->wakeup_irq)
+	if (port->wakeup_byte && port->wakeup_irq > 0)
 		msm_geni_serial_set_manual_flow(false, port);
 	/* If shutdown is in progress stop rx sequencer and
 	 * disable the clocks, don't check for wakeup byte.
