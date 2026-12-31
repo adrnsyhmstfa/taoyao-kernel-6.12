@@ -228,9 +228,12 @@ static int target_if_twt_session_params_event_handler(ol_scn_t scn,
 			continue;
 		}
 
+		/* COS17_R7_W5_TARGET_IF_CP_STATS_FIX */
 		peer_cp_stats_priv = wlan_cp_stats_get_peer_stats_obj(peer_obj);
 		if (!peer_cp_stats_priv) {
 			target_if_err("peer_cp_stats_priv is null");
+			wlan_objmgr_peer_release_ref(peer_obj,
+						     WLAN_CP_STATS_ID);
 			continue;
 		}
 
@@ -589,6 +592,9 @@ static void target_if_cp_stats_extract_peer_extd_stats(
 			ev->peer_extended_stats[i].rx_mc_bc_cnt &=
 						~STATION_INFO_RX_MC_BC_COUNT;
 
+		if (!soc)
+			continue;
+
 		peer_stats = qdf_mem_malloc(sizeof(*peer_stats));
 		if (!peer_stats)
 			continue;
@@ -657,13 +663,17 @@ adv_stats:
 
 	ev->peer_adv_stats = qdf_mem_malloc(sizeof(*ev->peer_adv_stats) *
 					    ev->num_peer_adv_stats);
-	if (!ev->peer_adv_stats)
+	if (!ev->peer_adv_stats) {
+		ev->num_peer_adv_stats = 0;
 		return QDF_STATUS_E_NOMEM;
+	}
 
 	peer_adv_stats = qdf_mem_malloc(sizeof(*peer_adv_stats) *
 					ev->num_peer_adv_stats);
 	if (!peer_adv_stats) {
 		qdf_mem_free(ev->peer_adv_stats);
+		ev->peer_adv_stats = NULL;
+		ev->num_peer_adv_stats = 0;
 		return QDF_STATUS_E_NOMEM;
 	}
 
@@ -673,6 +683,7 @@ adv_stats:
 		qdf_mem_free(peer_adv_stats);
 		qdf_mem_free(ev->peer_adv_stats);
 		ev->peer_adv_stats = NULL;
+		ev->num_peer_adv_stats = 0;
 		return QDF_STATUS_SUCCESS;
 	}
 
@@ -1129,6 +1140,10 @@ static QDF_STATUS target_if_cp_stats_extract_event(struct wmi_unified *wmi_hdl,
 uint8_t target_if_mc_cp_get_mac_id(struct vdev_mlme_obj *vdev_mlme)
 {
 	uint8_t mac_id = 0;
+
+	if (!vdev_mlme || !vdev_mlme->vdev ||
+	    !vdev_mlme->vdev->vdev_mlme.des_chan)
+		return mac_id;
 
 	if (wlan_reg_is_24ghz_ch_freq(vdev_mlme->vdev->vdev_mlme.des_chan->ch_freq))
 		mac_id = TGT_MAC_ID_24G;
