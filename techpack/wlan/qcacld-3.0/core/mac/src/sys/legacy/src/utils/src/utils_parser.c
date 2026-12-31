@@ -90,12 +90,14 @@ QDF_STATUS convert_wpa(struct mac_context *mac,
 	uint32_t status, written = 0, nbuffer = 257;
 
 	status = dot11f_pack_ie_wpa(mac, pNew, buffer, nbuffer, &written);
-	if (DOT11F_FAILED(status)) {
-		pe_err("Failed to re-pack the WPA IE (0x%0x8)", status);
+	/* COS17_R7_W3_UTILS_PARSER_FIX */
+	if (DOT11F_FAILED(status) || written < 2 || written > sizeof(buffer)) {
+		pe_err("Failed to re-pack the WPA IE (0x%08x, len %u)",
+		       status, written);
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	pOld->length = (uint8_t) written - 2;
+	pOld->length = (uint8_t)(written - 2);
 	qdf_mem_copy(pOld->info, buffer + 2, pOld->length);
 
 	return QDF_STATUS_SUCCESS;
@@ -217,12 +219,13 @@ QDF_STATUS convert_rsn(struct mac_context *mac,
 	uint32_t status, written = 0, nbuffer = 257;
 
 	status = dot11f_pack_ie_rsn(mac, pNew, buffer, nbuffer, &written);
-	if (DOT11F_FAILED(status)) {
-		pe_err("Failed to re-pack the RSN IE (0x%0x8)", status);
+	if (DOT11F_FAILED(status) || written < 2 || written > sizeof(buffer)) {
+		pe_err("Failed to re-pack the RSN IE (0x%08x, len %u)",
+		       status, written);
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	pOld->length = (uint8_t) written - 2;
+	pOld->length = (uint8_t)(written - 2);
 	qdf_mem_copy(pOld->info, buffer + 2, pOld->length);
 
 	return QDF_STATUS_SUCCESS;
