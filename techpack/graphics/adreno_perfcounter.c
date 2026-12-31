@@ -193,7 +193,10 @@ int adreno_perfcounter_read_group(struct adreno_device *adreno_dev,
 			break;
 		}
 
-		group = &(counters->groups[list[j].groupid]);
+		group = &(counters->groups[list[j].groupid]); /* COS17_R6_ADRENO_PERFCTR_FIX */
+
+		if (!active_countable(list[j].countable))
+			continue;
 
 		/* group/counter iterator */
 		for (i = 0; i < group->reg_count; i++) {
@@ -393,6 +396,9 @@ int adreno_perfcounter_get(struct adreno_device *adreno_dev,
 	if (groupid >= counters->group_count)
 		return -EINVAL;
 
+	if (!active_countable(countable))
+		return -EINVAL;
+
 	group = &(counters->groups[groupid]);
 
 	if (group->flags & ADRENO_PERFCOUNTER_GROUP_FIXED) {
@@ -493,7 +499,8 @@ int adreno_perfcounter_put(struct adreno_device *adreno_dev,
 	unsigned int i;
 	int ret = 0;
 
-	if (counters == NULL || groupid >= counters->group_count)
+	if (counters == NULL || groupid >= counters->group_count ||
+			!active_countable(countable))
 		return -EINVAL;
 
 	group = &(counters->groups[groupid]);
@@ -506,13 +513,16 @@ int adreno_perfcounter_put(struct adreno_device *adreno_dev,
 		/* check if countable assigned is what we are looking for */
 		if (group->regs[i].countable == countable) {
 			/* found pair, book keep count based on request type */
-			if (flags & PERFCOUNTER_FLAG_KERNEL &&
-					group->regs[i].kernelcount > 0)
-				group->regs[i].kernelcount--;
-			else if (group->regs[i].usercount > 0)
+			if (flags & PERFCOUNTER_FLAG_KERNEL) {
+				if (group->regs[i].kernelcount > 0)
+					group->regs[i].kernelcount--;
+				else
+					break;
+			} else if (group->regs[i].usercount > 0) {
 				group->regs[i].usercount--;
-			else
+			} else {
 				break;
+			}
 
 			/* mark available if not used anymore */
 			if (group->regs[i].kernelcount == 0 &&
