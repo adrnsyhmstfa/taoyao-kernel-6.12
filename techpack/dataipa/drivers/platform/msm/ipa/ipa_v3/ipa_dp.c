@@ -381,7 +381,9 @@ static void ipa3_wq_write_done_status(int src_pipe,
 {
 	struct ipa3_sys_context *sys;
 
-	WARN_ON(src_pipe >= ipa3_ctx->ipa_num_pipes);
+	if (WARN_ON(src_pipe < 0 || /* COS17_R4_IPA_DP_FIX */
+		    src_pipe >= ipa3_ctx->ipa_num_pipes))
+		return;
 
 	if (!ipa3_ctx->ep[src_pipe].status.status_en)
 		return;
@@ -652,8 +654,8 @@ int ipa3_send(struct ipa3_sys_context *sys,
 			sys->ep->client);
 		return -EFAULT;
 	}
-	if (unlikely(num_desc > IPA_SEND_MAX_DESC)) {
-		IPAERR("max descriptors reached need=%d max=%d\n",
+	if (unlikely(!num_desc || num_desc > IPA_SEND_MAX_DESC)) {
+		IPAERR("invalid descriptors need=%d max=%d\n",
 			num_desc, IPA_SEND_MAX_DESC);
 		WARN_ON(1);
 		return -EPERM;
@@ -662,7 +664,8 @@ int ipa3_send(struct ipa3_sys_context *sys,
 	max_desc = gsi_ep_cfg->ipa_if_tlv;
 	if (gsi_ep_cfg->prefetch_mode == GSI_SMART_PRE_FETCH ||
 		gsi_ep_cfg->prefetch_mode == GSI_FREE_PRE_FETCH)
-		max_desc -= gsi_ep_cfg->prefetch_threshold;
+		max_desc = (max_desc > gsi_ep_cfg->prefetch_threshold) ?
+			(max_desc - gsi_ep_cfg->prefetch_threshold) : 0;
 
 	if (unlikely(num_desc > max_desc)) {
 		IPAERR("Too many chained descriptors need=%d max=%d\n",
@@ -841,6 +844,7 @@ failure:
 	for (j = 0; j < i; j++) {
 		next_pkt = list_next_entry(tx_pkt, link);
 		list_del(&tx_pkt->link);
+		sys->len--;
 		sys->len--;
 
 		if (!tx_pkt->no_unmap_dma) {
@@ -1522,7 +1526,8 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 	if (IPA_CLIENT_IS_APPS_COAL_CONS(sys_in->client))
 		ep_cfg_copy = sys_in->ipa_ep_cfg;
 
-	IPA_ACTIVE_CLIENTS_INC_EP(sys_in->client);
+	orig_client = sys_in->client;
+	IPA_ACTIVE_CLIENTS_INC_EP(orig_client);
 	memset(ep, 0, offsetof(struct ipa3_ep_context, sys));
 
 	if (!ep->sys) {
@@ -1858,6 +1863,10 @@ int ipa_setup_sys_pipe(struct ipa_sys_connect_params *sys_in, u32 *clnt_hdl)
 			atomic_set(&ep->sys->repl->pending, 0);
 			ep->sys->repl->cache = kcalloc(ep->sys->repl->capacity,
 					sizeof(void *), GFP_KERNEL);
+			if (!ep->sys->repl->cache) {
+				result = -ENOMEM;
+				goto fail_repl;
+			}
 			atomic_set(&ep->sys->repl->head_idx, 0);
 			atomic_set(&ep->sys->repl->tail_idx, 0);
 
@@ -2097,6 +2106,8 @@ int ipa_teardown_sys_pipe(u32 clnt_hdl)
 	if (result != GSI_STATUS_SUCCESS) {
 		IPAERR("GSI stop chan err: %d.\n", result);
 		ipa_assert();
+		if (!ep->keep_ipa_awake)
+			IPA_ACTIVE_CLIENTS_DEC_EP(ipa3_get_client_mapping(clnt_hdl));
 		return result;
 	}
 
@@ -2184,6 +2195,8 @@ int ipa_teardown_sys_pipe(u32 clnt_hdl)
 	if (result != GSI_STATUS_SUCCESS) {
 		IPAERR("Failed to reset chan: %d.\n", result);
 		ipa_assert();
+		if (!ep->keep_ipa_awake)
+			IPA_ACTIVE_CLIENTS_DEC_EP(ipa3_get_client_mapping(clnt_hdl));
 		return result;
 	}
 	dma_free_coherent(ipa3_ctx->pdev,
@@ -2194,6 +2207,8 @@ int ipa_teardown_sys_pipe(u32 clnt_hdl)
 	if (result != GSI_STATUS_SUCCESS) {
 		IPAERR("Failed to dealloc chan: %d.\n", result);
 		ipa_assert();
+		if (!ep->keep_ipa_awake)
+			IPA_ACTIVE_CLIENTS_DEC_EP(ipa3_get_client_mapping(clnt_hdl));
 		return result;
 	}
 
@@ -2424,8 +2439,8 @@ int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
 		return -EINVAL;
 	}
 
-	if (skb->len == 0) {
-		IPAERR("packet size is 0\n");
+	if (unlikely(!skb || skb->len == 0)) {
+		IPAERR("packet is NULL or size is 0\n");
 		return -EINVAL;
 	}
 
@@ -2486,10 +2501,16 @@ int ipa_tx_dp(enum ipa_client_type dst, struct sk_buff *skb,
 		IPAERR("failed to get EP %d GSI info\n", src_ep_idx);
 		goto fail_gen;
 	}
+	if (dst_ep_idx != -1 &&
+	    (dst_ep_idx < 0 || dst_ep_idx >= ipa3_ctx->ipa_num_pipes)) {
+		IPAERR("invalid dst_ep_idx %d\n", dst_ep_idx);
+		goto fail_gen;
+	}
 	max_desc =  gsi_ep->ipa_if_tlv;
 	if (gsi_ep->prefetch_mode == GSI_SMART_PRE_FETCH ||
 		gsi_ep->prefetch_mode == GSI_FREE_PRE_FETCH)
-		max_desc -= gsi_ep->prefetch_threshold;
+		max_desc = (max_desc > gsi_ep->prefetch_threshold) ?
+			(max_desc - gsi_ep->prefetch_threshold) : 0;
 	if (num_frags + 3 > max_desc) {
 		if (skb_linearize(skb)) {
 			IPAERR("Failed to linear skb with %d frags\n",
@@ -3349,7 +3370,8 @@ static void ipa3_replenish_wlan_rx_cache(struct ipa3_sys_context *sys)
 	return;
 
 fail_provide_rx_buffer:
-	list_del(&rx_pkt->link);
+	list_add(&rx_pkt->link, &ipa3_ctx->wc_memb.wlan_comm_desc_list);
+	ipa3_ctx->wc_memb.wlan_comm_free_cnt++;
 	spin_unlock_bh(&ipa3_ctx->wc_memb.wlan_spinlock);
 }
 
@@ -4014,11 +4036,15 @@ static int ipa3_lan_rx_pyld_hdlr(struct sk_buff *skb,
 
 	if (sys->len_partial) {
 		IPADBG_LOW("len_partial %d\n", sys->len_partial);
-		buf = skb_push(skb, sys->len_partial);
-		memcpy(buf, sys->prev_skb->data, sys->len_partial);
+		if (sys->prev_skb && skb_headroom(skb) >= sys->len_partial) {
+			buf = skb_push(skb, sys->len_partial);
+			memcpy(buf, sys->prev_skb->data, sys->len_partial);
+		}
 		sys->len_partial = 0;
-		sys->free_skb(sys->prev_skb);
-		sys->prev_skb = NULL;
+		if (sys->prev_skb) {
+			sys->free_skb(sys->prev_skb);
+			sys->prev_skb = NULL;
+		}
 		goto begin;
 	}
 
@@ -4313,7 +4339,7 @@ static struct sk_buff *ipa3_join_prev_skb(struct sk_buff *prev_skb,
 	struct sk_buff *skb2;
 
 	skb2 = skb_copy_expand(prev_skb, 0,
-			len, GFP_KERNEL);
+			len, GFP_ATOMIC);
 	if (likely(skb2)) {
 		memcpy(skb_put(skb2, len),
 			skb->data, len);
@@ -4480,8 +4506,8 @@ static int ipa3_wan_rx_pyld_hdlr(struct sk_buff *skb,
 			goto bail;
 		}
 		/* RX data */
-		if (skb->len == pkt_status_sz) {
-			IPAERR("Ins header in next buffer\n");
+		if (skb->len < pkt_status_sz + IPA_QMAP_HEADER_LENGTH) {
+			IPAERR("Ins header in next buffer (len=%u)\n", skb->len);
 			WARN_ON(1);
 			goto bail;
 		}
@@ -4506,7 +4532,7 @@ static int ipa3_wan_rx_pyld_hdlr(struct sk_buff *skb,
 			frame_len += IPA_DL_CHECKSUM_LENGTH;
 		IPADBG_LOW("frame_len %d\n", frame_len);
 
-		skb2 = skb_clone(skb, GFP_KERNEL);
+		skb2 = skb_clone(skb, GFP_ATOMIC);
 		if (likely(skb2)) {
 			/*
 			 * the len of actual data is smaller than expected
@@ -4527,8 +4553,8 @@ static int ipa3_wan_rx_pyld_hdlr(struct sk_buff *skb,
 				skb_pull(skb2, pkt_status_sz);
 				skb2->truesize = skb2->len +
 					sizeof(struct sk_buff) +
-					(ALIGN(frame_len, 32) *
-					 unused / used_align);
+					(used_align ? (ALIGN(frame_len, 32) *
+					 unused / used_align) : 0);
 				sys->ep->client_notify(sys->ep->priv,
 					IPA_RECEIVE, (unsigned long)(skb2));
 				skb_pull(skb, frame_len);
@@ -6426,10 +6452,12 @@ int ipa3_sys_setup(struct ipa_sys_connect_params *sys_in,
 	if (!ep->skip_ep_cfg) {
 		if (ipa3_cfg_ep(ipa_ep_idx, &sys_in->ipa_ep_cfg)) {
 			IPAERR("fail to configure EP.\n");
+			result = -EFAULT;
 			goto fail_gen2;
 		}
 		if (ipa3_cfg_ep_status(ipa_ep_idx, &ep->status)) {
 			IPAERR("fail to configure status of EP.\n");
+			result = -EFAULT;
 			goto fail_gen2;
 		}
 		IPADBG("ep configuration successful\n");
@@ -6452,6 +6480,7 @@ int ipa3_sys_setup(struct ipa_sys_connect_params *sys_in,
 	return 0;
 
 fail_gen2:
+	ep->valid = 0;
 fail_and_disable_clocks:
 	IPA_ACTIVE_CLIENTS_DEC_EP(sys_in->client);
 fail_gen:
@@ -7067,6 +7096,11 @@ static int ipa_gsi_setup_transfer_ring(struct ipa3_ep_context *ep,
 	gsi_channel_props.ring_base_vaddr =
 		ipa3_ring_alloc(ipa3_ctx->pdev, gsi_channel_props.ring_len,
 			&dma_addr, mem_flag);
+	if (!gsi_channel_props.ring_base_vaddr) {
+		IPAERR("Failed to alloc GSI chan ring.\n");
+		result = -ENOMEM;
+		goto fail_get_gsi_ep_info;
+	}
 	gsi_channel_props.ring_base_addr = dma_addr;
 
 	/* copy mem info */
@@ -7149,8 +7183,9 @@ fail_alloc_channel:
 	dma_free_coherent(ipa3_ctx->pdev, ep->gsi_mem_info.chan_ring_len,
 			ep->gsi_mem_info.chan_ring_base_vaddr,
 			ep->gsi_mem_info.chan_ring_base_addr);
+	ep->gsi_mem_info.chan_ring_base_vaddr = NULL;
 fail_get_gsi_ep_info:
-	if (ep->gsi_evt_ring_hdl != ~0) {
+	if (ep->gsi_evt_ring_hdl != ~0 && ep->gsi_mem_info.evt_ring_base_vaddr) {
 		gsi_dealloc_evt_ring(ep->gsi_evt_ring_hdl);
 		ep->gsi_evt_ring_hdl = ~0;
 	}
@@ -7171,16 +7206,7 @@ static int ipa_gsi_setup_coal_def_channel(struct ipa_sys_connect_params *in,
 	result = ipa_gsi_setup_transfer_ring(ep, ring_size,
 		coal_ep->sys, GFP_ATOMIC);
 	if (result) {
-		if (ep->gsi_mem_info.evt_ring_base_vaddr)
-			dma_free_coherent(ipa3_ctx->pdev,
-					ep->gsi_mem_info.chan_ring_len,
-					ep->gsi_mem_info.chan_ring_base_vaddr,
-					ep->gsi_mem_info.chan_ring_base_addr);
-		IPAERR("Destroying WAN_COAL_CONS evt_ring");
-		if (ep->gsi_evt_ring_hdl != ~0) {
-			gsi_dealloc_evt_ring(ep->gsi_evt_ring_hdl);
-			ep->gsi_evt_ring_hdl = ~0;
-		}
+		ep->gsi_evt_ring_hdl = ~0;
 		IPAERR("Return with err: %d\n", result);
 		return result;
 	}
