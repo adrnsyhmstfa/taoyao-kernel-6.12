@@ -1658,9 +1658,9 @@ static void ipareg_parse_state_tx_wrapper_v4_5(
 		IPA_STATE_TX_WRAPPER_IPA_PROD_BRESP_EMPTY_SHFT,
 		IPA_STATE_TX_WRAPPER_IPA_PROD_BRESP_EMPTY_BMSK);
 
-	tx->ipa_prod_prod_bresp_toggle_idle = IPA_GETFIELD_FROM_REG(val,
-		IPA_STATE_TX_WRAPPER_IPA_PROD_BRESP_EMPTY_SHFT,
-		IPA_STATE_TX_WRAPPER_IPA_PROD_BRESP_EMPTY_BMSK);
+	tx->ipa_prod_prod_bresp_toggle_idle = IPA_GETFIELD_FROM_REG(val, /* COS17_R4_IPAHAL_REG_FIX */
+		IPA_STATE_TX_WRAPPER_IPA_PROD_BRESP_TOGGLE_IDLE_SHFT,
+		IPA_STATE_TX_WRAPPER_IPA_PROD_BRESP_TOGGLE_IDLE_BMSK);
 
 	tx->ipa_mbim_pkt_fms_idle = IPA_GETFIELD_FROM_REG(val,
 		IPA_STATE_TX_WRAPPER_IPA_MBIM_PKT_FMS_IDLE_SHFT,
@@ -1751,7 +1751,7 @@ static void ipareg_construct_qcncm(
 		IPA_QCNCM_MODE_VAL_SHFT,
 		IPA_QCNCM_MODE_VAL_BMSK);
 	IPA_SETFIELD_IN_REG(*val, qcncm->undefined,
-		0, IPA_QCNCM_MODE_VAL_BMSK);
+		0, IPA_QCNCM_UNDEFINED1_BMSK);
 }
 
 static void ipareg_parse_qcncm(
@@ -2511,7 +2511,7 @@ static void ipareg_construct_endp_init_aggr_n_v4_5(enum ipahal_reg_name reg,
 		IPA_ENDP_INIT_AGGR_n_AGGR_PKT_LIMIT_SHFT_V4_5;
 	pkt_limit = (ep_aggr->aggr_pkt_limit > max_pkt_limit) ?
 		max_pkt_limit : ep_aggr->aggr_pkt_limit;
-	IPA_SETFIELD_IN_REG(*val, ep_aggr->aggr_pkt_limit,
+	IPA_SETFIELD_IN_REG(*val, pkt_limit,
 		IPA_ENDP_INIT_AGGR_n_AGGR_PKT_LIMIT_SHFT_V4_5,
 		IPA_ENDP_INIT_AGGR_n_AGGR_PKT_LIMIT_BMSK_V4_5);
 
