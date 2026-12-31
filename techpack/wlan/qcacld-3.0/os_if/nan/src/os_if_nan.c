@@ -2539,6 +2539,8 @@ static void os_if_ndp_sch_update_ind_handler(struct wlan_objmgr_vdev *vdev,
 	const uint8_t *ifname;
 	QDF_STATUS status;
 	uint32_t data_len;
+	uint32_t num_ndp_instances;
+	uint32_t num_channels;
 	uint8_t ifname_len;
 	struct sk_buff *vendor_event;
 	struct nan_datapath_sch_update_event *sch_update = ind;
@@ -2553,7 +2555,14 @@ static void os_if_ndp_sch_update_ind_handler(struct wlan_objmgr_vdev *vdev,
 		return;
 	}
 
-	for (idx = 0; idx < sch_update->num_ndp_instances; idx++) {
+	num_ndp_instances = sch_update->num_ndp_instances;
+	if (num_ndp_instances > QDF_ARRAY_SIZE(sch_update->ndp_instances))
+		num_ndp_instances = QDF_ARRAY_SIZE(sch_update->ndp_instances);
+	num_channels = sch_update->num_channels;
+	if (num_channels > QDF_ARRAY_SIZE(sch_update->ch))
+		num_channels = QDF_ARRAY_SIZE(sch_update->ch);
+
+	for (idx = 0; idx < num_ndp_instances; idx++) {
 		status = ucfg_nan_get_peer_ndi_addr_by_id(vdev,
 						 sch_update->ndp_instances[idx],
 						 &peer_ndi_addr);
@@ -2562,7 +2571,7 @@ static void os_if_ndp_sch_update_ind_handler(struct wlan_objmgr_vdev *vdev,
 
 		os_if_ndp_update_peer_bw(vdev, &peer_ndi_addr,
 					 sch_update->ch,
-					 sch_update->num_channels);
+					 num_channels);
 	}
 
 	ifname = os_if_ndi_get_if_name(vdev);
