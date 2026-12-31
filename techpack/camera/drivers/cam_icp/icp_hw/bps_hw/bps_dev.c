@@ -125,7 +125,8 @@ static int cam_bps_component_bind(struct device *dev,
 	platform_set_drvdata(pdev, bps_dev_intf);
 	bps_dev->core_info = kzalloc(sizeof(struct cam_bps_device_core_info),
 					GFP_KERNEL);
-	if (!bps_dev->core_info) {
+	if (!bps_dev->core_info) { /* COS17_R10_W4_BPS_DEV_FIX */
+		platform_set_drvdata(pdev, NULL);
 		kfree(bps_dev);
 		kfree(bps_dev_intf);
 		return -ENOMEM;
@@ -136,6 +137,7 @@ static int cam_bps_component_bind(struct device *dev,
 		&pdev->dev);
 	if (!match_dev) {
 		CAM_ERR(CAM_ICP, "No bps hardware info");
+		platform_set_drvdata(pdev, NULL);
 		kfree(bps_dev->core_info);
 		kfree(bps_dev);
 		kfree(bps_dev_intf);
@@ -149,6 +151,7 @@ static int cam_bps_component_bind(struct device *dev,
 		bps_dev);
 	if (rc < 0) {
 		CAM_ERR(CAM_ICP, "failed to init_soc");
+		platform_set_drvdata(pdev, NULL);
 		kfree(bps_dev->core_info);
 		kfree(bps_dev);
 		kfree(bps_dev_intf);
@@ -185,11 +188,21 @@ static void cam_bps_component_unbind(struct device *dev,
 
 	CAM_DBG(CAM_ICP, "Unbinding component: %s", pdev->name);
 	bps_dev_intf = platform_get_drvdata(pdev);
+	if (!bps_dev_intf)
+		return;
 	bps_dev = bps_dev_intf->hw_priv;
+	if (!bps_dev) {
+		platform_set_drvdata(pdev, NULL);
+		kfree(bps_dev_intf);
+		return;
+	}
 	core_info = (struct cam_bps_device_core_info *)bps_dev->core_info;
-	cam_cpas_unregister_client(core_info->cpas_handle);
+	if (core_info)
+		cam_cpas_unregister_client(core_info->cpas_handle);
 	cam_bps_deinit_soc_resources(&bps_dev->soc_info);
 
+	mutex_destroy(&bps_dev->hw_mutex);
+	platform_set_drvdata(pdev, NULL);
 	kfree(bps_dev->core_info);
 	kfree(bps_dev);
 	kfree(bps_dev_intf);
