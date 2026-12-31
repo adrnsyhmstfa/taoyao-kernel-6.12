@@ -174,6 +174,14 @@ int create_pkt_cmd_sys_set_resource(
 			(struct hfi_resource_subcache_type *)
 			&(hfi_sc_info->rg_subcache_entries_flex[0]);
 
+		if (res_sc_info->num_entries > /* COS17_R6_VIDC_HFI_PKT_FIX */
+			(VIDC_IFACEQ_VAR_SMALL_PKT_SIZE - pkt->size) /
+			sizeof(struct hfi_resource_subcache_type)) {
+			d_vpr_e("Too many subcache entries: %u\n",
+				res_sc_info->num_entries);
+			rc = -EINVAL;
+			break;
+		}
 		pkt->resource_type = HFI_RESOURCE_SYSCACHE;
 		hfi_sc_info->num_entries = res_sc_info->num_entries;
 
@@ -254,7 +262,7 @@ int create_pkt_cmd_sys_ubwc_config(
 	int rc = 0;
 	struct hfi_cmd_sys_set_ubwc_config_packet_type *hfi;
 
-	if (!pkt)
+	if (!pkt || !ubwc_config)
 		return -EINVAL;
 
 	pkt->size = sizeof(struct hfi_cmd_sys_set_property_packet) +
@@ -473,7 +481,7 @@ int create_pkt_cmd_session_etb_decoder(
 {
 	int rc = 0;
 
-	if (!pkt)
+	if (!pkt || !input_frame)
 		return -EINVAL;
 
 	pkt->size =
@@ -509,7 +517,7 @@ int create_pkt_cmd_session_etb_encoder(
 {
 	int rc = 0;
 
-	if (!pkt)
+	if (!pkt || !input_frame)
 		return -EINVAL;
 
 	pkt->size = sizeof(struct
@@ -626,7 +634,9 @@ int create_pkt_cmd_session_set_property(
 		u32 sid,
 		u32 ptype, void *pdata, u32 size)
 {
-	if (!pkt)
+	if (!pkt || (size && !pdata) ||
+		size > VIDC_IFACEQ_VAR_LARGE_PKT_SIZE -
+		sizeof(struct hfi_cmd_session_set_property_packet))
 		return -EINVAL;
 
 	pkt->size = sizeof(struct hfi_cmd_session_set_property_packet);
