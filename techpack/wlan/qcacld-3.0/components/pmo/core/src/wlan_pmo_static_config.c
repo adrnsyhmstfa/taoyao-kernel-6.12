@@ -333,8 +333,9 @@ void pmo_register_wow_default_patterns(struct wlan_objmgr_vdev *vdev)
 
 	vdev_ctx = pmo_vdev_get_priv(vdev);
 
+	/* COS17_R7_W5_PMO_STATIC_CFG_FIX */
 	vdev_id = pmo_vdev_get_id(vdev);
-	if (vdev_id > WLAN_UMAC_PSOC_MAX_VDEVS) {
+	if (vdev_id >= WLAN_UMAC_PSOC_MAX_VDEVS) {
 		pmo_err("Invalid vdev id %d", vdev_id);
 		return;
 	}
