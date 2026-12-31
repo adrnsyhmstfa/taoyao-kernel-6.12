@@ -2136,10 +2136,12 @@ static int wma_antenna_isolation_event_handler(void *handle,
 	if (!pisolation)
 		return 0;
 
+	/* COS17_R7_W4_WMA_MAIN_FIX */
 	param_buf =
 		(WMI_COEX_REPORT_ANTENNA_ISOLATION_EVENTID_param_tlvs *)param;
-	if (!param_buf) {
+	if (!param_buf || !param_buf->fixed_param) {
 		wma_err("Invalid isolation event");
+		qdf_mem_free(pisolation);
 		return -EINVAL;
 	}
 	event = param_buf->fixed_param;
@@ -2527,10 +2529,10 @@ static int wma_legacy_service_ready_event_handler(uint32_t event_id,
  *                               send it to userspace
  * @wmi_event:  Cal failure event data
  */
-static void wma_process_cal_fail_info(uint8_t *wmi_event)
+static void wma_process_cal_fail_info(
+	WMI_DEBUG_MESG_FLUSH_COMPLETE_EVENTID_param_tlvs *param_buf)
 {
 	struct mac_context *mac = cds_get_context(QDF_MODULE_ID_PE);
-	uint8_t *buf_ptr;
 	wmi_debug_mesg_fw_cal_failure_param *cal_failure_event;
 
 	if (!mac) {
@@ -2543,15 +2545,9 @@ static void wma_process_cal_fail_info(uint8_t *wmi_event)
 		return;
 	}
 
-	buf_ptr = wmi_event;
-	buf_ptr = buf_ptr + sizeof(wmi_debug_mesg_flush_complete_fixed_param) +
-		  WMI_TLV_HDR_SIZE +
-		  sizeof(wmi_debug_mesg_fw_data_stall_param) + WMI_TLV_HDR_SIZE;
-
-	cal_failure_event = (wmi_debug_mesg_fw_cal_failure_param *)buf_ptr;
-
-	if (((cal_failure_event->tlv_header & 0xFFFF0000) >> 16 ==
-			WMITLV_TAG_STRUC_wmi_debug_mesg_fw_cal_failure_param)) {
+	if (param_buf && param_buf->num_cal_failure &&
+	    param_buf->cal_failure) {
+		cal_failure_event = param_buf->cal_failure;
 		/**
 		 * Log calibration failure information received from FW
 		 */
@@ -2567,7 +2563,8 @@ static void wma_process_cal_fail_info(uint8_t *wmi_event)
 	}
 }
 #else
-static inline void wma_process_cal_fail_info(uint8_t *wmi_event)
+static inline void wma_process_cal_fail_info(
+	WMI_DEBUG_MESG_FLUSH_COMPLETE_EVENTID_param_tlvs *param_buf)
 {
 }
 #endif
@@ -2590,11 +2587,10 @@ static int wma_flush_complete_evt_handler(void *handle,
 	wmi_debug_mesg_flush_complete_fixed_param *wmi_event;
 	wmi_debug_mesg_fw_data_stall_param *data_stall_event;
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
-	uint8_t *buf_ptr;
 	uint32_t reason_code;
 
 	param_buf = (WMI_DEBUG_MESG_FLUSH_COMPLETE_EVENTID_param_tlvs *) event;
-	if (!param_buf) {
+	if (!param_buf || !param_buf->fixed_param) {
 		wma_err("Invalid log flush complete event buffer");
 		return QDF_STATUS_E_FAILURE;
 	}
@@ -2603,18 +2599,9 @@ static int wma_flush_complete_evt_handler(void *handle,
 	reason_code = wmi_event->reserved0;
 	wma_debug("Received reason code %d from FW", reason_code);
 
-	if (reason_code == WMI_DIAG_TRIGGER_DATA_STALL) {
-		buf_ptr = (uint8_t *)wmi_event;
-		buf_ptr = buf_ptr +
-			  sizeof(wmi_debug_mesg_flush_complete_fixed_param) +
-			  WMI_TLV_HDR_SIZE;
-		data_stall_event =
-				(wmi_debug_mesg_fw_data_stall_param *)buf_ptr;
-	}
-
 	if (reason_code == WMI_DIAG_TRIGGER_DATA_STALL &&
-	    ((data_stall_event->tlv_header & 0xFFFF0000) >> 16 ==
-	      WMITLV_TAG_STRUC_wmi_debug_mesg_fw_data_stall_param)) {
+	    param_buf->num_data_stall && param_buf->data_stall) {
+		data_stall_event = param_buf->data_stall;
 		/**
 		 * Log data stall info received from FW:
 		 *
@@ -2654,7 +2641,9 @@ static int wma_flush_complete_evt_handler(void *handle,
 			  data_stall_event->reason_code2,
 			  data_stall_event->recovery_type);
 
-		cdp_post_data_stall_event(soc,
+		if (soc)
+			cdp_post_data_stall_event(
+					soc,
 					DATA_STALL_LOG_INDICATOR_FIRMWARE,
 					data_stall_event->data_stall_type,
 					OL_TXRX_PDEV_ID,
@@ -2663,7 +2652,7 @@ static int wma_flush_complete_evt_handler(void *handle,
 	}
 
 	if (reason_code == WMI_DIAG_TRIGGER_CAL_FAILURE) {
-		wma_process_cal_fail_info((uint8_t *)wmi_event);
+		wma_process_cal_fail_info(param_buf);
 		return QDF_STATUS_SUCCESS;
 	}
 
@@ -4463,7 +4452,7 @@ static int wma_pdev_set_hw_mode_resp_evt_handler(void *handle,
 	}
 
 	param_buf = (WMI_PDEV_SET_HW_MODE_RESP_EVENTID_param_tlvs *) event;
-	if (!param_buf) {
+	if (!param_buf || !param_buf->fixed_param) {
 		wma_err("Invalid WMI_PDEV_SET_HW_MODE_RESP_EVENTID event");
 		/* Need to send response back to upper layer to free
 		 * active command list
@@ -4478,7 +4467,9 @@ static int wma_pdev_set_hw_mode_resp_evt_handler(void *handle,
 
 	wmi_event = param_buf->fixed_param;
 	if (wmi_event->num_vdev_mac_entries >
-	    param_buf->num_wmi_pdev_set_hw_mode_response_vdev_mac_mapping) {
+	    param_buf->num_wmi_pdev_set_hw_mode_response_vdev_mac_mapping ||
+	    (wmi_event->num_vdev_mac_entries &&
+	     !param_buf->wmi_pdev_set_hw_mode_response_vdev_mac_mapping)) {
 		wma_err("Invalid num_vdev_mac_entries: %d",
 			wmi_event->num_vdev_mac_entries);
 		goto fail;
@@ -4680,7 +4671,7 @@ static int wma_pdev_hw_mode_transition_evt_handler(void *handle,
 	}
 
 	param_buf = (WMI_PDEV_HW_MODE_TRANSITION_EVENTID_param_tlvs *) event;
-	if (!param_buf) {
+	if (!param_buf || !param_buf->fixed_param) {
 		/* This is an async event. So, not sending any event to LIM */
 		wma_err("Invalid WMI_PDEV_HW_MODE_TRANSITION_EVENTID event");
 		return QDF_STATUS_E_FAILURE;
@@ -4701,7 +4692,8 @@ static int wma_pdev_hw_mode_transition_evt_handler(void *handle,
 	vdev_mac_entry =
 		param_buf->wmi_pdev_set_hw_mode_response_vdev_mac_mapping;
 	if (wmi_event->num_vdev_mac_entries >
-	    param_buf->num_wmi_pdev_set_hw_mode_response_vdev_mac_mapping) {
+	    param_buf->num_wmi_pdev_set_hw_mode_response_vdev_mac_mapping ||
+	    (wmi_event->num_vdev_mac_entries && !vdev_mac_entry)) {
 		wma_err("Invalid num_vdev_mac_entries: %d",
 			wmi_event->num_vdev_mac_entries);
 		qdf_mem_free(hw_mode_trans_ind);
@@ -4782,7 +4774,7 @@ static int wma_pdev_set_dual_mode_config_resp_evt_handler(void *handle,
 
 	param_buf = (WMI_PDEV_SET_MAC_CONFIG_RESP_EVENTID_param_tlvs *)
 		event;
-	if (!param_buf) {
+	if (!param_buf || !param_buf->fixed_param) {
 		wma_err("Invalid event");
 		goto fail;
 	}
@@ -7109,8 +7101,10 @@ int wma_rx_service_ready_event(void *handle, uint8_t *cmd_param_info,
 	 */
 	wma_init_scan_fw_mode_config(wma_handle->psoc, 0, 0);
 
-	qdf_mem_copy(&wma_handle->reg_cap, param_buf->hal_reg_capabilities,
-				 sizeof(HAL_REG_CAPABILITIES));
+	if (param_buf->hal_reg_capabilities)
+		qdf_mem_copy(&wma_handle->reg_cap,
+			     param_buf->hal_reg_capabilities,
+			     sizeof(HAL_REG_CAPABILITIES));
 
 	wma_handle->vht_supp_mcs = ev->vht_supp_mcs;
 
@@ -8061,6 +8055,10 @@ int wma_rx_ready_event(void *handle, uint8_t *cmd_param_info,
 		wma_send_feature_set_cmd(wma_handle);
 
 	ev = param_buf->fixed_param;
+	if (!ev) {
+		wma_err("Invalid WMI_READY_EVENTID fixed param");
+		return -EINVAL;
+	}
 	/* Indicate to the waiting thread that the ready
 	 * event was received
 	 */
