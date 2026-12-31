@@ -6,6 +6,7 @@
 #include <linux/err.h>
 #include <linux/ipc_logging.h>
 #include <linux/kernel.h>
+#include <linux/limits.h> /* COS17_R12_W5_RPMH_FIX */
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
@@ -642,7 +643,8 @@ static void rpmh_regulator_req(struct rpmh_vreg *vreg,
 			first = false;
 			if (aggr_vreg->regulator_type
 				== RPMH_REGULATOR_TYPE_ARC
-			    && i == RPMH_REGULATOR_REG_ARC_LEVEL)
+			    && i == RPMH_REGULATOR_REG_ARC_LEVEL
+			    && current_req->reg[i] < ARRAY_SIZE(aggr_vreg->level))
 				pos += scnprintf(buf + pos, buflen - pos,
 					" (vlvl=%u)",
 					aggr_vreg->level[current_req->reg[i]]);
@@ -658,14 +660,15 @@ static void rpmh_regulator_req(struct rpmh_vreg *vreg,
 		if (valid & BIT(i)) {
 			pos += scnprintf(buf + pos, buflen - pos, "%s%s=%u",
 					(first ? "" : ", "), param_name[i],
-					current_req->reg[i]);
+					prev_req->reg[i]);
 			first = false;
 			if (aggr_vreg->regulator_type
 				== RPMH_REGULATOR_TYPE_ARC
-			    && i == RPMH_REGULATOR_REG_ARC_LEVEL)
+			    && i == RPMH_REGULATOR_REG_ARC_LEVEL
+			    && prev_req->reg[i] < ARRAY_SIZE(aggr_vreg->level))
 				pos += scnprintf(buf + pos, buflen - pos,
 					" (vlvl=%u)",
-					aggr_vreg->level[current_req->reg[i]]);
+					aggr_vreg->level[prev_req->reg[i]]);
 		}
 	}
 
@@ -742,6 +745,8 @@ static void rpmh_regulator_aggregate_requests(struct rpmh_aggr_vreg *aggr_vreg,
 	int i, j, max_reg_index;
 
 	max_reg_index = rpmh_regulator_get_max_reg_index(aggr_vreg);
+	if (max_reg_index < 0)
+		return;
 	/*
 	 * Perform max aggregration of each register value across all regulators
 	 * which use this RPMh resource.
@@ -853,6 +858,8 @@ rpmh_regulator_send_aggregate_requests(struct rpmh_vreg *vreg)
 	u32 sent_mask;
 
 	max_reg_index = rpmh_regulator_get_max_reg_index(aggr_vreg);
+	if (max_reg_index < 0)
+		return max_reg_index;
 
 	rpmh_regulator_aggregate_requests(aggr_vreg, &req_active, &req_sleep);
 
@@ -1205,8 +1212,14 @@ static int rpmh_regulator_vrm_set_voltage(struct regulator_dev *rdev,
 	int mv;
 	int rc = 0;
 
-	mv = DIV_ROUND_UP(min_uv, 1000);
-	if (mv * 1000 > max_uv) {
+	if (min_uv < 0 || min_uv > max_uv) {
+		vreg_err(vreg, "invalid voltage range %d-%d uV\n",
+			min_uv, max_uv);
+		return -EINVAL;
+	}
+
+	mv = DIV_ROUND_UP((u32)min_uv, 1000U);
+	if (mv > INT_MAX / 1000 || mv * 1000 > max_uv) {
 		vreg_err(vreg, "no set points available in range %d-%d uV\n",
 			min_uv, max_uv);
 		return -EINVAL;
@@ -1217,7 +1230,7 @@ static int rpmh_regulator_vrm_set_voltage(struct regulator_dev *rdev,
 	prev_voltage
 	     = rpmh_regulator_set_reg(vreg, RPMH_REGULATOR_REG_VRM_VOLTAGE, mv);
 	rpmh_regulator_check_param_max(vreg->aggr_vreg,
-				RPMH_REGULATOR_REG_VRM_VOLTAGE, max_uv);
+				RPMH_REGULATOR_REG_VRM_VOLTAGE, max_uv / 1000);
 
 	rc = rpmh_regulator_send_aggregate_requests(vreg);
 	if (rc) {
@@ -1672,6 +1685,9 @@ static int rpmh_regulator_parse_vrm_modes(struct rpmh_aggr_vreg *aggr_vreg)
 	if (!of_find_property(node, prop, &len))
 		return 0;
 
+	if (len < (int)sizeof(u32))
+		return 0;
+
 	len /= sizeof(u32);
 	aggr_vreg->mode = devm_kcalloc(aggr_vreg->dev, len,
 					sizeof(*aggr_vreg->mode), GFP_KERNEL);
@@ -1790,6 +1806,7 @@ static int rpmh_regulator_allocate_vreg(struct rpmh_aggr_vreg *aggr_vreg)
 		if (rc) {
 			aggr_vreg_err(aggr_vreg, "could not read regulator-name property, rc=%d\n",
 				rc);
+			of_node_put(node);
 			return rc;
 		}
 
@@ -2075,7 +2092,7 @@ static int rpmh_regulator_init_vreg(struct rpmh_vreg *vreg)
 		return rc;
 	} else if (!(set & RPMH_REGULATOR_SET_ALL)) {
 		vreg_err(vreg, "qcom,set=%u property is invalid\n", set);
-		return rc;
+		return -EINVAL;
 	}
 
 	vreg->set_active = !!(set & RPMH_REGULATOR_SET_ACTIVE);
