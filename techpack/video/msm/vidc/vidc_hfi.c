@@ -23,8 +23,9 @@ struct hfi_device *vidc_hfi_initialize(enum msm_vidc_hfi_type hfi_type,
 	case VIDC_HFI_VENUS:
 		rc = venus_hfi_initialize(hdev, device_id, res, callback);
 		break;
-	default:
+	default: /* COS17_R6_VIDC_HFI_INIT_FIX */
 		d_vpr_e("Unsupported host-firmware interface\n");
+		rc = -EINVAL;
 		goto err_hfi_init;
 	}
 
