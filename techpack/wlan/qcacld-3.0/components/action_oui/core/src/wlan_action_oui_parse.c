@@ -856,9 +856,10 @@ check_for_vendor_oui_data(struct action_oui_extension *extension,
 	if (data_len < extension->data_length)
 		return false;
 
+	/* COS17_R7_W6_ACTION_OUI_PARSE_FIX */
 	data = &oui_ptr[2 + extension->oui_length];
 	for (i = 0, j = 0;
-	     (i < data_len && j < extension->data_mask_length);
+	     (i < extension->data_length && j < extension->data_mask_length);
 	     i++) {
 		if ((extension->data_mask[j] & data_mask) &&
 		    !(extension->data[i] == data[i]))
@@ -918,6 +919,8 @@ check_for_vendor_ap_capabilities(struct action_oui_extension *extension,
 	uint8_t nss_mask;
 
 	if (extension->info_mask & ACTION_OUI_INFO_AP_CAPABILITY_NSS) {
+		if (!attr->nss || attr->nss > 8)
+			return false;
 		nss_mask = 1 << (attr->nss - 1);
 		if (!((*extension->capability &
 		    ACTION_OUI_CAPABILITY_NSS_MASK) &
