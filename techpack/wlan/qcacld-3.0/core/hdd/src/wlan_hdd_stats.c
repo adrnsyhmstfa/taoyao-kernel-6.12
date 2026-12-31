@@ -7129,6 +7129,12 @@ static uint32_t hdd_get_rate_flags_ht(uint32_t rate,
 	struct index_data_rate_type *mcs_rate;
 	uint32_t flags = 0;
 
+	if (mcs >= QDF_ARRAY_SIZE(supported_mcs_rate_nss1)) {
+		hdd_err("invalid params rate %d nss %d mcs %d",
+			rate, nss, mcs);
+		return 0;
+	}
+
 	mcs_rate = (struct index_data_rate_type *)
 		((nss == 1) ? &supported_mcs_rate_nss1 :
 		 &supported_mcs_rate_nss2);
@@ -7171,6 +7177,12 @@ static uint32_t hdd_get_rate_flags_vht(uint32_t rate,
 	if (mcs >= ARRAY_SIZE(supported_vht_mcs_rate_nss1)) {
 		hdd_err("Invalid mcs index %d", mcs);
 		return flags;
+	}
+
+	if (mcs >= QDF_ARRAY_SIZE(supported_vht_mcs_rate_nss1)) {
+		hdd_err("invalid params rate %d nss %d mcs %d",
+			rate, nss, mcs);
+		return 0;
 	}
 
 	mcs_rate = (struct index_vht_data_rate_type *)
@@ -7774,7 +7786,7 @@ bool hdd_report_max_rate(struct wlan_hdd_link_info *link_info,
 {
 	uint8_t i, j, rssidx = 0;
 	uint16_t max_rate = 0;
-	uint32_t vht_mcs_map;
+	uint32_t vht_mcs_map = 0;
 	bool is_vht20_mcs9 = false;
 	uint16_t he_mcs_12_13_map = 0;
 	uint16_t current_rate = 0;
@@ -10008,6 +10020,9 @@ int wlan_hdd_get_rcpi(struct hdd_adapter *adapter,
 
 	hdd_enter();
 
+	if (!rcpi_value)
+		return -EINVAL;
+
 	/* initialize the rcpi value to zero, useful in error cases */
 	*rcpi_value = 0;
 
@@ -10849,6 +10864,9 @@ static void hdd_lost_link_cp_stats_info_cb(void *stats_ev)
 	struct qdf_mac_addr *mac_addr;
 
 	if (wlan_hdd_validate_context(hdd_ctx))
+		return;
+
+	if (!ev || !ev->vdev_summary_stats)
 		return;
 
 	for (i = 0; i < ev->num_summary_stats; i++) {
