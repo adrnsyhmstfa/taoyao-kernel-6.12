@@ -1556,8 +1556,15 @@ QDF_STATUS sme_set_plm_request(mac_handle_t mac_handle,
 
 	*body = *req;
 
+	/* COS17_R7_W4_SME_API_FIX */
 	if (!body->enable)
 		goto send_plm_start;
+	if (body->plm_num_ch > CFG_VALID_CHANNEL_LIST_LEN) {
+		sme_err("Invalid plm_num_ch %u", body->plm_num_ch);
+		sme_release_global_lock(&mac->sme);
+		qdf_mem_free(body);
+		return QDF_STATUS_E_INVAL;
+	}
 	/* validating channel numbers */
 	for (count = 0; count < body->plm_num_ch; count++) {
 		ch_freq = body->plm_ch_freq_list[count];
@@ -1588,9 +1595,10 @@ QDF_STATUS sme_set_plm_request(mac_handle_t mac_handle,
 	} /* End of for () */
 
 	/* Copying back the valid channel list to plm struct */
-	qdf_mem_zero(body->plm_ch_freq_list, body->plm_num_ch);
+	qdf_mem_zero(body->plm_ch_freq_list, sizeof(body->plm_ch_freq_list));
 	if (valid_count)
-		qdf_mem_copy(body->plm_ch_freq_list, ch_freq_list, valid_count);
+		qdf_mem_copy(body->plm_ch_freq_list, ch_freq_list,
+			     valid_count * sizeof(ch_freq_list[0]));
 	/* All are invalid channels, FW need to send the PLM
 	 *  report with "incapable" bit set.
 	 */
@@ -5774,6 +5782,11 @@ static QDF_STATUS sme_prepare_mgmt_tx(mac_handle_t mac_handle,
 
 	sme_debug("prepares auth frame");
 
+	if ((!buf && len) || len > (0xFFFFU - sizeof(*msg))) {
+		sme_err("Invalid mgmt tx buf or len %u", len);
+		return QDF_STATUS_E_INVAL;
+	}
+
 	msg_len = sizeof(*msg) + len;
 	msg = qdf_mem_malloc(msg_len);
 	if (!msg) {
@@ -5783,13 +5796,16 @@ static QDF_STATUS sme_prepare_mgmt_tx(mac_handle_t mac_handle,
 		msg->msg_len = msg_len;
 		msg->vdev_id = vdev_id;
 		msg->data = (uint8_t *)msg + sizeof(*msg);
-		qdf_mem_copy(msg->data, buf, len);
+		if (len)
+			qdf_mem_copy(msg->data, buf, len);
 
 		sch_msg.type = eWNI_SME_SEND_MGMT_FRAME_TX;
 		sch_msg.bodyptr = msg;
 		status = scheduler_post_message(QDF_MODULE_ID_SME,
 						QDF_MODULE_ID_PE,
 						QDF_MODULE_ID_PE, &sch_msg);
+		if (QDF_IS_STATUS_ERROR(status))
+			qdf_mem_free(msg);
 	}
 	return status;
 }
@@ -7367,6 +7383,11 @@ uint32_t sme_get_current_roam_state(mac_handle_t mac_handle, uint8_t sessionId)
 {
 	struct mac_context *mac = MAC_CONTEXT(mac_handle);
 
+	if (sessionId >= WLAN_MAX_VDEVS) {
+		sme_err("Invalid sme session id: %d", sessionId);
+		return 0;
+	}
+
 	return mac->roam.curState[sessionId];
 }
 
@@ -7382,6 +7403,11 @@ uint32_t sme_get_current_roam_sub_state(mac_handle_t mac_handle,
 					uint8_t sessionId)
 {
 	struct mac_context *mac = MAC_CONTEXT(mac_handle);
+
+	if (sessionId >= WLAN_MAX_VDEVS) {
+		sme_err("Invalid sme session id: %d", sessionId);
+		return 0;
+	}
 
 	return mac->roam.curSubState[sessionId];
 }
@@ -13996,8 +14022,9 @@ void sme_clear_sae_single_pmk_info(struct wlan_objmgr_psoc *psoc,
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
 		return;
 	}
-	qdf_mem_copy(&pmk_to_del.pmk, pmksa->pmk, pmksa->pmk_len);
-	pmk_to_del.pmk_len = pmksa->pmk_len;
+	pmk_to_del.pmk_len = QDF_MIN(pmksa->pmk_len,
+				     (uint8_t)sizeof(pmk_to_del.pmk));
+	qdf_mem_copy(&pmk_to_del.pmk, pmksa->pmk, pmk_to_del.pmk_len);
 	csr_clear_sae_single_pmk(psoc, session_id, &pmk_to_del);
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_SME_ID);
 }
@@ -14030,7 +14057,9 @@ QDF_STATUS sme_set_del_pmkid_cache(struct wlan_objmgr_psoc *psoc,
 				&pmk_cache->bssid);
 	} else {
 		pmk_cache->cat_flag = WMI_PMK_CACHE_CAT_FLAG_SSID_CACHE_ID;
-		pmk_cache->ssid.length = pmk_cache_info->ssid_len;
+		pmk_cache->ssid.length =
+			QDF_MIN(pmk_cache_info->ssid_len,
+				(uint8_t)sizeof(pmk_cache->ssid.ssid));
 		qdf_mem_copy(pmk_cache->ssid.ssid,
 			     pmk_cache_info->ssid,
 			     pmk_cache->ssid.length);
@@ -14047,7 +14076,9 @@ QDF_STATUS sme_set_del_pmkid_cache(struct wlan_objmgr_psoc *psoc,
 	qdf_mem_copy(pmk_cache->pmkid, pmk_cache_info->pmkid,
 		     PMKID_LEN);
 
-	pmk_cache->pmk_len = pmk_cache_info->pmk_len;
+	pmk_cache->pmk_len =
+		(uint32_t)QDF_MIN((size_t)pmk_cache_info->pmk_len,
+				  sizeof(pmk_cache->pmk));
 	qdf_mem_copy(pmk_cache->pmk, pmk_cache_info->pmk,
 		     pmk_cache->pmk_len);
 
