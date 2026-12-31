@@ -542,9 +542,11 @@ int msm_comm_ctrl_init(struct msm_vidc_inst *inst,
 
 	ret_val = v4l2_ctrl_handler_init(&inst->ctrl_handler, num_ctrls);
 
-	if (ret_val) {
+	if (ret_val) { /* COS17_R6_VIDC_COMMON_FIX */
 		s_vpr_e(inst->sid, "Control handler init failed, %d\n",
 				inst->ctrl_handler.error);
+		kfree(inst->ctrls);
+		inst->ctrls = NULL;
 		return ret_val;
 	}
 
@@ -591,6 +593,9 @@ int msm_comm_ctrl_init(struct msm_vidc_inst *inst,
 		if (!ctrl) {
 			s_vpr_e(inst->sid, "%s: invalid ctrl %s\n", __func__,
 				 drv_ctrls[idx].name);
+			v4l2_ctrl_handler_free(&inst->ctrl_handler);
+			kfree(inst->ctrls);
+			inst->ctrls = NULL;
 			return -EINVAL;
 		}
 
@@ -599,6 +604,9 @@ int msm_comm_ctrl_init(struct msm_vidc_inst *inst,
 			s_vpr_e(inst->sid,
 				"Error adding ctrl (%s) to ctrl handle, %d\n",
 				drv_ctrls[idx].name, inst->ctrl_handler.error);
+			v4l2_ctrl_handler_free(&inst->ctrl_handler);
+			kfree(inst->ctrls);
+			inst->ctrls = NULL;
 			return ret_val;
 		}
 
@@ -619,6 +627,8 @@ int msm_comm_ctrl_deinit(struct msm_vidc_inst *inst)
 	}
 
 	kfree(inst->ctrls);
+	inst->ctrls = NULL;
+	inst->num_ctrls = 0;
 	v4l2_ctrl_handler_free(&inst->ctrl_handler);
 
 	return 0;
@@ -2280,14 +2290,14 @@ void msm_comm_session_clean(struct msm_vidc_inst *inst)
 		d_vpr_e("%s: invalid params %pK\n", __func__, inst);
 		return;
 	}
+	hdev = inst->core->device;
+	mutex_lock(&inst->lock);
 	if (!inst->session) {
 		s_vpr_h(inst->sid, "%s: inst %pK session already cleaned\n",
 			__func__, inst);
+		mutex_unlock(&inst->lock);
 		return;
 	}
-
-	hdev = inst->core->device;
-	mutex_lock(&inst->lock);
 	s_vpr_h(inst->sid, "%s: inst %pK\n", __func__, inst);
 	rc = call_hfi_op(hdev, session_clean,
 			(void *)inst->session);
@@ -2820,6 +2830,8 @@ static bool is_core_turbo(struct msm_vidc_core *core, unsigned long freq)
 	u32 max_freq = 0;
 
 	allowed_clks_tbl = core->resources.allowed_clks_tbl;
+	if (!allowed_clks_tbl || !core->resources.allowed_clks_tbl_size)
+		return false;
 	for (i = 0; i < core->resources.allowed_clks_tbl_size; i++) {
 		if (max_freq < allowed_clks_tbl[i].clock_rate)
 			max_freq = allowed_clks_tbl[i].clock_rate;
@@ -2944,34 +2956,46 @@ static void handle_thermal_event(struct msm_vidc_core *core)
 		d_vpr_e("%s: invalid params %pK\n", __func__, core);
 		return;
 	}
-	mutex_lock(&core->lock);
-	list_for_each_entry(inst, &core->instances, list) {
-		if (!inst->session)
-			continue;
+	while (true) {
+		struct msm_vidc_inst *target = NULL;
 
+		mutex_lock(&core->lock);
+		list_for_each_entry(inst, &core->instances, list) {
+			if (!inst->session ||
+				inst->state == MSM_VIDC_CORE_INVALID)
+				continue;
+			if (kref_get_unless_zero(&inst->kref)) {
+				target = inst;
+				break;
+			}
+		}
 		mutex_unlock(&core->lock);
-		if (inst->state >= MSM_VIDC_OPEN_DONE &&
-			inst->state < MSM_VIDC_CLOSE_DONE) {
-			s_vpr_e(inst->sid, "%s: abort inst %pK\n",
-				__func__, inst);
-			rc = msm_comm_session_abort(inst);
+		if (!target)
+			break;
+
+		if (target->state >= MSM_VIDC_OPEN_DONE &&
+			target->state < MSM_VIDC_CLOSE_DONE) {
+			s_vpr_e(target->sid, "%s: abort inst %pK\n",
+				__func__, target);
+			rc = msm_comm_session_abort(target);
 			if (rc) {
-				s_vpr_e(inst->sid,
+				s_vpr_e(target->sid,
 					"%s: session_abort failed rc: %d\n",
 					__func__, rc);
+				put_inst(target);
 				goto err_sess_abort;
 			}
-			change_inst_state(inst, MSM_VIDC_CORE_INVALID);
-			s_vpr_e(inst->sid, "%s: Send sys error for inst %pK\n",
-				__func__, inst);
-			msm_vidc_queue_v4l2_event(inst,
+			change_inst_state(target, MSM_VIDC_CORE_INVALID);
+			s_vpr_e(target->sid, "%s: Send sys error for inst %pK\n",
+				__func__, target);
+			msm_vidc_queue_v4l2_event(target,
 					V4L2_EVENT_MSM_VIDC_SYS_ERROR);
 		} else {
-			msm_comm_generate_session_error(inst);
+			msm_comm_generate_session_error(target);
+			change_inst_state(target, MSM_VIDC_CORE_INVALID);
 		}
-		mutex_lock(&core->lock);
+		put_inst(target);
 	}
-	mutex_unlock(&core->lock);
 	return;
 
 err_sess_abort:
@@ -3888,10 +3912,12 @@ static int set_dpb_only_buffers(struct msm_vidc_inst *inst,
 		rc = msm_comm_smem_alloc(inst,
 			f->fmt.pix_mp.plane_fmt[1].sizeimage, 1, smem_flags,
 			buffer_type, 0, &inst->dpb_extra_binfo->smem);
-		if (rc) {
+		if (rc) { /* COS17_VIDC_COMMON_DPB_RECON_FIX */
 			s_vpr_e(inst->sid,
 				"Failed to allocate output memory\n");
-			goto err_no_mem;
+			kfree(inst->dpb_extra_binfo);
+			inst->dpb_extra_binfo = NULL;
+			goto fail_kzalloc;
 		}
 	}
 
@@ -3928,10 +3954,12 @@ static int set_dpb_only_buffers(struct msm_vidc_inst *inst,
 				buffer_info.num_buffers = 1;
 				buffer_info.align_device_addr =
 					binfo->smem.device_addr;
-				buffer_info.extradata_addr =
-				inst->dpb_extra_binfo->smem.device_addr;
-				buffer_info.extradata_size =
-					inst->dpb_extra_binfo->smem.size;
+				if (inst->dpb_extra_binfo) {
+					buffer_info.extradata_addr =
+						inst->dpb_extra_binfo->smem.device_addr;
+					buffer_info.extradata_size =
+						inst->dpb_extra_binfo->smem.size;
+				}
 				rc = call_hfi_op(hdev, session_set_buffers,
 					(void *) inst->session, &buffer_info);
 				if (rc) {
@@ -4298,6 +4326,11 @@ int msm_vidc_send_pending_eos_buffers(struct msm_vidc_inst *inst)
 
 		rc = call_hfi_op(hdev, session_etb, inst->session,
 				&data);
+		if (rc) {
+			s_vpr_e(inst->sid, "Failed queueing EOS buffer: %d\n",
+				rc);
+			break;
+		}
 		binfo->is_queued = 1;
 	}
 	mutex_unlock(&inst->eosbufs.lock);
@@ -4376,10 +4409,25 @@ int msm_vidc_comm_cmd(void *instance, union msm_v4l2_cmd *cmd)
 
 		rc = msm_vidc_send_pending_eos_buffers(inst);
 		if (rc) {
+			struct eos_buf *cur, *tmp;
+			bool removed = false;
+
 			s_vpr_e(inst->sid,
 				"Failed pending_eos_buffers sending\n");
-			list_del(&binfo->list);
-			kfree(binfo);
+			mutex_lock(&inst->eosbufs.lock);
+			list_for_each_entry_safe(cur, tmp,
+					&inst->eosbufs.list, list) {
+				if (cur == binfo && !cur->is_queued) {
+					list_del(&cur->list);
+					removed = true;
+					break;
+				}
+			}
+			mutex_unlock(&inst->eosbufs.lock);
+			if (removed) {
+				msm_comm_smem_free(inst, &binfo->smem);
+				kfree(binfo);
+			}
 			break;
 		}
 		break;
@@ -4620,19 +4668,23 @@ static int msm_comm_qbuf_superframe_to_hfi(struct msm_vidc_inst *inst,
 
 	ctrl = get_ctrl(inst, V4L2_CID_MPEG_VIDC_SUPERFRAME);
 	superframe_count = ctrl->val;
-	if (superframe_count > VIDC_SUPERFRAME_MAX) {
+	if (!superframe_count || superframe_count > VIDC_SUPERFRAME_MAX) {
 		s_vpr_e(inst->sid, "%s: wrong superframe count %d, max %d\n",
 			__func__, superframe_count, VIDC_SUPERFRAME_MAX);
 		return -EINVAL;
 	}
 
+	if (!(inst->clk_data.frame_rate >> 16)) {
+		s_vpr_e(inst->sid, "%s: invalid frame rate\n", __func__);
+		return -EINVAL;
+	}
 	ts_delta_us = 1000000 / (inst->clk_data.frame_rate >> 16);
 	f = &inst->fmts[INPUT_PORT].v4l2_fmt;
 	hfi_fmt = msm_comm_convert_color_fmt(f->fmt.pix_mp.pixelformat,
 					inst->sid);
 	frame_size = VENUS_BUFFER_SIZE(hfi_fmt, f->fmt.pix_mp.width,
 			f->fmt.pix_mp.height);
-	if (frame_size * superframe_count !=
+	if ((u64)frame_size * superframe_count !=
 		mbuf->vvb.vb2_buf.planes[0].length) {
 		s_vpr_e(inst->sid,
 			"%s: invalid superframe length, pxlfmt %#x wxh %dx%d framesize %d count %d length %d\n",
@@ -5134,6 +5186,11 @@ int msm_comm_release_dpb_only_buffers(struct msm_vidc_inst *inst,
 	}
 	mutex_lock(&inst->outputbufs.lock);
 	if (list_empty(&inst->outputbufs.list)) {
+		if (inst->dpb_extra_binfo) {
+			msm_comm_smem_free(inst, &inst->dpb_extra_binfo->smem);
+			kfree(inst->dpb_extra_binfo);
+			inst->dpb_extra_binfo = NULL;
+		}
 		s_vpr_h(inst->sid, "%s: No OUTPUT buffers allocated\n",
 			__func__);
 		mutex_unlock(&inst->outputbufs.lock);
@@ -5509,12 +5566,13 @@ int msm_comm_set_recon_buffers(struct msm_vidc_inst *inst)
 	int rc = 0;
 	unsigned int i = 0, bufcount = 0;
 	struct recon_buf *binfo;
-	struct msm_vidc_list *buf_list = &inst->refbufs;
+	struct msm_vidc_list *buf_list;
 
 	if (!inst) {
 		d_vpr_e("%s: invalid parameters\n", __func__);
 		return -EINVAL;
 	}
+	buf_list = &inst->refbufs;
 
 	bufcount = inst->fmts[OUTPUT_PORT].count_actual;
 
@@ -5621,6 +5679,11 @@ int msm_comm_flush(struct msm_vidc_inst *inst, u32 flags)
 
 	ip_flush = !!(flags & V4L2_CMD_FLUSH_OUTPUT);
 	op_flush = !!(flags & V4L2_CMD_FLUSH_CAPTURE);
+	if (!ip_flush && !op_flush) {
+		s_vpr_e(inst->sid, "%s: invalid flush flags %#x\n",
+			__func__, flags);
+		return -EINVAL;
+	}
 	if (ip_flush && !op_flush) {
 		s_vpr_e(inst->sid,
 			"Input only flush not supported, making it flush all\n");
@@ -5869,6 +5932,8 @@ static u32 msm_comm_get_memory_limit(struct msm_vidc_core *core)
 
 	memory_limits_tbl = core->resources.mem_limit_tbl;
 	memory_limits_tbl_size = core->resources.memory_limit_table_size;
+	if (!memory_limits_tbl || !memory_limits_tbl_size)
+		return 0;
 	memory_limit_mbytes = ((u64)totalram_pages * PAGE_SIZE) >> 20;
 	for (i = memory_limits_tbl_size - 1; i >= 0; i--) {
 		memory_size = memory_limits_tbl[i].ddr_size;
@@ -6068,6 +6133,8 @@ int msm_vidc_check_scaling_supported(struct msm_vidc_inst *inst)
 	y_min = (1<<16)/inst->capability.cap[CAP_SCALE_Y].min;
 	x_max = inst->capability.cap[CAP_SCALE_X].max >> 16;
 	y_max = inst->capability.cap[CAP_SCALE_Y].max >> 16;
+	if (!x_min || !y_min)
+		return -ENOTSUPP;
 
 	if (input_height > output_height) {
 		if (input_height > x_min * output_height) {
@@ -6956,7 +7023,8 @@ struct msm_vidc_buffer *msm_comm_get_vidc_buffer(struct msm_vidc_inst *inst,
 	struct vb2_v4l2_buffer *vbuf;
 	struct vb2_buffer *vb;
 	unsigned long dma_planes[VB2_MAX_PLANES] = {0};
-	struct msm_vidc_buffer *mbuf;
+	unsigned int mapped[VB2_MAX_PLANES] = {0};
+	struct msm_vidc_buffer *mbuf = NULL;
 	bool found = false;
 	unsigned int i;
 
@@ -7032,12 +7100,14 @@ struct msm_vidc_buffer *msm_comm_get_vidc_buffer(struct msm_vidc_inst *inst,
 			s_vpr_e(inst->sid, "%s: map failed.\n", __func__);
 			goto exit;
 		}
+		mapped[i]++;
 		/* increase refcount as we get both fbd and rbr */
 		rc = inst->smem_ops->smem_map_dma_buf(inst, &mbuf->smem[i]);
 		if (rc) {
 			s_vpr_e(inst->sid, "%s: map failed..\n", __func__);
 			goto exit;
 		}
+		mapped[i]++;
 	}
 	/* dma cache operations need to be performed after dma_map */
 	msm_comm_qbuf_cache_operations(inst, mbuf);
@@ -7093,9 +7163,18 @@ struct msm_vidc_buffer *msm_comm_get_vidc_buffer(struct msm_vidc_inst *inst,
 
 exit:
 	s_vpr_e(inst->sid, "%s: %d\n", __func__, rc);
-	msm_comm_unmap_vidc_buffer(inst, mbuf);
-	if (!found)
-		kref_put_mbuf(mbuf);
+	if (mbuf) {
+		if (found) {
+			for (i = 0; i < VB2_MAX_PLANES; i++) {
+				while (mapped[i]--)
+					inst->smem_ops->smem_unmap_dma_buf(
+						inst, &mbuf->smem[i]);
+			}
+		} else {
+			msm_comm_unmap_vidc_buffer(inst, mbuf);
+			kref_put_mbuf(mbuf);
+		}
+	}
 	mutex_unlock(&inst->registeredbufs.lock);
 
 	return ERR_PTR(rc);
@@ -7436,7 +7515,7 @@ int msm_comm_set_color_format_constraints(struct msm_vidc_inst *inst,
 	struct hfi_device *hdev;
 	u32 hfi_fmt;
 
-	if (!inst || !inst->core || !inst->core->device) {
+	if (!inst || !inst->core || !inst->core->device || !pix_constraint) {
 		d_vpr_e("%s: invalid params %pK\n", __func__, inst);
 		return -EINVAL;
 	}
@@ -7543,6 +7622,9 @@ int msm_comm_set_cvp_skip_ratio(struct msm_vidc_inst *inst,
 	struct hfi_device *hdev;
 	u32 integral_part, fractional_part, skip_ratio;
 
+	if (!inst || !inst->core || !inst->core->device || !cvp_rate)
+		return -EINVAL;
+
 	hdev = inst->core->device;
 
 	skip_ratio = 0;
@@ -7610,8 +7692,14 @@ int msm_comm_check_window_bitrate(struct msm_vidc_inst *inst,
 		return 0;
 
 	fps = inst->clk_data.frame_rate >> 16;
+	if (fps <= 0 || !inst->clk_data.entry ||
+		!inst->core->resources.allowed_clks_tbl ||
+		!inst->core->resources.allowed_clks_tbl_size)
+		return 0;
 	window_size = inst->core->resources.avsync_window_size * fps;
 	window_size = DIV_ROUND_CLOSEST(window_size, 1000);
+	if (!window_size)
+		return 0;
 	window_buffer = inst->clk_data.work_mode == HFI_WORKMODE_2 ? 2 : 0;
 
 	max_frame_size =
@@ -7840,7 +7928,7 @@ u32 msm_comm_calc_framerate(struct msm_vidc_inst *inst,
 	u64 timestamp_us, u64 prev_ts)
 {
 	u32 framerate = inst->clk_data.frame_rate;
-	u32 interval;
+	u64 interval;
 	struct msm_vidc_capability *capability;
 	capability = &inst->capability;
 
@@ -7849,8 +7937,8 @@ u32 msm_comm_calc_framerate(struct msm_vidc_inst *inst,
 			__func__, timestamp_us, prev_ts);
 		return framerate;
 	}
-	interval = (u32)(timestamp_us - prev_ts);
-	framerate = (1000000 + interval / 2) / interval;
+	interval = timestamp_us - prev_ts;
+	framerate = (u32)div64_u64(1000000ULL + (interval >> 1), interval);
 	if (framerate > capability->cap[CAP_FRAMERATE].max)
 		framerate = capability->cap[CAP_FRAMERATE].max;
 	if (framerate < 1)
@@ -7891,7 +7979,7 @@ int msm_comm_fetch_ts_framerate(struct msm_vidc_inst *inst,
 	s32 factor = 1000000;
 	s32 remainder = 0;
 
-	if (!inst || !b) {
+	if (!inst || !b || !b->m.planes || !b->length) {
 		d_vpr_e("%s: invalid parameters\n", __func__);
 		return -EINVAL;
 	}
