@@ -390,9 +390,8 @@ static int add_log_entry(struct bow_context *bc, sector_t source, sector_t dest,
 	}
 
 	sector = dm_bufio_new(bc->bufio, 0, &sector_buffer);
-	if (IS_ERR(sector)) {
+	if (IS_ERR(sector)) { /* COS17_R3_DM_BOW_FIX */
 		DMERR("Cannot write boot sector");
-		dm_bufio_release(sector_buffer);
 		return BLK_STS_NOSPC;
 	}
 
@@ -717,6 +716,9 @@ static int dm_bow_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 		ti->error = "Cannot allocate bow context";
 		return -ENOMEM;
 	}
+	mutex_init(&bc->ranges_lock);
+	bc->ranges = RB_ROOT;
+	INIT_LIST_HEAD(&bc->trimmed_list);
 
 	ti->num_flush_bios = 1;
 	ti->num_discard_bios = 1;
@@ -741,13 +743,12 @@ static int dm_bow_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 	bc->log_sector = kzalloc(bc->block_size, GFP_KERNEL);
 	if (!bc->log_sector) {
 		ti->error = "Cannot allocate log sector";
+		ret = -ENOMEM; /* COS17_DM_BOW_OOM_RC_FIX */
 		goto bad;
 	}
 
 	init_completion(&bc->kobj_holder.completion);
 	mutex_init(&bc->state_lock);
-	mutex_init(&bc->ranges_lock);
-	bc->ranges = RB_ROOT;
 	bc->bufio = dm_bufio_client_create(bc->dev->bdev, bc->block_size, 1, 0,
 					   NULL, NULL, 0);
 	if (IS_ERR(bc->bufio)) {
@@ -765,8 +766,6 @@ static int dm_bow_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 		ret = -ENOMEM;
 		goto bad;
 	}
-
-	INIT_LIST_HEAD(&bc->trimmed_list);
 
 	br = kzalloc(sizeof(*br), GFP_KERNEL);
 	if (!br) {
@@ -995,7 +994,9 @@ static int queue_write(struct bow_context *bc, struct bio *bio)
 					| __GFP_NOMEMALLOC | __GFP_NOWARN);
 	if (!ww) {
 		DMERR("Failed to allocate write_work");
-		return -ENOMEM;
+		bio->bi_status = BLK_STS_RESOURCE;
+		bio_endio(bio);
+		return DM_MAPIO_SUBMITTED;
 	}
 
 	INIT_WORK(&ww->work, bow_write);
@@ -1133,7 +1134,7 @@ static int dm_bow_map(struct dm_target *ti, struct bio *bio)
 
 	/* Fast path when already committed or when performing a read. */
 
-	if (likely(bc->state.counter == COMMITTED))
+	if (likely(bc->state.counter == COMMITTED) || !bio_sectors(bio))
 		return remap_unless_illegal_trim(bc, bio);
 
 	if (bio_data_dir(bio) == READ && bio->bi_iter.bi_sector != 0)
@@ -1202,28 +1203,27 @@ static void dm_bow_tablestatus(struct dm_target *ti, char *result,
 		return;
 	result[0] = 0;
 
+	mutex_lock(&bc->ranges_lock);
 	list_for_each_entry(br, &bc->trimmed_list, trimmed_list)
 		if (br->type == TRIMMED) {
 			++trimmed_list_length;
 		} else {
 			scnprintf(result, end - result,
 				  "ERROR: non-trimmed entry in trimmed_list");
-			return;
+			goto unlock;
 		}
 
 	if (!rb_first(&bc->ranges)) {
 		scnprintf(result, end - result, "ERROR: Empty ranges");
-		return;
+		goto unlock;
 	}
 
 	if (container_of(rb_first(&bc->ranges), struct bow_range, node)
 	    ->sector) {
 		scnprintf(result, end - result,
 			 "ERROR: First range does not start at sector 0");
-		return;
+		goto unlock;
 	}
-
-	mutex_lock(&bc->ranges_lock);
 	for (i = rb_first(&bc->ranges); i; i = rb_next(i)) {
 		struct bow_range *br = container_of(i, struct bow_range, node);
 
