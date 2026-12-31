@@ -185,10 +185,12 @@ void dp_rx_refill_buff_pool_enqueue(struct dp_soc *soc)
 		 */
 		qdf_wmb();
 
-		if (count) {
+		if (count) { /* COS17_R3_DP_RX_BUFPOOL_LOOP_FIX */
 			buff_pool->head = head;
 			total_num_refill -= count;
 			total_count += count;
+		} else {
+			break;
 		}
 	}
 
