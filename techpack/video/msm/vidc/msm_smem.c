@@ -261,8 +261,9 @@ int msm_smem_map_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem)
 fail_iova_truncation:
 	msm_dma_put_device_address(smem->flags, &smem->mapping_info,
 			smem->buffer_type, inst->sid);
-fail_map_dma_buf:
+fail_map_dma_buf: /* COS17_R6_VIDC_SMEM_FIX */
 	msm_smem_put_dma_buf(dbuf, inst->sid);
+	smem->dma_buf = NULL;
 exit:
 	return rc;
 }
@@ -291,12 +292,11 @@ int msm_smem_unmap_dma_buf(struct msm_vidc_inst *inst, struct msm_smem *smem)
 
 	rc = msm_dma_put_device_address(smem->flags, &smem->mapping_info,
 		smem->buffer_type, inst->sid);
-	if (rc) {
+	if (rc)
 		s_vpr_e(inst->sid, "Failed to put device address: %d\n", rc);
-		goto exit;
-	}
 
-	msm_smem_put_dma_buf(smem->dma_buf, inst->sid);
+	if (smem->dma_buf)
+		msm_smem_put_dma_buf(smem->dma_buf, inst->sid);
 
 	smem->device_addr = 0x0;
 	smem->dma_buf = NULL;
