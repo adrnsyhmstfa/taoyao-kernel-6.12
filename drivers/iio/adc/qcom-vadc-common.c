@@ -821,6 +821,10 @@ static void qcom_vadc_scale_calib(const struct vadc_linear_graph *calib_graph,
 				  bool absolute,
 				  s64 *scale_voltage)
 {
+	if (!calib_graph || !calib_graph->dy) {
+		*scale_voltage = 0;
+		return;
+	}
 	*scale_voltage = (adc_code - calib_graph->gnd);
 	*scale_voltage *= calib_graph->dx;
 	*scale_voltage = div64_s64(*scale_voltage, calib_graph->dy);
@@ -1044,6 +1048,8 @@ static int qcom_vadc5_scale_hw_calib_current(
 		positive = false;
 	}
 
+	if (!data || !prescale || !prescale->num)
+		return -EINVAL;
 	voltage = (s64)(s16) adc_code * data->full_scale_code_cur * 1000;
 	voltage = div64_s64(voltage, VADC5_MAX_CODE);
 	result = div64_s64(voltage * prescale->denominator, prescale->numerator);
@@ -1354,6 +1360,8 @@ static int qcom_adc5_gen3_scale_hw_calib_usb_in_current(
 		positive = false;
 	}
 
+	if (!prescale || !prescale->num)
+		return -EINVAL;
 	voltage = (s64)(s16) adc_code * 1000000;
 	voltage = div64_s64(voltage, PMIC5_GEN3_USB_IN_I_SCALE_FACTOR);
 	result = div64_s64(voltage * prescale->denominator, prescale->numerator);
@@ -1569,6 +1577,9 @@ int qcom_adc5_hw_scale(enum vadc_scale_fn_type scaletype,
 		pr_err("Invalid scale type %d\n", scaletype);
 		return -EINVAL;
 	}
+
+	if (!result || !scale_adc5_fn[scaletype].scale_fn)
+		return -EINVAL;
 
 	return scale_adc5_fn[scaletype].scale_fn(prescale, data,
 					adc_code, result);
