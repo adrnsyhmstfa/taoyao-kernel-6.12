@@ -1037,6 +1037,10 @@ QDF_STATUS reg_cache_channel_freq_state(struct wlan_objmgr_pdev *pdev,
 		reg_err("psoc reg component is NULL");
 		return QDF_STATUS_E_INVAL;
 	}
+	if ((num_channels && !channel_list) || num_channels > NUM_CHANNELS) {
+		reg_err("invalid channel_list or num_channels %u", num_channels);
+		return QDF_STATUS_E_INVAL;
+	}
 	if (pdev_priv_obj->num_cache_channels > 0) {
 		pdev_priv_obj->num_cache_channels = 0;
 		qdf_mem_zero(&pdev_priv_obj->cache_disable_chan_list,
