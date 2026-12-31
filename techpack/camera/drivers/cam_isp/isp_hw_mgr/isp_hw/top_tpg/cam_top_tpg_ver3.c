@@ -65,6 +65,8 @@ static int cam_top_tpg_ver3_process_cmd(void *hw_priv,
 	tpg_hw_info = (struct cam_hw_info *)hw_priv;
 	tpg_hw = (struct cam_top_tpg_hw *)tpg_hw_info->core_info;
 	tpg_data = (struct cam_top_tpg_cfg *)tpg_hw->tpg_res.res_priv;
+	if (!tpg_data) /* COS17_R10_W3A_CAM_TOP_TPG_VER3_FIX */
+		return -EINVAL;
 
 	switch (cmd_type) {
 	case CAM_ISP_HW_CMD_TPG_CORE_CFG_CMD:
@@ -130,6 +132,12 @@ static int cam_top_tpg_ver3_reserve(
 		goto error;
 	}
 
+	if (!reserv->in_port || !reserv->in_port->num_valid_vc_dt ||
+		reserv->in_port->num_valid_vc_dt > CAM_TOP_TPG_MAX_SUPPORTED_DT) {
+		rc = -EINVAL;
+		goto error;
+	}
+
 	if ((reserv->in_port->lane_num <= 0 ||
 		reserv->in_port->lane_num > 4) ||
 		(reserv->in_port->lane_type >= 2)) {
@@ -142,6 +150,10 @@ static int cam_top_tpg_ver3_reserve(
 	}
 
 	tpg_data = (struct cam_top_tpg_cfg *)tpg_hw->tpg_res.res_priv;
+	if (!tpg_data) {
+		rc = -EINVAL;
+		goto error;
+	}
 	memset(tpg_data, 0, sizeof(*tpg_data));
 	for (i = 0; i < reserv->in_port->num_valid_vc_dt; i++) {
 		if (reserv->in_port->dt[i] > 0x3f ||
@@ -176,10 +188,16 @@ static int cam_top_tpg_ver3_reserve(
 		tpg_data->dt_cfg[i].encode_format = encode_format;
 		tpg_data->dt_cfg[i].frame_height = reserv->in_port->height;
 
-		if (reserv->in_port->usage_type)
+		if (reserv->in_port->usage_type) {
+			if (reserv->in_port->right_stop <
+				reserv->in_port->left_start) {
+				rc = -EINVAL;
+				goto error;
+			}
 			tpg_data->dt_cfg[i].frame_width =
 				((reserv->in_port->right_stop -
 					reserv->in_port->left_start) + 1);
+		}
 		else
 			tpg_data->dt_cfg[i].frame_width =
 				reserv->in_port->left_width;
@@ -188,7 +206,7 @@ static int cam_top_tpg_ver3_reserve(
 	CAM_DBG(CAM_ISP,
 		"TPG:%u vc_num:%d dt:%d phy:%d lines:%d pattern:%d format:%d",
 		tpg_hw->hw_intf->hw_idx,
-		tpg_data->vc_num, tpg_data->dt_cfg[0].data_type,
+		tpg_data->vc_num[0], tpg_data->dt_cfg[0].data_type,
 		tpg_data->phy_sel, tpg_data->num_active_lanes,
 		tpg_data->pix_pattern,
 		tpg_data->dt_cfg[0].encode_format);
@@ -246,6 +264,12 @@ static int cam_top_tpg_ver3_start(
 	}
 
 	cam_io_w_mb(1, soc_info->reg_map[0].mem_base + tpg_reg->tpg_top_clear);
+
+	if (!tpg_data || !tpg_data->num_active_dts ||
+		tpg_data->num_active_dts > CAM_TOP_TPG_MAX_SUPPORTED_DT) {
+		rc = -EINVAL;
+		goto end;
+	}
 
 	for (i = 0; i < tpg_data->num_active_dts; i++) {
 		val = (((tpg_data->dt_cfg[i].frame_width & 0xFFFF) << 16) |
