@@ -194,8 +194,11 @@ void ucfg_scan_add_flags_to_pno_chan_list(struct wlan_objmgr_vdev *vdev,
 					  uint32_t short_ssid,
 					  int list_idx)
 {
-	struct chan_list *pno_chan_list =
-				    &req->networks_list[list_idx].pno_chan_list;
+	struct chan_list *pno_chan_list; /* COS17_R3_SCAN_UCFG_API_FIX */
+
+	if (!req || list_idx < 0 || list_idx >= SCAN_PNO_MAX_SUPP_NETWORKS)
+		return;
+	pno_chan_list = &req->networks_list[list_idx].pno_chan_list;
 
 	/* Add RNR flags to channels based on scan_mode_6g ini */
 	scm_add_channel_flags(vdev, pno_chan_list, num_chan,
@@ -203,8 +206,7 @@ void ucfg_scan_add_flags_to_pno_chan_list(struct wlan_objmgr_vdev *vdev,
 	/* Filter RNR flags in pno channel list based on short ssid entry in
 	 * RNR db cache.
 	 */
-	scm_filter_rnr_flag_pno(vdev, short_ssid,
-				&req->networks_list[0].pno_chan_list);
+	scm_filter_rnr_flag_pno(vdev, short_ssid, pno_chan_list);
 }
 
 QDF_STATUS ucfg_scan_pno_stop(struct wlan_objmgr_vdev *vdev)
@@ -354,9 +356,9 @@ ucfg_scan_get_pno_def_params(struct wlan_objmgr_vdev *vdev,
 	req->stationary_thresh = pno_def->stationary_thresh;
 	req->channel_prediction_full_scan =
 			pno_def->channel_prediction_full_scan;
-	req->mawc_params.vdev_id = wlan_vdev_get_id(vdev);
 	qdf_mem_copy(&req->mawc_params, &pno_def->mawc_params,
 			sizeof(req->mawc_params));
+	req->mawc_params.vdev_id = wlan_vdev_get_id(vdev);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -417,6 +419,8 @@ ucfg_scan_set_custom_scan_chan_list(struct wlan_objmgr_pdev *pdev,
 	}
 	pdev_id = wlan_objmgr_pdev_get_pdev_id(pdev);
 	scan_obj = wlan_pdev_get_scan_obj(pdev);
+	if (!scan_obj || pdev_id >= WLAN_UMAC_MAX_PDEVS)
+		return QDF_STATUS_E_INVAL;
 
 	qdf_mem_copy(&scan_obj->pdev_info[pdev_id].custom_chan_list,
 			chan_list, sizeof(*chan_list));
@@ -523,13 +527,13 @@ bool ucfg_scan_get_wide_band_scan(struct wlan_objmgr_pdev *pdev)
 	struct wlan_scan_obj *scan_obj;
 
 	if (!pdev) {
-		scm_warn("null vdev");
-		return QDF_STATUS_E_NULL_VALUE;
+		scm_warn("null pdev");
+		return false;
 	}
 	pdev_id = wlan_objmgr_pdev_get_pdev_id(pdev);
 	scan_obj = wlan_pdev_get_scan_obj(pdev);
-	if (!scan_obj)
-		return QDF_STATUS_E_FAILURE;
+	if (!scan_obj || pdev_id >= WLAN_UMAC_MAX_PDEVS)
+		return false;
 
 	return scan_obj->pdev_info[pdev_id].wide_band_scan;
 }
@@ -1051,7 +1055,7 @@ ucfg_scan_init_chanlist_params(struct scan_start_request *req,
 		uint32_t num_chans, uint32_t *chan_list, uint32_t *phymode)
 {
 	uint32_t idx;
-	QDF_STATUS status;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	struct regulatory_channel *reg_chan_list = NULL;
 	qdf_freq_t low_2g, high_2g, low_5g, high_5g;
 	struct wlan_objmgr_pdev *pdev = NULL;
@@ -1169,7 +1173,7 @@ end:
 	if (reg_chan_list)
 		qdf_mem_free(reg_chan_list);
 
-	return QDF_STATUS_SUCCESS;
+	return status;
 }
 
 enum scm_scan_status
