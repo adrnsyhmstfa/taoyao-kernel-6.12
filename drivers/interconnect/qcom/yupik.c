@@ -14,7 +14,8 @@
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of_device.h>
-#include <linux/of_platform.h>
+#include <linux/of_platform.h> /* COS17_R12_W4_QNOC_YUPIK_FIX */
+#include <linux/overflow.h>
 #include <linux/platform_device.h>
 #include <linux/sort.h>
 
