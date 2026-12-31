@@ -163,22 +163,20 @@ int find_ie_location(struct mac_context *mac, tpSirRSNie pRsnIe, uint8_t EID)
 	/* The if/then/else statements that follow are here to figure out */
 	/* whether we have the WPA IE, and where it is if we *do* have it. */
 
-	/* Save the first IE length */
-	ieLen = pRsnIe->rsnIEdata[1] + 2;
+	/* COS17_R7_W3_PARSER_API_FIX */
 	idx = 0;
 	bytesLeft = pRsnIe->length;
+	if (bytesLeft > sizeof(pRsnIe->rsnIEdata))
+		bytesLeft = sizeof(pRsnIe->rsnIEdata);
 
-	while (1) {
+	while (bytesLeft >= 2) {
+		ieLen = pRsnIe->rsnIEdata[idx + 1] + 2;
+		if (ieLen > bytesLeft)
+			return ret_val;
 		if (EID == pRsnIe->rsnIEdata[idx])
 			/* Found it */
 			return idx;
-		if (EID != pRsnIe->rsnIEdata[idx] &&
-		    /* & if no more IE, */
-		    bytesLeft <= (uint16_t)(ieLen))
-			return ret_val;
-
 		bytesLeft -= ieLen;
-		ieLen = pRsnIe->rsnIEdata[idx + 1] + 2;
 		idx += ieLen;
 	}
 
@@ -346,15 +344,23 @@ populate_dot11_supp_operating_classes(struct mac_context *mac_ptr,
 		}
 	}
 
-	wlan_reg_dmn_get_curr_opclasses(&dot_11_ptr->num_classes,
-					&dot_11_ptr->classes[1]);
-	dot_11_ptr->classes[0] =
-		lim_op_class_from_bandwidth(mac_ptr,
-					    session_entry->curr_op_freq,
-					    session_entry->ch_width,
-					    ch_offset);
-	dot_11_ptr->num_classes++;
-	dot_11_ptr->present = 1;
+	{
+		uint8_t op_classes[REG_MAX_SUPP_OPER_CLASSES] = {0};
+		uint8_t num_op_classes = 0;
+
+		wlan_reg_dmn_get_curr_opclasses(&num_op_classes, op_classes);
+		if (num_op_classes > sizeof(dot_11_ptr->classes) - 1)
+			num_op_classes = sizeof(dot_11_ptr->classes) - 1;
+		qdf_mem_copy(&dot_11_ptr->classes[1], op_classes,
+			     num_op_classes);
+		dot_11_ptr->classes[0] =
+			lim_op_class_from_bandwidth(mac_ptr,
+						    session_entry->curr_op_freq,
+						    session_entry->ch_width,
+						    ch_offset);
+		dot_11_ptr->num_classes = num_op_classes + 1;
+		dot_11_ptr->present = 1;
+	}
 }
 
 #ifdef WLAN_FEATURE_11BE
@@ -860,7 +866,7 @@ populate_dot11f_country(struct mac_context *mac, tDot11fIECountry *ctry_ie,
 	int chan_enum, chan_num;
 	struct regulatory_channel *sec_cur_chan_list;
 	struct regulatory_channel *cur_chan, *start, *prev;
-	uint8_t buffer_triplets[81][3];
+	uint8_t buffer_triplets[81][3] = {{0}};
 	uint8_t i, j, num_triplets = 0;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	bool six_gig_started = false;
@@ -2457,7 +2463,8 @@ QDF_STATUS populate_dot11f_rsn_opaque(struct mac_context *mac,
 
 	if (pRsnIe->length) {
 		idx = find_ie_location(mac, pRsnIe, DOT11F_EID_RSN);
-		if (0 <= idx) {
+		if (0 <= idx &&
+		    pRsnIe->rsnIEdata[idx + 1] <= sizeof(pDot11f->data)) {
 			pDot11f->present = 1;
 			pDot11f->num_data = pRsnIe->rsnIEdata[idx + 1];
 			qdf_mem_copy(pDot11f->data, pRsnIe->rsnIEdata + idx + 2,        /* EID, len */
@@ -2503,7 +2510,8 @@ QDF_STATUS populate_dot11f_wapi_opaque(struct mac_context *mac,
 
 	if (pRsnIe->length) {
 		idx = find_ie_location(mac, pRsnIe, DOT11F_EID_WAPI);
-		if (0 <= idx) {
+		if (0 <= idx &&
+		    pRsnIe->rsnIEdata[idx + 1] <= sizeof(pDot11f->data)) {
 			pDot11f->present = 1;
 			pDot11f->num_data = pRsnIe->rsnIEdata[idx + 1];
 			qdf_mem_copy(pDot11f->data, pRsnIe->rsnIEdata + idx + 2,        /* EID, len */
@@ -3040,7 +3048,8 @@ QDF_STATUS populate_dot11f_wpa_opaque(struct mac_context *mac,
 
 	if (pRsnIe->length) {
 		idx = find_ie_location(mac, pRsnIe, DOT11F_EID_WPA);
-		if (0 <= idx) {
+		if (0 <= idx && pRsnIe->rsnIEdata[idx + 1] >= 4 &&
+		    (pRsnIe->rsnIEdata[idx + 1] - 4) <= sizeof(pDot11f->data)) {
 			pDot11f->present = 1;
 			pDot11f->num_data = pRsnIe->rsnIEdata[idx + 1] - 4;
 			qdf_mem_copy(pDot11f->data, pRsnIe->rsnIEdata + idx + 2 + 4,    /* EID, len, OUI */
@@ -3164,7 +3173,8 @@ sir_validate_and_rectify_ies(struct mac_context *mac_ctx,
 	/* Frame contains atleast one IE */
 	if (frame_bytes > (SIZE_OF_FIXED_PARAM +
 			SIZE_OF_TAG_PARAM_NUM + SIZE_OF_TAG_PARAM_LEN)) {
-		while (length < frame_bytes) {
+		while (length + SIZE_OF_TAG_PARAM_NUM + SIZE_OF_TAG_PARAM_LEN <=
+		       frame_bytes) {
 			/* ref frame points to next IE */
 			ref_frame = mgmt_frame + length;
 			length += (uint32_t)(SIZE_OF_TAG_PARAM_NUM +
@@ -4374,7 +4384,7 @@ QDF_STATUS wlan_parse_ftie_sha384(uint8_t *frame, uint32_t frame_len,
 	pos = ie + 2;
 	qdf_mem_copy(&assoc_rsp->sha384_ft_info, pos,
 		     sizeof(struct wlan_sha384_ftinfo));
-	ie_end = ie + ie_len;
+	ie_end = ie + 2 + ie_len;
 	pos += sizeof(struct wlan_sha384_ftinfo);
 	remaining_ie_len -= sizeof(struct wlan_sha384_ftinfo);
 	ft_subelem = &assoc_rsp->sha384_ft_subelem;
@@ -4393,6 +4403,10 @@ QDF_STATUS wlan_parse_ftie_sha384(uint8_t *frame, uint32_t frame_len,
 		 */
 		if (len < 1 || remaining_ie_len < (len + 2)) {
 			pe_err("Invalid FT subelem length");
+			qdf_mem_free(ft_subelem->gtk);
+			ft_subelem->gtk = NULL;
+			qdf_mem_free(ft_subelem->igtk);
+			ft_subelem->igtk = NULL;
 			return QDF_STATUS_E_FAILURE;
 		}
 
@@ -4758,6 +4772,11 @@ sir_convert_assoc_resp_frame2_struct(struct mac_context *mac,
 	bool sha384_akm;
 	uint8_t *ie_ptr;
 	uint16_t status_code;
+
+	if (frame_len < FIXED_PARAM_OFFSET_ASSOC_RSP) {
+		pe_err("Invalid assoc rsp frame len %u", frame_len);
+		return QDF_STATUS_E_FAILURE;
+	}
 
 	ar = qdf_mem_malloc(sizeof(*ar));
 	if (!ar)
@@ -6762,6 +6781,11 @@ sir_convert_addts_rsp2_struct(struct mac_context *mac,
 	uint16_t i;
 	uint32_t status;
 
+	if (!pFrame || nFrame < 2) {
+		pe_err("Invalid ADDTS RSP frame len %u", nFrame);
+		return QDF_STATUS_E_FAILURE;
+	}
+
 	if (QOS_ADD_TS_RSP != *(pFrame + 1)) {
 		pe_err("Action of %d; this is not supported & is probably an error",
 			*(pFrame + 1));
@@ -6865,19 +6889,23 @@ sir_convert_addts_rsp2_struct(struct mac_context *mac,
 		}
 
 		if (addts.num_WMMTCLAS) {
+			uint8_t k = 0;
+
 			j = (uint8_t) (pAddTs->numTclas + addts.num_WMMTCLAS);
 			if (SIR_MAC_TCLASIE_MAXNUM < j)
 				j = SIR_MAC_TCLASIE_MAXNUM;
 
-			for (i = pAddTs->numTclas; i < j; ++i) {
+			for (i = pAddTs->numTclas; i < j && k < addts.num_WMMTCLAS;
+			     ++i, ++k) {
 				if (QDF_STATUS_SUCCESS !=
 				    convert_wmmtclas(mac,
 						     &(pAddTs->tclasInfo[i]),
-						     &(addts.WMMTCLAS[i]))) {
+						     &(addts.WMMTCLAS[k]))) {
 					pe_err("Failed to convert a TCLAS IE");
 					return QDF_STATUS_E_FAILURE;
 				}
 			}
+			pAddTs->numTclas = i;
 		}
 
 		if (addts.WMMTCLASPROC.present) {
@@ -6927,6 +6955,11 @@ sir_convert_delts_req2_struct(struct mac_context *mac,
 	tDot11fDelTS delts = { {0} };
 	tDot11fWMMDelTS wmmdelts = { {0} };
 	uint32_t status;
+
+	if (!pFrame || nFrame < 2) {
+		pe_err("Invalid DELTS REQ frame len %u", nFrame);
+		return QDF_STATUS_E_FAILURE;
+	}
 
 	if (QOS_DEL_TS_REQ != *(pFrame + 1)) {
 		pe_err("sirConvertDeltsRsp2Struct invoked "
