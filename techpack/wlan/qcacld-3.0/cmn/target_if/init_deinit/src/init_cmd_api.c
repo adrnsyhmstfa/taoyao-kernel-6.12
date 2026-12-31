@@ -235,7 +235,7 @@ QDF_STATUS init_deinit_handle_host_mem_req(
 		struct target_psoc_info *tgt_hdl, uint8_t *event)
 {
 	uint32_t num_mem_reqs;
-	host_mem_req mem_reqs;
+	host_mem_req mem_reqs = { 0 }; /* COS17_R3_INIT_CMD_API_FIX */
 	uint32_t i;
 	uint32_t idx;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
@@ -263,10 +263,13 @@ QDF_STATUS init_deinit_handle_host_mem_req(
 
 	for (i = 0; i < WMI_FW_PRIORITY_MAX; i++) {
 		for (idx = 0; idx < num_mem_reqs; idx++) {
+			qdf_mem_zero(&mem_reqs, sizeof(mem_reqs));
 			status = wmi_extract_host_mem_req_from_service_ready(
 					wmi_handle, event, &mem_reqs,
 					info->wlan_res_cfg.num_active_peers,
 					info->wlan_res_cfg.num_peers, i, idx);
+			if (QDF_IS_STATUS_ERROR(status))
+				return status;
 			if (mem_reqs.tgt_num_units) {
 				status = init_deinit_alloc_host_mem(
 						psoc,
