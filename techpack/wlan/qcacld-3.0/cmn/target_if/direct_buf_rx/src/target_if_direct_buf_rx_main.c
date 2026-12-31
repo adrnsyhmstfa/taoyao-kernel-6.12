@@ -1385,10 +1385,12 @@ static QDF_STATUS target_if_dbr_replenish_ring(struct wlan_objmgr_pdev *pdev,
 	hal_le_srng_access_start_in_cpu_order(hal_soc, srng);
 	ring_entry = hal_srng_src_get_next(hal_soc, srng);
 
-	if (!ring_entry) {
+	if (!ring_entry) { /* COS17_R3_TGT_DBR_FIX */
 		target_if_dbr_qdf_show_ring_debug(pdev, mod_param->mod_id,
 						  mod_param->srng_id);
+		hal_srng_access_end(hal_soc, srng);
 		QDF_BUG(0);
+		return QDF_STATUS_E_FAILURE;
 	}
 
 	dw_lo = (uint64_t)paddr & 0xFFFFFFFF;
@@ -1617,6 +1619,7 @@ static QDF_STATUS target_if_dbr_init_srng(struct wlan_objmgr_pdev *pdev,
 
 	if (!mod_param->dbr_ring_cfg) {
 		qdf_mem_free(mod_param->dbr_ring_cap);
+		mod_param->dbr_ring_cap = NULL;
 		return QDF_STATUS_E_NOMEM;
 	}
 
@@ -1625,7 +1628,9 @@ static QDF_STATUS target_if_dbr_init_srng(struct wlan_objmgr_pdev *pdev,
 	if (QDF_IS_STATUS_ERROR(status)) {
 		direct_buf_rx_err("DBR ring init failed");
 		qdf_mem_free(mod_param->dbr_ring_cfg);
+		mod_param->dbr_ring_cfg = NULL;
 		qdf_mem_free(mod_param->dbr_ring_cap);
+		mod_param->dbr_ring_cap = NULL;
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -1905,14 +1910,16 @@ QDF_STATUS target_if_dbr_cookie_lookup(struct wlan_objmgr_pdev *pdev,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	mod_param = &dbr_pdev_obj->dbr_mod_param[mod_id][srng_id];
-	if (!mod_param) {
-		direct_buf_rx_err("dir buf rx module param is null");
-		return QDF_STATUS_E_FAILURE;
+	if (mod_id >= dbr_pdev_obj->num_modules || srng_id >= DBR_SRNG_NUM) {
+		direct_buf_rx_err("invalid mod_id %u or srng_id %u",
+				  mod_id, srng_id);
+		return QDF_STATUS_E_INVAL;
 	}
-
+	mod_param = &dbr_pdev_obj->dbr_mod_param[mod_id][srng_id];
 	dbr_ring_cfg = mod_param->dbr_ring_cfg;
 	dbr_buf_pool = mod_param->dbr_buf_pool;
+	if (!dbr_ring_cfg || !dbr_buf_pool || !dbr_ring_cfg->num_ptr)
+		return QDF_STATUS_E_FAILURE;
 
 	for (idx = 0; idx < dbr_ring_cfg->num_ptr - 1; idx++) {
 		if (dbr_buf_pool[idx].paddr &&
@@ -1941,11 +1948,12 @@ QDF_STATUS target_if_dbr_buf_release(struct wlan_objmgr_pdev *pdev,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	mod_param = &dbr_pdev_obj->dbr_mod_param[mod_id][srng_id];
-	if (!mod_param) {
-		direct_buf_rx_err("dir buf rx module param is null");
-		return QDF_STATUS_E_FAILURE;
+	if (mod_id >= dbr_pdev_obj->num_modules || srng_id >= DBR_SRNG_NUM) {
+		direct_buf_rx_err("invalid mod_id %u or srng_id %u",
+				  mod_id, srng_id);
+		return QDF_STATUS_E_INVAL;
 	}
+	mod_param = &dbr_pdev_obj->dbr_mod_param[mod_id][srng_id];
 
 	vaddr = target_if_dbr_vaddr_lookup(mod_param, paddr, cookie);
 	if (!vaddr)
@@ -2192,6 +2200,8 @@ static int target_if_direct_buf_rx_rsp_event_handler(ol_scn_t scn,
 	if (!pdev || (srng_id >= DBR_SRNG_NUM)) {
 		direct_buf_rx_err("invalid pdev or srng, pdev %pK, srng %d",
 				  pdev, srng_id);
+		if (pdev)
+			wlan_objmgr_pdev_release_ref(pdev, dbr_mod_id);
 		return QDF_STATUS_E_INVAL;
 	}
 
