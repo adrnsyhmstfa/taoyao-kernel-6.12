@@ -236,7 +236,7 @@ opp_err_cpu1_exit:
 static int cc_init(struct device *dev, struct device_node *np, int *cpus)
 {
 	struct cc_limits_data *cc_cdev;
-	int idx = 0, added = 0, ret = 0;
+	int idx = 0, ret = 0;
 	struct cpufreq_policy *policy;
 
 	mutex_lock(&cc_list_lock);
