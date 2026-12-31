@@ -602,6 +602,11 @@ QDF_STATUS policy_mgr_init_chan_avoidance(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_FAILURE;
 	}
 
+	if (chan_cnt && !chan_freq_list) {
+		policy_mgr_err("chan_freq_list is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
+
 	pm_ctx->unsafe_channel_count = chan_cnt >= NUM_CHANNELS ?
 			NUM_CHANNELS : chan_cnt;
 
@@ -2353,9 +2358,17 @@ QDF_STATUS policy_mgr_get_pcl(struct wlan_objmgr_psoc *psoc,
 		if (policy_mgr_is_hw_dbs_capable(psoc) == true &&
 		    policy_mgr_is_dbs_allowed_for_concurrency(
 							psoc, qdf_mode)) {
+			if (!second_connection_pcl_dbs_table) {
+				policy_mgr_err("second_connection_pcl_dbs_table is NULL");
+				return status;
+			}
 			pcl = (*second_connection_pcl_dbs_table)
 				[second_index][mode][conc_system_pref];
 		} else {
+			if (!second_connection_pcl_non_dbs_table) {
+				policy_mgr_err("second_connection_pcl_non_dbs_table is NULL");
+				return status;
+			}
 			pcl = (*second_connection_pcl_non_dbs_table)
 				[second_index][mode][conc_system_pref];
 		}
@@ -2370,9 +2383,17 @@ QDF_STATUS policy_mgr_get_pcl(struct wlan_objmgr_psoc *psoc,
 			return status;
 		}
 		if (policy_mgr_is_hw_dbs_capable(psoc) == true) {
+			if (!third_connection_pcl_dbs_table) {
+				policy_mgr_err("third_connection_pcl_dbs_table is NULL");
+				return status;
+			}
 			pcl = (*third_connection_pcl_dbs_table)
 				[third_index][mode][conc_system_pref];
 		} else {
+			if (!third_connection_pcl_non_dbs_table) {
+				policy_mgr_err("third_connection_pcl_non_dbs_table is NULL");
+				return status;
+			}
 			pcl = (*third_connection_pcl_non_dbs_table)
 				[third_index][mode][conc_system_pref];
 		}
@@ -5041,8 +5062,8 @@ QDF_STATUS policy_mgr_get_valid_chans_from_range(
 	qdf_freq_t vdev_freq;
 	uint8_t num_del = 0;
 
-	if (!ch_freq_list || !ch_cnt) {
-		policy_mgr_err("NULL parameters");
+	if (!ch_freq_list || !ch_cnt || *ch_cnt > NUM_CHANNELS) {
+		policy_mgr_err("NULL or out-of-range parameters");
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -5383,6 +5404,12 @@ QDF_STATUS policy_mgr_get_valid_chans(struct wlan_objmgr_psoc *psoc,
 				      uint32_t *list_len)
 {
 	struct policy_mgr_psoc_priv_obj *pm_ctx;
+	uint32_t valid_cnt;
+
+	if (!ch_freq_list || !list_len) {
+		policy_mgr_err("ch_freq_list or list_len is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
 
 	*list_len = 0;
 
@@ -5396,10 +5423,11 @@ QDF_STATUS policy_mgr_get_valid_chans(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	*list_len = pm_ctx->valid_ch_freq_list_count;
+	valid_cnt = QDF_MIN(pm_ctx->valid_ch_freq_list_count,
+			    (uint32_t)NUM_CHANNELS);
+	*list_len = valid_cnt;
 	qdf_mem_copy(ch_freq_list, pm_ctx->valid_ch_freq_list,
-		     pm_ctx->valid_ch_freq_list_count *
-		     sizeof(pm_ctx->valid_ch_freq_list[0]));
+		     valid_cnt * sizeof(pm_ctx->valid_ch_freq_list[0]));
 
 	policy_mgr_remove_dsrc_channels(ch_freq_list, list_len, pm_ctx->pdev);
 
@@ -5432,8 +5460,9 @@ policy_mgr_set_sap_mandatory_channels(struct wlan_objmgr_psoc *psoc,
 		policy_mgr_err("Invalid info");
 		return QDF_STATUS_E_FAILURE;
 	}
-	if (!len) {
-		policy_mgr_err("No mandatory freq/chan configured");
+	if (!ch_freq_list || !len || len > NUM_CHANNELS) {
+		policy_mgr_err("Invalid mandatory freq/chan list or len %u",
+			       len);
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -5853,7 +5882,7 @@ policy_mgr_get_sap_mandatory_channel(struct wlan_objmgr_psoc *psoc,
 	if (WLAN_REG_IS_6GHZ_CHAN_FREQ(sap_ch_freq) ||
 	    (WLAN_REG_IS_5GHZ_CH_FREQ(sap_ch_freq) &&
 	     WLAN_REG_IS_5GHZ_CH_FREQ(*intf_ch_freq))) {
-		for (i = 0; i < pcl.pcl_len; i++) {
+		for (i = 0; i < pcl.pcl_len && i < NUM_CHANNELS; i++) {
 			if (pcl.pcl_list[i] == *intf_ch_freq) {
 				sap_new_freq = pcl.pcl_list[i];
 				break;
@@ -5884,6 +5913,12 @@ QDF_STATUS policy_mgr_get_valid_chan_weights(struct wlan_objmgr_psoc *psoc,
 	if (!pm_ctx) {
 		policy_mgr_err("Invalid Context");
 		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (!weight || weight->saved_num_chan > NUM_CHANNELS ||
+	    weight->pcl_len > NUM_CHANNELS) {
+		policy_mgr_err("Invalid weight parameters");
+		return QDF_STATUS_E_INVAL;
 	}
 
 	qdf_mem_set(weight->weighed_valid_list, NUM_CHANNELS,
@@ -6198,9 +6233,9 @@ bool policy_mgr_is_3rd_conn_on_same_band_allowed(struct wlan_objmgr_psoc *psoc,
 	bool force_scc = policy_mgr_is_3vifs_mcc_to_scc_enabled(psoc);
 
 	pm_ctx = policy_mgr_get_context(psoc);
-	if (!pm_ctx) {
-		policy_mgr_err("context is NULL");
-			return false;
+	if (!pm_ctx || (uint32_t)mode >= PM_MAX_NUM_OF_MODE) {
+		policy_mgr_err("context is NULL or invalid mode %d", mode);
+		return false;
 	}
 
 	if (!force_scc && (pm_conc_connection_list[0].freq != ch_freq ||
@@ -6239,9 +6274,17 @@ bool policy_mgr_is_3rd_conn_on_same_band_allowed(struct wlan_objmgr_psoc *psoc,
 			return false;
 	}
 	if (policy_mgr_is_hw_dbs_capable(psoc) == true) {
+		if (!third_connection_pcl_dbs_table) {
+			policy_mgr_err("third_connection_pcl_dbs_table is NULL");
+			return false;
+		}
 		pcl = (*third_connection_pcl_dbs_table)
 			[third_index][mode][conc_system_pref];
 	} else {
+		if (!third_connection_pcl_non_dbs_table) {
+			policy_mgr_err("third_connection_pcl_non_dbs_table is NULL");
+			return false;
+		}
 		pcl = (*third_connection_pcl_non_dbs_table)
 			[third_index][mode][conc_system_pref];
 	}
