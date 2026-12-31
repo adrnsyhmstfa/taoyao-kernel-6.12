@@ -496,10 +496,10 @@ void wlan_cm_roam_activate_pcl_per_vdev(struct wlan_objmgr_psoc *psoc,
 		return;
 	}
 
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
-
 	/* value - true (vdev pcl) false - pdev pcl */
 	mlme_priv->cm_roam.pcl_vdev_cmd_active = pcl_per_vdev;
+
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
 	mlme_debug("CM_ROAM: vdev[%d] SET PCL cmd level - [%s]", vdev_id,
 		   pcl_per_vdev ? "VDEV" : "PDEV");
 }
@@ -509,6 +509,7 @@ bool wlan_cm_roam_is_pcl_per_vdev_active(struct wlan_objmgr_psoc *psoc,
 {
 	struct wlan_objmgr_vdev *vdev;
 	struct mlme_legacy_priv *mlme_priv;
+	bool pcl_vdev_cmd_active;
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
 						    WLAN_MLME_NB_ID);
@@ -524,9 +525,10 @@ bool wlan_cm_roam_is_pcl_per_vdev_active(struct wlan_objmgr_psoc *psoc,
 		return false;
 	}
 
+	pcl_vdev_cmd_active = mlme_priv->cm_roam.pcl_vdev_cmd_active;
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
 
-	return mlme_priv->cm_roam.pcl_vdev_cmd_active;
+	return pcl_vdev_cmd_active;
 }
 
 /**
@@ -2983,7 +2985,7 @@ uint8_t wlan_cm_get_roam_rt_stats(struct wlan_objmgr_psoc *psoc,
 	mlme_obj = mlme_get_psoc_ext_obj(psoc);
 	if (!mlme_obj) {
 		mlme_legacy_err("Failed to get MLME Obj");
-		return QDF_STATUS_E_FAILURE;
+		return 0;
 	}
 
 	roam_rt_stats = &mlme_obj->cfg.lfr.roam_rt_stats;
