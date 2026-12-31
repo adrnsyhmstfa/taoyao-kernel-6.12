@@ -1087,11 +1087,16 @@ policy_mgr_dump_curr_freq_range(struct policy_mgr_psoc_priv_obj *pm_ctx);
  *
  * Return: None
  */
+/* COS17_R7_W5_POLICY_MGR_I_H_FIX */
 void policy_mgr_reg_chan_change_callback(struct wlan_objmgr_psoc *psoc,
 		struct wlan_objmgr_pdev *pdev,
 		struct regulatory_channel *chan_list,
 		struct avoid_freq_ind_data *avoid_freq_ind,
 		void *arg);
+
+#ifdef FEATURE_WLAN_MCC_TO_SCC_SWITCH
+void policy_mgr_nan_disable_work(void *data);
+#endif
 
 /**
  * policy_mgr_update_nss_req() - wrapper API to update nss
