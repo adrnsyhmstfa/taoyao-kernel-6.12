@@ -90,6 +90,9 @@ int cam_tasklet_get_cmd(
 	struct cam_tasklet_info        *tasklet = bottom_half;
 	struct cam_tasklet_queue_cmd   *tasklet_cmd = NULL;
 
+	if (!bh_cmd) /* COS17_R10_W3A_CAM_TASKLET_UTIL_FIX */
+		return -EINVAL;
+
 	*bh_cmd = NULL;
 
 	if (tasklet == NULL) {
@@ -128,7 +131,11 @@ void cam_tasklet_put_cmd(
 {
 	unsigned long flags;
 	struct cam_tasklet_info        *tasklet = bottom_half;
-	struct cam_tasklet_queue_cmd   *tasklet_cmd = *bh_cmd;
+	struct cam_tasklet_queue_cmd   *tasklet_cmd;
+
+	if (!bh_cmd)
+		return;
+	tasklet_cmd = *bh_cmd;
 
 	if (tasklet == NULL) {
 		CAM_ERR_RATE_LIMIT(CAM_ISP, "tasklet is NULL");
@@ -209,9 +216,12 @@ void cam_tasklet_enqueue_cmd(
 		return;
 	}
 
-	if (!atomic_read(&tasklet->tasklet_active)) {
-		CAM_ERR_RATE_LIMIT(CAM_ISP, "Tasklet is not active idx:%d",
+	if (!bottom_half_handler) {
+		CAM_ERR_RATE_LIMIT(CAM_ISP, "NULL bh handler idx:%d",
 			tasklet->index);
+		spin_lock_irqsave(&tasklet->tasklet_lock, flags);
+		list_add_tail(&tasklet_cmd->list, &tasklet->free_cmd_list);
+		spin_unlock_irqrestore(&tasklet->tasklet_lock, flags);
 		return;
 	}
 
@@ -221,10 +231,17 @@ void cam_tasklet_enqueue_cmd(
 	tasklet_cmd->handler_priv = handler_priv;
 	tasklet_cmd->tasklet_enqueue_ts = ktime_get();
 	spin_lock_irqsave(&tasklet->tasklet_lock, flags);
+	if (!atomic_read(&tasklet->tasklet_active)) {
+		list_add_tail(&tasklet_cmd->list, &tasklet->free_cmd_list);
+		spin_unlock_irqrestore(&tasklet->tasklet_lock, flags);
+		CAM_ERR_RATE_LIMIT(CAM_ISP, "Tasklet is not active idx:%d",
+			tasklet->index);
+		return;
+	}
 	list_add_tail(&tasklet_cmd->list,
 		&tasklet->used_cmd_list);
-	spin_unlock_irqrestore(&tasklet->tasklet_lock, flags);
 	tasklet_hi_schedule(&tasklet->tasklet);
+	spin_unlock_irqrestore(&tasklet->tasklet_lock, flags);
 }
 
 int cam_tasklet_init(
@@ -234,6 +251,9 @@ int cam_tasklet_init(
 {
 	int i;
 	struct cam_tasklet_info  *tasklet = NULL;
+
+	if (!tasklet_info)
+		return -EINVAL;
 
 	tasklet = kzalloc(sizeof(struct cam_tasklet_info), GFP_KERNEL);
 	if (!tasklet) {
@@ -265,10 +285,16 @@ int cam_tasklet_init(
 
 void cam_tasklet_deinit(void    **tasklet_info)
 {
-	struct cam_tasklet_info *tasklet = *tasklet_info;
+	struct cam_tasklet_info *tasklet;
+	unsigned long flags;
 
-	if (atomic_read(&tasklet->tasklet_active)) {
-		atomic_set(&tasklet->tasklet_active, 0);
+	if (!tasklet_info || !*tasklet_info)
+		return;
+
+	tasklet = *tasklet_info;
+	if (atomic_cmpxchg(&tasklet->tasklet_active, 1, 0)) {
+		spin_lock_irqsave(&tasklet->tasklet_lock, flags);
+		spin_unlock_irqrestore(&tasklet->tasklet_lock, flags);
 		tasklet_kill(&tasklet->tasklet);
 		tasklet_disable(&tasklet->tasklet);
 	}
@@ -344,8 +370,9 @@ static void cam_tasklet_action(unsigned long data)
 			CAM_TASKLET_SCHED_TIME_THRESHOLD);
 		curr_time = ktime_get();
 
-		tasklet_cmd->bottom_half_handler(tasklet_cmd->handler_priv,
-			tasklet_cmd->payload);
+		if (tasklet_cmd->bottom_half_handler)
+			tasklet_cmd->bottom_half_handler(tasklet_cmd->handler_priv,
+				tasklet_cmd->payload);
 
 		cam_common_util_thread_switch_delay_detect(
 			"Tasklet execution",
