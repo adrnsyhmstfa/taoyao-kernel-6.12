@@ -45,9 +45,19 @@ static int cam_lrme_dev_buf_done_cb(void *ctxt_to_hw_map, uint32_t evt_id,
 	struct cam_context *ctx;
 	int rc;
 
+	if (!g_lrme_dev) /* COS17_R10_W4_CAM_LRME_DEV_FIX */
+		return -ENODEV;
 	index = CAM_LRME_DECODE_CTX_INDEX(ctxt_to_hw_map);
+	if (index >= CAM_CTX_MAX) {
+		CAM_ERR(CAM_LRME, "invalid ctx index %llu", index);
+		return -EINVAL;
+	}
 	CAM_DBG(CAM_LRME, "ctx index %llu, evt_id %u\n", index, evt_id);
 	ctx = &g_lrme_dev->ctx[index];
+	if (!ctx->irq_cb_intf) {
+		CAM_ERR(CAM_LRME, "irq_cb_intf is NULL for ctx %llu", index);
+		return -EINVAL;
+	}
 	rc = ctx->irq_cb_intf(ctx, evt_id, evt_data);
 	if (rc)
 		CAM_ERR(CAM_LRME, "irq callback failed");
@@ -188,11 +198,14 @@ deinit_ctx:
 		if (cam_lrme_context_deinit(&g_lrme_dev->lrme_ctx[i]))
 			CAM_ERR(CAM_LRME, "LRME context %d deinit failed", i);
 	}
+	cam_lrme_hw_mgr_deinit();
 unregister:
 	if (cam_subdev_remove(&g_lrme_dev->sd))
 		CAM_ERR(CAM_LRME, "Failed in subdev remove");
 free_mem:
+	mutex_destroy(&g_lrme_dev->lock);
 	kfree(g_lrme_dev);
+	g_lrme_dev = NULL;
 
 	return rc;
 }
