@@ -190,9 +190,11 @@ int hdd_objmgr_create_and_store_pdev(struct hdd_context *hdd_ctx)
 		goto pdev_destroy;
 	}
 
+	/* COS17_R7_W1_OBJMGR_FIX */
 	status = target_if_alloc_pdev_tgt_info(pdev);
 	if (status != QDF_STATUS_SUCCESS) {
 		hdd_err("pdev tgt info alloc failed");
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_HDD_ID_OBJ_MGR);
 		goto pdev_destroy;
 	}
 
@@ -202,6 +204,7 @@ int hdd_objmgr_create_and_store_pdev(struct hdd_context *hdd_ctx)
 	return 0;
 
 pdev_destroy:
+	wlan_pdev_reset_ospriv(pdev);
 	wlan_objmgr_pdev_obj_delete(pdev);
 free_priv:
 	qdf_mem_free(priv);
@@ -265,7 +268,7 @@ int hdd_objmgr_set_peer_mlme_state(struct wlan_objmgr_vdev *vdev,
 	}
 
 	wlan_peer_obj_lock(peer);
-	wlan_peer_mlme_set_state(peer, WLAN_ASSOC_STATE);
+	wlan_peer_mlme_set_state(peer, peer_state);
 	wlan_peer_obj_unlock(peer);
 
 	wlan_objmgr_peer_release_ref(peer, WLAN_OSIF_ID);
