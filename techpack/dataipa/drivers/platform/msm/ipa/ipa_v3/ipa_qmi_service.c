@@ -1016,8 +1016,9 @@ int ipa3_qmi_add_offload_request_send(
 
 	/* currently set total max to 64 */
 	if ((ipa3_qmi_ctx->num_ipa_offload_connection < 0) ||
-		(req->filter_spec_ex2_list_len >=
-		(QMI_IPA_MAX_FILTERS_V01 -
+		(ipa3_qmi_ctx->num_ipa_offload_connection > QMI_IPA_MAX_FILTERS_V01) ||
+		(req->filter_spec_ex2_list_len >
+		(unsigned int)(QMI_IPA_MAX_FILTERS_V01 -
 			ipa3_qmi_ctx->num_ipa_offload_connection))) {
 		IPAWANDBG(
 		"cur(%d), req(%d), exceed limit (%d)\n",
@@ -1145,7 +1146,7 @@ int ipa3_qmi_rmv_offload_request_send(
 	uint32_t id;
 
 	/* check if modem up */
-	if (!ipa3_qmi_modem_init_fin ||
+	if (!req || !ipa3_qmi_ctx || !ipa3_qmi_modem_init_fin ||
 		!ipa_q6_clnt) {
 		IPAWANDBG("modem QMI haven't up yet\n");
 		return -EINVAL;
@@ -1162,8 +1163,10 @@ int ipa3_qmi_rmv_offload_request_send(
 	ipa3_qmi_ctx->num_ipa_offload_connection);
 
 	/*  max as num_ipa_offload_connection */
-	if (req->filter_handle_list_len >
-		ipa3_qmi_ctx->num_ipa_offload_connection) {
+	if (req->filter_handle_list_len > QMI_IPA_MAX_FILTERS_V01 ||
+	    ipa3_qmi_ctx->num_ipa_offload_connection < 0 ||
+	    req->filter_handle_list_len >
+		(unsigned int)ipa3_qmi_ctx->num_ipa_offload_connection) {
 		IPAWANDBG(
 		"cur(%d), req_rmv(%d)\n",
 			ipa3_qmi_ctx->num_ipa_offload_connection,
@@ -1202,12 +1205,15 @@ int ipa3_qmi_rmv_offload_request_send(
 	req_desc.msg_id = QMI_IPA_REMOVE_OFFLOAD_CONNECTION_REQ_V01;
 	req_desc.ei_array = ipa_remove_offload_connection_req_msg_v01_ei;
 
-	/* clean the Dl rules  in the cache if flag is set */
+	/* clean the Dl rules in the cache if flag is set */
 	if (req->clean_all_rules) {
-		for (i = 0; i < QMI_IPA_MAX_FILTERS_V01; i++)
-			if (ipa3_qmi_ctx->ipa_offload_cache[i].valid)
-				ipa3_qmi_ctx->ipa_offload_cache[i].valid =
-				false;
+		mutex_lock(&ipa3_qmi_lock);
+		if (ipa3_qmi_ctx) {
+			for (i = 0; i < QMI_IPA_MAX_FILTERS_V01; i++)
+				ipa3_qmi_ctx->ipa_offload_cache[i].valid = false;
+			ipa3_qmi_ctx->num_ipa_offload_connection = 0;
+		}
+		mutex_unlock(&ipa3_qmi_lock);
 	}
 
 
@@ -2373,7 +2379,7 @@ static struct qmi_msg_handler client_handlers[] = {
 	{
 		.type = QMI_INDICATION,
 		.msg_id = QMI_IPA_INSTALL_UL_FIREWALL_RULES_IND_V01,
-		.ei = ipa3_install_fltr_rule_req_msg_data_v01_ei,
+		.ei = ipa3_configure_ul_firewall_rules_ind_msg_data_v01_ei,
 		.decoded_size = sizeof(
 			struct ipa_configure_ul_firewall_rules_ind_msg_v01),
 		.fn = ipa3_q6_clnt_install_firewall_rules_ind_cb,
@@ -2489,8 +2495,8 @@ deregister_qmi_srv:
 	if (!ipa3_is_apq())
 		qmi_handle_release(ipa3_svc_handle);
 destroy_qmi_handle:
+destroy_ipa_A7_svc_wq: /* COS17_IPA_QMI_CTX_LEAK_FIX */
 	vfree(ipa3_qmi_ctx);
-destroy_ipa_A7_svc_wq:
 	if (!ipa3_is_apq()) {
 		vfree(ipa3_svc_handle);
 		ipa3_svc_handle = NULL;
@@ -2573,12 +2579,12 @@ int ipa3_vote_for_bus_bw(uint32_t *bw_mbps)
 {
 	int ret;
 
-	IPAWANDBG("Bus BW is %d\n", *bw_mbps);
-
 	if (bw_mbps == NULL) {
 		IPAWANERR("Bus BW is invalid\n");
 		return -EINVAL;
 	}
+
+	IPAWANDBG("Bus BW is %d\n", *bw_mbps);
 
 	ret = ipa3_wwan_set_modem_perf_profile(*bw_mbps);
 	if (ret)
