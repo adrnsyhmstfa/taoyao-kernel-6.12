@@ -75,9 +75,13 @@ static int cam_jpeg_process_next_hw_update(void *priv, void *data,
 		return -EINVAL;
 	}
 
-	ctx_data = (struct cam_jpeg_hw_ctx_data *)data;
+	ctx_data = (struct cam_jpeg_hw_ctx_data *)data; /* COS17_R10_W4_CAM_JPEG_HW_MGR_FIX */
 	dev_type = ctx_data->jpeg_dev_acquire_info.dev_type;
+	if (dev_type >= CAM_JPEG_RES_TYPE_MAX || !ctx_data->cdm_cmd)
+		return -EINVAL;
 	p_cfg_req = hw_mgr->dev_hw_cfg_args[dev_type][0];
+	if (!p_cfg_req)
+		return -EINVAL;
 	config_args = (struct cam_hw_config_args *)&p_cfg_req->hw_cfg_args;
 
 	if (!hw_mgr->devices[dev_type][0]->hw_ops.reset) {
@@ -125,6 +129,12 @@ static int cam_jpeg_process_next_hw_update(void *priv, void *data,
 		cdm_cfg_to_insert,
 		p_cfg_req);
 
+	if (cdm_cfg_to_insert >= config_args->num_hw_update_entries) {
+		CAM_ERR(CAM_JPEG, "cfg idx %u >= num %u",
+			cdm_cfg_to_insert, config_args->num_hw_update_entries);
+		rc = -EINVAL;
+		goto end_error;
+	}
 	cmd = (config_args->hw_update_entries + cdm_cfg_to_insert);
 	cdm_cmd->cmd_flex[cdm_cmd->cmd_arrary_count].bl_addr.mem_handle =
 		cmd->handle;
@@ -210,14 +220,19 @@ static int cam_jpeg_mgr_process_irq(void *priv, void *data)
 	hw_mgr = &g_jpeg_hw_mgr;
 
 	ctx_data = (struct cam_jpeg_hw_ctx_data *)task_data->data;
+	if (!ctx_data) {
+		CAM_ERR(CAM_JPEG, "ctx_data is NULL");
+		return -EINVAL;
+	}
+
+	mutex_lock(&g_jpeg_hw_mgr.hw_mgr_mutex);
 	if (!ctx_data->in_use) {
 		CAM_ERR(CAM_JPEG, "ctx is not in use");
+		mutex_unlock(&g_jpeg_hw_mgr.hw_mgr_mutex);
 		return -EINVAL;
 	}
 
 	dev_type = ctx_data->jpeg_dev_acquire_info.dev_type;
-
-	mutex_lock(&g_jpeg_hw_mgr.hw_mgr_mutex);
 
 	p_cfg_req = hw_mgr->dev_hw_cfg_args[dev_type][0];
 
@@ -246,6 +261,7 @@ static int cam_jpeg_mgr_process_irq(void *priv, void *data)
 	}
 
 	if ((task_data->result_size > 0) &&
+		(p_cfg_req->hw_cfg_args.num_hw_update_entries > 2) &&
 		(p_cfg_req->num_hw_entry_processed <
 			p_cfg_req->hw_cfg_args.num_hw_update_entries - 2)) {
 		/* start processing next entry before marking device free */
@@ -559,7 +575,7 @@ static int cam_jpeg_mgr_process_cmd(void *priv, void *data)
 	}
 
 	ctx_data = (struct cam_jpeg_hw_ctx_data *)config_args->ctxt_to_hw_map;
-	if (!ctx_data->in_use) {
+	if (!ctx_data || !ctx_data->in_use) {
 		CAM_ERR(CAM_JPEG, "ctx is not in use");
 		mutex_unlock(&hw_mgr->hw_mgr_mutex);
 		rc = -EINVAL;
@@ -573,8 +589,9 @@ static int cam_jpeg_mgr_process_cmd(void *priv, void *data)
 
 	if (!hw_mgr->devices[dev_type][0]->hw_ops.init) {
 		CAM_ERR(CAM_JPEG, "hw op init null ");
+		mutex_unlock(&hw_mgr->hw_mgr_mutex);
 		rc = -EFAULT;
-		goto end;
+		goto end_unusedev;
 	}
 	rc = hw_mgr->devices[dev_type][0]->hw_ops.init(
 		hw_mgr->devices[dev_type][0]->hw_priv,
@@ -582,7 +599,8 @@ static int cam_jpeg_mgr_process_cmd(void *priv, void *data)
 		sizeof(ctx_data));
 	if (rc) {
 		CAM_ERR(CAM_JPEG, "Failed to Init %d HW", dev_type);
-		goto end;
+		mutex_unlock(&hw_mgr->hw_mgr_mutex);
+		goto end_unusedev;
 	}
 
 	irq_cb.jpeg_hw_mgr_cb = cam_jpeg_hw_mgr_cb;
@@ -617,24 +635,34 @@ static int cam_jpeg_mgr_process_cmd(void *priv, void *data)
 	return rc;
 
 end_callcb:
-	mutex_unlock(&hw_mgr->hw_mgr_mutex);
+	if (hw_mgr->devices[dev_type][0]->hw_ops.deinit)
+		hw_mgr->devices[dev_type][0]->hw_ops.deinit(
+			hw_mgr->devices[dev_type][0]->hw_priv, NULL, 0);
 	if (p_cfg_req) {
 		hw_cfg_args = &p_cfg_req->hw_cfg_args;
-		buf_data.num_handles =
-			hw_cfg_args->num_out_map_entries;
+		buf_data.num_handles = min_t(uint32_t,
+			hw_cfg_args->num_out_map_entries,
+			ARRAY_SIZE(buf_data.resource_handle));
 		for (i = 0; i < buf_data.num_handles; i++) {
 			buf_data.resource_handle[i] =
 			hw_cfg_args->out_map_entries[i].resource_handle;
 		}
 		buf_data.request_id =
 			(uintptr_t)p_cfg_req->hw_cfg_args.priv;
+		hw_mgr->device_in_use[p_cfg_req->dev_type][0] = false;
+		hw_mgr->dev_hw_cfg_args[p_cfg_req->dev_type][0] = NULL;
+		list_add_tail(&p_cfg_req->list, &hw_mgr->free_req_list);
+	}
+	mutex_unlock(&hw_mgr->hw_mgr_mutex);
+	if (p_cfg_req && ctx_data && ctx_data->ctxt_event_cb)
 		ctx_data->ctxt_event_cb(ctx_data->context_priv,
 			CAM_CTX_EVT_ID_ERROR, &buf_data);
-	}
+	return rc;
 end_unusedev:
 	mutex_lock(&hw_mgr->hw_mgr_mutex);
 	hw_mgr->device_in_use[p_cfg_req->dev_type][0] = false;
 	hw_mgr->dev_hw_cfg_args[p_cfg_req->dev_type][0] = NULL;
+	list_add_tail(&p_cfg_req->list, &hw_mgr->free_req_list);
 
 end:
 	mutex_unlock(&hw_mgr->hw_mgr_mutex);
@@ -760,7 +788,7 @@ static int cam_jpeg_mgr_prepare_hw_update(void *hw_mgr_priv,
 
 	mutex_lock(&hw_mgr->hw_mgr_mutex);
 	ctx_data = (struct cam_jpeg_hw_ctx_data *)prepare_args->ctxt_to_hw_map;
-	if (!ctx_data->in_use) {
+	if (!ctx_data || !ctx_data->in_use) {
 		CAM_ERR(CAM_JPEG, "ctx is not in use");
 		mutex_unlock(&hw_mgr->hw_mgr_mutex);
 		return -EINVAL;
@@ -819,15 +847,24 @@ static int cam_jpeg_mgr_prepare_hw_update(void *hw_mgr_priv,
 
 	prepare_args->num_out_map_entries = 0;
 
+	prepare_args->num_in_map_entries = 0;
 	for (i = 0, j = 0, k = 0; i < packet->num_io_configs; i++) {
 		if (io_cfg_ptr[i].direction == CAM_BUF_INPUT) {
+			if (j >= prepare_args->max_in_map_entries) {
+				CAM_ERR(CAM_JPEG, "in map entries overflow");
+				return -EINVAL;
+			}
 			prepare_args->in_map_entries[j].resource_handle =
 				io_cfg_ptr[i].resource_type;
 			prepare_args->in_map_entries[j++].sync_id =
 				io_cfg_ptr[i].fence;
 			prepare_args->num_in_map_entries++;
 		} else {
-			prepare_args->in_map_entries[k].resource_handle =
+			if (k >= prepare_args->max_out_map_entries) {
+				CAM_ERR(CAM_JPEG, "out map entries overflow");
+				return -EINVAL;
+			}
+			prepare_args->out_map_entries[k].resource_handle =
 				io_cfg_ptr[i].resource_type;
 			prepare_args->out_map_entries[k++].sync_id =
 				io_cfg_ptr[i].fence;
@@ -840,6 +877,12 @@ static int cam_jpeg_mgr_prepare_hw_update(void *hw_mgr_priv,
 	CAM_DBG(CAM_JPEG, "received num cmd buf %d", packet->num_cmd_buf);
 
 	j = prepare_args->num_hw_update_entries;
+	if (j >= prepare_args->max_hw_update_entries ||
+		packet->num_cmd_buf >
+		(prepare_args->max_hw_update_entries - j - 1)) {
+		CAM_ERR(CAM_JPEG, "hw update entries overflow");
+		return -EINVAL;
+	}
 	rc = cam_packet_util_get_kmd_buffer(packet, &kmd_buf);
 	if (rc) {
 		CAM_ERR(CAM_JPEG, "get kmd buf failed %d", rc);
@@ -855,6 +898,9 @@ static int cam_jpeg_mgr_prepare_hw_update(void *hw_mgr_priv,
 	j++;
 
 	for (i = 0; i < packet->num_cmd_buf;  i++, j++) {
+		rc = cam_packet_util_validate_cmd_desc(&cmd_desc[i]);
+		if (rc)
+			return rc;
 		prepare_args->hw_update_entries[j].len =
 			(uint32_t)cmd_desc[i].length;
 		prepare_args->hw_update_entries[j].handle =
@@ -983,10 +1029,10 @@ static int cam_jpeg_mgr_flush_req(void *hw_mgr_priv,
 	if (flush_args->num_req_pending)
 		return 0;
 
-	request_id = (uintptr_t)flush_args->flush_req_active[0];
-
 	if (!flush_args->num_req_active)
 		return 0;
+
+	request_id = (uintptr_t)flush_args->flush_req_active[0];
 
 	if (request_id <= 0) {
 		CAM_ERR(CAM_JPEG, "Invalid red id %ld", request_id);
@@ -1126,14 +1172,13 @@ static int cam_jpeg_mgr_release_hw(void *hw_mgr_priv, void *release_hw_args)
 	}
 
 	ctx_data = (struct cam_jpeg_hw_ctx_data *)release_hw->ctxt_to_hw_map;
+	mutex_lock(&hw_mgr->hw_mgr_mutex);
 	if (!ctx_data->in_use) {
 		CAM_ERR(CAM_JPEG, "ctx is not in use");
 		mutex_unlock(&hw_mgr->hw_mgr_mutex);
 		return -EINVAL;
 	}
 	dev_type = ctx_data->jpeg_dev_acquire_info.dev_type;
-
-	mutex_lock(&hw_mgr->hw_mgr_mutex);
 	if (hw_mgr->cdm_info[dev_type][0].ref_cnt == 0) {
 		mutex_unlock(&hw_mgr->hw_mgr_mutex);
 		CAM_ERR(CAM_JPEG, "Error Unbalanced deinit");
@@ -1155,7 +1200,6 @@ static int cam_jpeg_mgr_release_hw(void *hw_mgr_priv, void *release_hw_args)
 
 	rc = cam_jpeg_mgr_release_ctx(hw_mgr, ctx_data);
 	if (rc) {
-		mutex_unlock(&hw_mgr->hw_mgr_mutex);
 		CAM_ERR(CAM_JPEG, "JPEG release ctx failed");
 		kfree(ctx_data->cdm_cmd);
 		ctx_data->cdm_cmd = NULL;
@@ -1232,6 +1276,7 @@ static int cam_jpeg_mgr_acquire_hw(void *hw_mgr_priv, void *acquire_hw_args)
 	}
 	dev_type = ctx_data->jpeg_dev_acquire_info.dev_type;
 	if (!hw_mgr->cdm_info[dev_type][0].ref_cnt) {
+		memset(&cdm_acquire, 0, sizeof(cdm_acquire));
 
 		if (dev_type == CAM_JPEG_RES_TYPE_ENC) {
 			memcpy(cdm_acquire.identifier,
@@ -1266,6 +1311,11 @@ static int cam_jpeg_mgr_acquire_hw(void *hw_mgr_priv, void *acquire_hw_args)
 		hw_mgr->cdm_info[dev_type][0].ref_cnt++;
 	}
 
+	if (!hw_mgr->cdm_info[dev_type][0].cdm_ops ||
+		!hw_mgr->cdm_info[dev_type][0].cdm_ops->cdm_required_size_changebase) {
+		rc = -EINVAL;
+		goto start_cdm_hdl_failed;
+	}
 	size =
 	hw_mgr->cdm_info[dev_type][0].cdm_ops->cdm_required_size_changebase();
 
@@ -1309,6 +1359,7 @@ start_cdm_hdl_failed:
 	hw_mgr->cdm_info[dev_type][0].ref_cnt--;
 acq_cdm_hdl_failed:
 	kfree(ctx_data->cdm_cmd);
+	ctx_data->cdm_cmd = NULL;
 jpeg_release_ctx:
 	cam_jpeg_mgr_release_ctx(hw_mgr, ctx_data);
 	mutex_unlock(&hw_mgr->hw_mgr_mutex);
@@ -1449,7 +1500,7 @@ static int cam_jpeg_init_devices(struct device_node *of_node,
 		goto num_dev_failed;
 	}
 	count = of_property_count_strings(of_node, "compat-hw-name");
-	if (!count) {
+	if (count <= 0) {
 		CAM_ERR(CAM_JPEG,
 			"no compat hw found in dev tree, count = %d",
 			count);
@@ -1458,12 +1509,13 @@ static int cam_jpeg_init_devices(struct device_node *of_node,
 	}
 
 	rc = of_property_read_u32(of_node, "num-jpeg-enc", &num_dev);
-	if (rc) {
+	if (rc || !num_dev) {
 		CAM_ERR(CAM_JPEG, "read num enc devices failed %d", rc);
+		rc = rc ? rc : -EINVAL;
 		goto num_enc_failed;
 	}
-	g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_ENC] = kzalloc(
-		sizeof(struct cam_hw_intf *) * num_dev, GFP_KERNEL);
+	g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_ENC] = kcalloc(num_dev,
+		sizeof(struct cam_hw_intf *), GFP_KERNEL);
 	if (!g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_ENC]) {
 		rc = -ENOMEM;
 		CAM_ERR(CAM_JPEG, "getting number of dma dev nodes failed");
@@ -1471,13 +1523,14 @@ static int cam_jpeg_init_devices(struct device_node *of_node,
 	}
 
 	rc = of_property_read_u32(of_node, "num-jpeg-dma", &num_dma_dev);
-	if (rc) {
+	if (rc || !num_dma_dev) {
 		CAM_ERR(CAM_JPEG, "get num dma dev nodes failed %d", rc);
+		rc = rc ? rc : -EINVAL;
 		goto num_dma_failed;
 	}
 
-	g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_DMA] = kzalloc(
-		sizeof(struct cam_hw_intf *) * num_dma_dev, GFP_KERNEL);
+	g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_DMA] = kcalloc(num_dma_dev,
+		sizeof(struct cam_hw_intf *), GFP_KERNEL);
 	if (!g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_DMA]) {
 		rc = -ENOMEM;
 		goto num_dma_failed;
@@ -1512,6 +1565,7 @@ static int cam_jpeg_init_devices(struct device_node *of_node,
 			child_pdev);
 		if (!child_dev_intf) {
 			CAM_ERR(CAM_JPEG, "no child device");
+			put_device(&child_pdev->dev);
 			of_node_put(child_node);
 			rc = -ENODEV;
 			goto compat_hw_name_failed;
@@ -1521,20 +1575,31 @@ static int cam_jpeg_init_devices(struct device_node *of_node,
 			child_dev_intf->hw_type,
 			child_dev_intf->hw_idx);
 
-		if ((child_dev_intf->hw_type == CAM_JPEG_DEV_ENC &&
+		if ((child_dev_intf->hw_type != CAM_JPEG_DEV_ENC &&
+			child_dev_intf->hw_type != CAM_JPEG_DEV_DMA) ||
+			(child_dev_intf->hw_type == CAM_JPEG_DEV_ENC &&
 			child_dev_intf->hw_idx >= num_dev) ||
 			(child_dev_intf->hw_type == CAM_JPEG_DEV_DMA &&
 			child_dev_intf->hw_idx >= num_dma_dev)) {
 			CAM_ERR(CAM_JPEG, "index out of range");
+			put_device(&child_pdev->dev);
+			of_node_put(child_node);
 			rc = -ENODEV;
 			goto compat_hw_name_failed;
 		}
 		g_jpeg_hw_mgr.devices[child_dev_intf->hw_type]
 			[child_dev_intf->hw_idx] = child_dev_intf;
 
+		put_device(&child_pdev->dev);
 		of_node_put(child_node);
 	}
 
+	if (!g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_ENC][0] ||
+		!g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_DMA][0]) {
+		CAM_ERR(CAM_JPEG, "missing jpeg enc/dma device");
+		rc = -ENODEV;
+		goto compat_hw_name_failed;
+	}
 	enc_hw = (struct cam_hw_info *)
 		g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_ENC][0]->hw_priv;
 	enc_soc_info = &enc_hw->soc_info;
@@ -1551,12 +1616,16 @@ static int cam_jpeg_init_devices(struct device_node *of_node,
 		CAM_JPEG_CMD_GET_NUM_PID,
 		&g_jpeg_hw_mgr.num_pid[CAM_JPEG_DEV_ENC],
 		sizeof(uint32_t));
+	if (rc)
+		goto compat_hw_name_failed;
 
 	rc = g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_DMA][0]->hw_ops.process_cmd(
 		g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_DMA][0]->hw_priv,
 		CAM_JPEG_CMD_GET_NUM_PID,
 		&g_jpeg_hw_mgr.num_pid[CAM_JPEG_DEV_DMA],
 		sizeof(uint32_t));
+	if (rc)
+		goto compat_hw_name_failed;
 
 	*p_num_enc_dev = num_dev;
 	*p_num_dma_dev = num_dma_dev;
@@ -1565,8 +1634,10 @@ static int cam_jpeg_init_devices(struct device_node *of_node,
 
 compat_hw_name_failed:
 	kfree(g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_DMA]);
+	g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_DMA] = NULL;
 num_dma_failed:
 	kfree(g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_ENC]);
+	g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_ENC] = NULL;
 num_enc_failed:
 num_dev_failed:
 
@@ -1581,7 +1652,7 @@ static int cam_jpeg_mgr_hw_dump(void *hw_mgr_priv, void *dump_hw_args)
 	size_t                          remain_len;
 	uint32_t                        min_len;
 	uint32_t                        dev_type;
-	uint64_t                        diff;
+	s64                             diff;
 	uint64_t                       *addr, *start;
 	struct timespec64               cur_ts;
 	struct timespec64               req_ts;
@@ -1629,7 +1700,7 @@ static int cam_jpeg_mgr_hw_dump(void *hw_mgr_priv, void *dump_hw_args)
 
 hw_dump:
 	cur_time = ktime_get();
-	diff = ktime_us_delta(p_cfg_req->submit_timestamp, cur_time);
+	diff = ktime_us_delta(cur_time, p_cfg_req->submit_timestamp);
 	cur_ts = ktime_to_timespec64(cur_time);
 	req_ts = ktime_to_timespec64(p_cfg_req->submit_timestamp);
 
@@ -1658,7 +1729,7 @@ hw_dump:
 		CAM_ERR(CAM_JPEG, "Invalid handle %u rc %d",
 			dump_args->buf_handle, rc);
 		mutex_unlock(&hw_mgr->hw_mgr_mutex);
-		return -rc;
+		return rc;
 	}
 
 	if (jpeg_dump_args.buf_len <= dump_args->offset) {
@@ -1731,6 +1802,10 @@ static void cam_jpeg_mgr_dump_pf_data(
 
 	ctx_data = (struct cam_jpeg_hw_ctx_data  *)hw_cmd_args->ctxt_to_hw_map;
 	packet  = hw_cmd_args->u.pf_args.pf_data.packet;
+	if (!ctx_data || !packet) {
+		CAM_ERR(CAM_JPEG, "Invalid ctx_data/packet");
+		return;
+	}
 
 	jpeg_pid_mid_args.fault_mid = hw_cmd_args->u.pf_args.mid;
 	jpeg_pid_mid_args.pid = hw_cmd_args->u.pf_args.pid;
@@ -1873,9 +1948,13 @@ static int cam_jpeg_mgr_create_debugfs_entry(void)
 	struct dentry *dbgfileptr = NULL;
 
 	dbgfileptr = debugfs_create_dir("camera_jpeg", NULL);
-	if (!dbgfileptr) {
-		CAM_ERR(CAM_JPEG, "DebugFS could not create directory!");
-		rc = -ENOENT;
+	if (IS_ERR_OR_NULL(dbgfileptr)) {
+		if (PTR_ERR(dbgfileptr) == -ENODEV) {
+			CAM_WARN(CAM_JPEG, "DebugFS not enabled in kernel!");
+		} else {
+			CAM_ERR(CAM_JPEG, "DebugFS could not create directory!");
+			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
+		}
 		goto err;
 	}
 	/* Store parent inode for cleanup in caller */
@@ -1981,10 +2060,22 @@ int cam_jpeg_hw_mgr_init(struct device_node *of_node, uint64_t *hw_mgr_hdl,
 	if (!rc)
 		return rc;
 
+	debugfs_remove_recursive(g_jpeg_hw_mgr.dentry);
+	g_jpeg_hw_mgr.dentry = NULL;
+	cam_req_mgr_workq_destroy(&g_jpeg_hw_mgr.work_process_irq_cb);
+	cam_req_mgr_workq_destroy(&g_jpeg_hw_mgr.work_process_frame);
+	kfree(g_jpeg_hw_mgr.process_irq_cb_work_data);
+	g_jpeg_hw_mgr.process_irq_cb_work_data = NULL;
+	kfree(g_jpeg_hw_mgr.process_frame_work_data);
+	g_jpeg_hw_mgr.process_frame_work_data = NULL;
 cdm_iommu_failed:
 	cam_smmu_destroy_handle(g_jpeg_hw_mgr.iommu_hdl);
-	g_jpeg_hw_mgr.iommu_hdl = 0;
+	g_jpeg_hw_mgr.iommu_hdl = -1;
 smmu_get_failed:
+	kfree(g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_DMA]);
+	g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_DMA] = NULL;
+	kfree(g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_ENC]);
+	g_jpeg_hw_mgr.devices[CAM_JPEG_DEV_ENC] = NULL;
 	mutex_destroy(&g_jpeg_hw_mgr.hw_mgr_mutex);
 	for (i = 0; i < CAM_JPEG_CTX_MAX; i++)
 		mutex_destroy(&g_jpeg_hw_mgr.ctx_data[i].ctx_mutex);
