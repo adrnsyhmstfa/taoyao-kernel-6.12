@@ -181,8 +181,7 @@ static int qcom_llcc_event_init(struct perf_event *event)
 	    event->attr.type != PERF_TYPE_RAW)
 		return -ENOENT;
 
-	if (event->cpu < 0 || event->cpu >= NUM_COUNTERS ||
-	    event->cpu >= CLEAR_POS)
+	if (event->cpu < 0 || event->cpu >= NUM_COUNTERS)
 		return -EINVAL;
 
 	if (config == LLCC_RD_EV) {
@@ -413,7 +412,6 @@ static struct platform_driver qcom_llcc_pmu_driver = {
 		.suppress_bind_attrs = true,
 	},
 	.probe = qcom_llcc_pmu_probe,
-	.remove = qcom_llcc_pmu_remove,
 };
 module_platform_driver(qcom_llcc_pmu_driver);
 
