@@ -43,10 +43,12 @@
 #include "wlan_mlo_link_force.h"
 #endif
 
+/* COS17_R7_W5_POLICY_MGR_INIT_DEINIT_FIX */
 static QDF_STATUS policy_mgr_psoc_obj_create_cb(struct wlan_objmgr_psoc *psoc,
 		void *data)
 {
 	struct policy_mgr_psoc_priv_obj *policy_mgr_ctx;
+	QDF_STATUS status;
 
 	policy_mgr_ctx = qdf_mem_malloc(
 		sizeof(struct policy_mgr_psoc_priv_obj));
@@ -57,10 +59,15 @@ static QDF_STATUS policy_mgr_psoc_obj_create_cb(struct wlan_objmgr_psoc *psoc,
 	policy_mgr_ctx->old_hw_mode_index = POLICY_MGR_DEFAULT_HW_MODE_INDEX;
 	policy_mgr_ctx->new_hw_mode_index = POLICY_MGR_DEFAULT_HW_MODE_INDEX;
 
-	wlan_objmgr_psoc_component_obj_attach(psoc,
+	status = wlan_objmgr_psoc_component_obj_attach(psoc,
 			WLAN_UMAC_COMP_POLICY_MGR,
 			policy_mgr_ctx,
 			QDF_STATUS_SUCCESS);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		policy_mgr_err("Failed to attach policy_mgr ctx");
+		qdf_mem_free(policy_mgr_ctx);
+		return status;
+	}
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -71,6 +78,10 @@ static QDF_STATUS policy_mgr_psoc_obj_destroy_cb(struct wlan_objmgr_psoc *psoc,
 	struct policy_mgr_psoc_priv_obj *policy_mgr_ctx;
 
 	policy_mgr_ctx = policy_mgr_get_context(psoc);
+	if (!policy_mgr_ctx) {
+		policy_mgr_err("invalid context");
+		return QDF_STATUS_E_FAILURE;
+	}
 	wlan_objmgr_psoc_component_obj_detach(psoc,
 					WLAN_UMAC_COMP_POLICY_MGR,
 					policy_mgr_ctx);
@@ -1070,6 +1081,7 @@ QDF_STATUS policy_mgr_deregister_hdd_cb(struct wlan_objmgr_psoc *psoc)
 	pm_ctx->hdd_cbacks.hdd_is_chan_switch_in_progress = NULL;
 	pm_ctx->hdd_cbacks.hdd_is_cac_in_progress = NULL;
 	pm_ctx->hdd_cbacks.hdd_get_ap_6ghz_capable = NULL;
+	pm_ctx->hdd_cbacks.wlan_hdd_indicate_active_ndp_cnt = NULL;
 	pm_ctx->hdd_cbacks.wlan_get_ap_prefer_conc_ch_params = NULL;
 	pm_ctx->hdd_cbacks.wlan_get_sap_acs_band = NULL;
 	pm_ctx->hdd_cbacks.wlan_set_tx_rx_nss_cb = NULL;
