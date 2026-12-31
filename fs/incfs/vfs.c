@@ -79,7 +79,8 @@ static const struct super_operations incfs_super_ops = {
 	.statfs = simple_statfs,
 	.remount_fs = incfs_remount_fs,
 	.alloc_inode	= alloc_inode,
-	.destroy_inode	= free_inode,
+	/* COS17_R13_W3_VFS_INODE_FIX */
+	.free_inode	= free_inode,
 	.evict_inode = evict_inode,
 	.show_options = show_options
 };
@@ -460,6 +461,11 @@ static struct dentry *open_or_create_special_dir(struct dentry *backing_dir,
 	} else if (IS_ERR(index_dentry)) {
 		return index_dentry;
 	} else if (d_really_is_positive(index_dentry)) {
+		/* COS17_R13_W3_VFS_INDEX_DIR_FIX */
+		if (!d_is_dir(index_dentry)) {
+			dput(index_dentry);
+			return ERR_PTR(-ENOTDIR);
+		}
 		/* Index already exists. */
 		*created = false;
 		return index_dentry;
@@ -780,6 +786,10 @@ static long ioctl_fill_blocks(struct file *f, void __user *arg)
 
 	if (copy_from_user(&fill_blocks, usr_fill_blocks, sizeof(fill_blocks)))
 		return -EFAULT;
+
+	/* COS17_R13_W3_VFS_FILL_COUNT_FIX */
+	if (fill_blocks.count > (u64)INT_MAX)
+		return -EINVAL;
 
 	usr_fill_block_array = u64_to_user_ptr(fill_blocks.fill_blocks);
 	data_buf = (u8 *)kzalloc(data_buf_size, GFP_NOFS);
@@ -1280,6 +1290,11 @@ static int dir_link(struct dentry *old_dentry, struct inode *dir,
 
 	get_incfs_backing_path(old_dentry, &backing_old_path);
 	get_incfs_backing_path(new_dentry, &backing_new_path);
+	/* COS17_R13_W3_VFS_LINK_NULL_FIX */
+	if (!backing_old_path.dentry || !backing_new_path.dentry) {
+		error = -EBADF;
+		goto out;
+	}
 
 	if (backing_new_path.dentry->d_parent == mi->mi_index_dir) {
 		/* Can't link to .index */
@@ -1548,13 +1563,16 @@ static int file_release(struct inode *inode, struct file *file)
 static int dentry_revalidate(struct dentry *d, unsigned int flags)
 {
 	struct path backing_path = {};
-	struct inode_info *info = get_incfs_node(d_inode(d));
-	struct inode *binode = (info == NULL) ? NULL : info->n_backing_inode;
+	struct inode_info *info;
+	struct inode *binode;
 	struct dentry *backing_dentry = NULL;
 	int result = 0;
 
 	if (flags & LOOKUP_RCU)
 		return -ECHILD;
+
+	info = get_incfs_node(d_inode(d));
+	binode = (info == NULL) ? NULL : info->n_backing_inode;
 
 	get_incfs_backing_path(d, &backing_path);
 	backing_dentry = backing_path.dentry;
@@ -1604,7 +1622,8 @@ static struct inode *alloc_inode(struct super_block *sb)
 
 static void free_inode(struct inode *inode)
 {
-	struct inode_info *node = get_incfs_node(inode);
+	struct inode_info *node = container_of(inode, struct inode_info,
+					       n_vfs_inode);
 
 	kfree(node);
 }
@@ -1624,7 +1643,7 @@ static void evict_inode(struct inode *inode)
 		}
 	}
 
-	truncate_inode_pages(&inode->i_data, 0);
+	truncate_inode_pages_final(&inode->i_data);
 	clear_inode(inode);
 }
 
@@ -1650,6 +1669,9 @@ static int incfs_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
 		return -EINVAL;
 
 	backing_inode = d_inode(backing_dentry);
+	/* COS17_R13_W3_VFS_XATTR_SETATTR_FIX */
+	if (!backing_inode)
+		return -ENOENT;
 
 	/* incfs files are readonly, but the backing files must be writeable */
 	if (S_ISREG(backing_inode->i_mode)) {
