@@ -854,7 +854,7 @@ target_if_cm_roam_scan_get_cckm_mode(struct wlan_objmgr_vdev *vdev,
 				     uint32_t auth_mode)
 {
 	struct wlan_objmgr_psoc *psoc;
-	bool roam_offload_enable;
+	bool roam_offload_enable = false;
 
 	psoc = wlan_vdev_get_psoc(vdev);
 	if (!psoc) {
@@ -1022,6 +1022,7 @@ target_if_cm_roam_scan_offload_rssi_thresh(
 			req->boost_threshold_5g = RSSI_MAX_VALUE;
 		} else {
 			req->penalty_threshold_5g = 0;
+			req->boost_threshold_5g = 0;
 		}
 	} else {
 		if (db2dbm_enabled) {
@@ -1572,7 +1573,7 @@ target_if_cm_roam_send_start(struct wlan_objmgr_vdev *vdev,
 	wmi_unified_t wmi_handle;
 	struct wlan_objmgr_psoc *psoc;
 	uint8_t vdev_id;
-	bool bss_load_enabled;
+	bool bss_load_enabled = false;
 	bool eht_capab = false;
 	bool is_mcc_disallowed;
 
