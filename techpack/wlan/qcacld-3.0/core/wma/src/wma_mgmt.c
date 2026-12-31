@@ -349,7 +349,12 @@ int wma_peer_sta_kickout_event_handler(void *handle, uint8_t *event,
 	struct wlan_objmgr_vdev *vdev;
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
 
+	/* COS17_R7_W4_WMA_MGMT_FIX */
 	param_buf = (WMI_PEER_STA_KICKOUT_EVENTID_param_tlvs *) event;
+	if (!wma || !param_buf || !param_buf->fixed_param || !soc) {
+		wma_err("Invalid sta kickout event");
+		return -EINVAL;
+	}
 	kickout_event = param_buf->fixed_param;
 	WMI_MAC_ADDR_TO_CHAR_ARRAY(&kickout_event->peer_macaddr, macaddr);
 	if (cdp_peer_get_vdevid(soc, macaddr, &vdev_id) !=
@@ -555,6 +560,10 @@ int wma_unified_bcntx_status_event_handler(void *handle,
 	}
 
 	resp_event = param_buf->fixed_param;
+	if (!resp_event) {
+		wma_err("Invalid bcn tx response fixed param");
+		return -EINVAL;
+	}
 
 	if (resp_event->vdev_id >= wma->max_bssid) {
 		wma_err("received invalid vdev_id %d", resp_event->vdev_id);
@@ -2873,6 +2882,10 @@ int wma_tbttoffset_update_event_handler(void *handle, uint8_t *event,
 	}
 
 	tbtt_offset_event = param_buf->fixed_param;
+	if (!tbtt_offset_event) {
+		wma_err("Invalid tbtt update fixed param");
+		return -EINVAL;
+	}
 	intf = wma->interfaces;
 	vdev_map = tbtt_offset_event->vdev_map;
 	adjusted_tsf = param_buf->tbttoffset_list;
@@ -2897,10 +2910,20 @@ int wma_tbttoffset_update_event_handler(void *handle, uint8_t *event,
 			wma_err("Invalid beacon buffer");
 			return -EINVAL;
 		}
+		if (if_id >= param_buf->num_tbttoffset_list) {
+			wma_err("Invalid if_id %u >= num_tbttoffset_list %u",
+				if_id, param_buf->num_tbttoffset_list);
+			return -EINVAL;
+		}
 		/* Save the adjusted TSF */
 		intf[if_id].tsfadjust = adjusted_tsf[if_id];
 
 		qdf_spin_lock_bh(&bcn->lock);
+		if (bcn->len > sizeof(bcn_info.beacon)) {
+			qdf_spin_unlock_bh(&bcn->lock);
+			wma_err("Invalid beacon len %u", bcn->len);
+			return -EINVAL;
+		}
 		qdf_mem_zero(&bcn_info, sizeof(bcn_info));
 		qdf_mem_copy(bcn_info.beacon,
 			     qdf_nbuf_data(bcn->buf), bcn->len);
@@ -3044,7 +3067,11 @@ void wma_send_beacon(tp_wma_handle wma, tpSendbeaconParams bcn_info)
 			goto send_rsp;
 		}
 
-		if (bcn_info->p2pIeOffset) {
+		if (bcn_info->p2pIeOffset &&
+		    ((uint32_t)bcn_info->p2pIeOffset + 2) <=
+		    sizeof(bcn_info->beacon) &&
+		    ((uint32_t)bcn_info->p2pIeOffset + 2) <=
+		    bcn_info->beaconLength) {
 			p2p_ie = bcn_info->beacon + bcn_info->p2pIeOffset;
 			wma_debug("p2pIe is present - vdev_id %hu, p2p_ie = %pK, p2p ie len = %hu",
 				  vdev_id, p2p_ie, p2p_ie[1]);
@@ -3423,7 +3450,7 @@ int wma_mgmt_tx_bundle_completion_handler(void *handle, uint8_t *buf,
 	uint32_t num_reports;
 	uint32_t *desc_ids;
 	uint32_t *status;
-	uint32_t i, buf_len;
+	uint32_t i, buf_len = 0;
 	bool excess_data = false;
 
 	param_buf = (WMI_MGMT_TX_BUNDLE_COMPLETION_EVENTID_param_tlvs *)buf;
@@ -3432,6 +3459,10 @@ int wma_mgmt_tx_bundle_completion_handler(void *handle, uint8_t *buf,
 		return -EINVAL;
 	}
 	cmpl_params = param_buf->fixed_param;
+	if (!cmpl_params) {
+		wma_err("Invalid mgmt Tx bundle completion fixed param");
+		return -EINVAL;
+	}
 	num_reports = cmpl_params->num_reports;
 	desc_ids = (uint32_t *)(param_buf->desc_ids);
 	status = (uint32_t *)(param_buf->status);
@@ -3454,7 +3485,8 @@ int wma_mgmt_tx_bundle_completion_handler(void *handle, uint8_t *buf,
 	}
 
 	if ((cmpl_params->num_reports > param_buf->num_desc_ids) ||
-	    (cmpl_params->num_reports > param_buf->num_status)) {
+	    (cmpl_params->num_reports > param_buf->num_status) ||
+	    (num_reports && (!desc_ids || !status))) {
 		wma_err("Invalid num_reports %d, num_desc_ids %d, num_status %d",
 			 cmpl_params->num_reports, param_buf->num_desc_ids,
 			 param_buf->num_status);
@@ -3463,7 +3495,8 @@ int wma_mgmt_tx_bundle_completion_handler(void *handle, uint8_t *buf,
 
 	for (i = 0; i < num_reports; i++) {
 		if ((ucfg_pkt_capture_get_pktcap_mode(wma_handle->psoc) &
-		    PKT_CAPTURE_MODE_MGMT_ONLY) && param_buf->mgmt_hdr) {
+		    PKT_CAPTURE_MODE_MGMT_ONLY) && param_buf->mgmt_hdr &&
+		    i < param_buf->num_mgmt_hdr) {
 			struct mgmt_offload_event_params params = {0};
 
 			wma_extract_mgmt_offload_event_params(
