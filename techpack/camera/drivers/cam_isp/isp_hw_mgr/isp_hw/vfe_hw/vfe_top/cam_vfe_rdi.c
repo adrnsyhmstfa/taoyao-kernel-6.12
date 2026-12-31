@@ -73,7 +73,7 @@ static int cam_vfe_rdi_put_evt_payload(
 		CAM_ERR(CAM_ISP, "Invalid param core_info NULL");
 		return -EINVAL;
 	}
-	if (*evt_payload == NULL) {
+	if (!evt_payload || *evt_payload == NULL) { /* COS17_R10_W3B_CAM_VFE_RDI_FIX */
 		CAM_ERR(CAM_ISP, "No payload to put");
 		return -EINVAL;
 	}
@@ -91,9 +91,12 @@ static int cam_vfe_rdi_cpas_reg_dump(
 struct cam_vfe_mux_rdi_data *rdi_priv)
 {
 	int rc = 0;
-	struct cam_vfe_soc_private *soc_private =
-		rdi_priv->soc_info->soc_private;
+	struct cam_vfe_soc_private *soc_private;
 	uint32_t  val;
+
+	if (!rdi_priv->soc_info || !rdi_priv->soc_info->soc_private)
+		return -ENODEV;
+	soc_private = rdi_priv->soc_info->soc_private;
 
 	if (soc_private->cpas_version == CAM_CPAS_TITAN_175_V120 ||
 		soc_private->cpas_version == CAM_CPAS_TITAN_175_V130 ||
@@ -204,7 +207,8 @@ static int cam_vfe_rdi_err_irq_top_half(
 			evt_payload->ts.mono_time.tv_nsec;
 	}
 
-	for (i = 0; i < th_payload->num_registers; i++)
+	for (i = 0; i < th_payload->num_registers &&
+		i < (CAM_IFE_IRQ_REGISTERS_MAX - 1); i++)
 		evt_payload->irq_reg_val[i] = th_payload->evt_status_arr[i];
 
 	evt_payload->irq_reg_val[i] = cam_io_r(rdi_priv->mem_base +
@@ -234,20 +238,21 @@ static int cam_vfe_rdi_get_reg_update(
 		return -EINVAL;
 	}
 
-	if (!cdm_args || !cdm_args->res) {
+	if (!cdm_args || !cdm_args->res || !cdm_args->cmd.cmd_buf_addr) {
 		CAM_ERR(CAM_ISP, "Error - Invalid args");
 		return -EINVAL;
 	}
 
 	cdm_util_ops = (struct cam_cdm_utils_ops *)cdm_args->res->cdm_ops;
-	if (!cdm_util_ops) {
+	if (!cdm_util_ops || !cdm_util_ops->cdm_required_size_reg_random ||
+		!cdm_util_ops->cdm_write_regrandom) {
 		CAM_ERR(CAM_ISP, "Error - Invalid CDM ops");
 		return -EINVAL;
 	}
 
 	size = cdm_util_ops->cdm_required_size_reg_random(1);
 	/* since cdm returns dwords, we need to convert it into bytes */
-	if ((size * 4) > cdm_args->cmd.size) {
+	if (size > (U32_MAX / 4) || (size * 4) > cdm_args->cmd.size) {
 		CAM_ERR(CAM_ISP,
 			"Error - buf size:%d is not sufficient, expected: %d",
 			cdm_args->cmd.size, size * 4);
@@ -274,6 +279,8 @@ int cam_vfe_rdi_ver2_acquire_resource(
 	struct cam_vfe_mux_rdi_data   *rdi_data;
 	struct cam_vfe_acquire_args   *acquire_data;
 
+	if (!rdi_res || !acquire_param || !rdi_res->res_priv)
+		return -EINVAL;
 	rdi_data     = (struct cam_vfe_mux_rdi_data *)rdi_res->res_priv;
 	acquire_data = (struct cam_vfe_acquire_args *)acquire_param;
 
@@ -290,7 +297,7 @@ static int cam_vfe_rdi_resource_start(
 {
 	struct cam_vfe_mux_rdi_data   *rsrc_data;
 	int                            rc = 0;
-	uint32_t                       err_irq_mask[CAM_IFE_IRQ_REGISTERS_MAX];
+	uint32_t                       err_irq_mask[CAM_IFE_IRQ_REGISTERS_MAX] = {0};
 	uint32_t                 rdi_irq_mask[CAM_IFE_IRQ_REGISTERS_MAX] = {0};
 
 	if (!rdi_res) {
@@ -458,7 +465,8 @@ static int cam_vfe_rdi_handle_irq_top_half(uint32_t evt_id,
 
 	cam_isp_hw_get_timestamp(&evt_payload->ts);
 
-	for (i = 0; i < th_payload->num_registers; i++)
+	for (i = 0; i < th_payload->num_registers &&
+		i < CAM_IFE_IRQ_REGISTERS_MAX; i++)
 		evt_payload->irq_reg_val[i] = th_payload->evt_status_arr[i];
 
 	th_payload->evt_payload_priv = evt_payload;
@@ -490,6 +498,12 @@ static int cam_vfe_rdi_handle_irq_bottom_half(void *handler_priv,
 	rdi_node = handler_priv;
 	rdi_priv = rdi_node->res_priv;
 	payload = evt_payload_priv;
+	if (!rdi_priv || !rdi_priv->soc_info ||
+		!rdi_priv->soc_info->soc_private) {
+		if (rdi_priv)
+			cam_vfe_rdi_put_evt_payload(rdi_priv, &payload);
+		return -ENODEV;
+	}
 	soc_info = rdi_priv->soc_info;
 	soc_private =
 		(struct cam_vfe_soc_private *)soc_info->soc_private;
@@ -650,6 +664,7 @@ int cam_vfe_rdi_ver2_init(
 
 	return 0;
 err_init:
+	rdi_node->res_priv = NULL;
 	kfree(rdi_priv);
 	return -EINVAL;
 }
@@ -657,25 +672,31 @@ err_init:
 int cam_vfe_rdi_ver2_deinit(
 	struct cam_isp_resource_node  *rdi_node)
 {
-	struct cam_vfe_mux_rdi_data *rdi_priv = rdi_node->res_priv;
+	struct cam_vfe_mux_rdi_data *rdi_priv;
 	int                          i = 0;
 
-	INIT_LIST_HEAD(&rdi_priv->free_payload_list);
-	for (i = 0; i < CAM_VFE_RDI_EVT_MAX; i++)
-		INIT_LIST_HEAD(&rdi_priv->evt_payload[i].list);
+	if (!rdi_node) {
+		CAM_ERR(CAM_ISP, "Error! rdi_node NULL");
+		return -ENODEV;
+	}
 
+	rdi_priv = rdi_node->res_priv;
 	rdi_node->start = NULL;
 	rdi_node->stop  = NULL;
 	rdi_node->process_cmd = NULL;
 	rdi_node->top_half_handler = NULL;
 	rdi_node->bottom_half_handler = NULL;
-
 	rdi_node->res_priv = NULL;
 
 	if (!rdi_priv) {
 		CAM_ERR(CAM_ISP, "Error! rdi_priv NULL");
 		return -ENODEV;
 	}
+
+	INIT_LIST_HEAD(&rdi_priv->free_payload_list);
+	for (i = 0; i < CAM_VFE_RDI_EVT_MAX; i++)
+		INIT_LIST_HEAD(&rdi_priv->evt_payload[i].list);
+
 	kfree(rdi_priv);
 
 	return 0;
