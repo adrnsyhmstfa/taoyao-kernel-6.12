@@ -191,7 +191,12 @@ static QDF_STATUS pmo_core_arp_offload_sanity(
 		return QDF_STATUS_E_NULL_VALUE;
 	}
 
+	/* COS17_R7_W5_PMO_ARP_FIX */
 	vdev_ctx = pmo_vdev_get_priv(vdev);
+	if (!vdev_ctx || !vdev_ctx->pmo_psoc_ctx) {
+		pmo_err("vdev_ctx or pmo_psoc_ctx is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 	if (!vdev_ctx->pmo_psoc_ctx->psoc_cfg.arp_offload_enable) {
 		pmo_err("user disabled arp offload using ini");
 		return QDF_STATUS_E_INVAL;
@@ -242,6 +247,11 @@ QDF_STATUS pmo_core_arp_check_offload(struct wlan_objmgr_psoc *psoc,
 	}
 
 	vdev_ctx = pmo_vdev_get_priv(vdev);
+	if (!vdev_ctx || !vdev_ctx->pmo_psoc_ctx) {
+		pmo_err("vdev_ctx or pmo_psoc_ctx is NULL");
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_PMO_ID);
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 	psoc_ctx = vdev_ctx->pmo_psoc_ctx;
 
 	if (trigger == pmo_apps_suspend || trigger == pmo_apps_resume) {
