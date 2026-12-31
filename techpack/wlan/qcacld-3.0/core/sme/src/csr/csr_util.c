@@ -1366,7 +1366,7 @@ QDF_STATUS csr_get_modify_profile_fields(struct mac_context *mac,
 					 tCsrRoamModifyProfileFields *
 					 pModifyProfileFields)
 {
-	if (!pModifyProfileFields)
+	if (!pModifyProfileFields || !CSR_IS_SESSION_VALID(mac, sessionId))
 		return QDF_STATUS_E_FAILURE;
 
 	qdf_mem_copy(pModifyProfileFields,
@@ -1383,7 +1383,7 @@ QDF_STATUS csr_set_modify_profile_fields(struct mac_context *mac,
 {
 	struct csr_roam_session *pSession = CSR_GET_SESSION(mac, sessionId);
 
-	if (!pSession) {
+	if (!pSession || !pModifyProfileFields) {
 		sme_err("Session_id invalid %d", sessionId);
 		return QDF_STATUS_E_INVAL;
 	}
@@ -1568,7 +1568,7 @@ qdf_freq_t csr_mlme_get_concurrent_operation_freq(void)
 	struct mac_context *mac_ctx = cds_get_context(QDF_MODULE_ID_SME);
 
 	if (!mac_ctx)
-		return QDF_STATUS_E_FAILURE;
+		return 0;
 
 	return csr_get_concurrent_operation_freq(mac_ctx);
 }
