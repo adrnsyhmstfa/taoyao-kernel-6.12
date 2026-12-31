@@ -23,7 +23,12 @@ static int clk_aggregate_vdd(struct clk_vdd_class *vdd_class)
 	int cur_lvl = vdd_class->cur_level;
 	int max_lvl = vdd_class->num_levels - 1;
 	int cur_base = cur_lvl * n_reg;
-	int new_base;
+	int new_base; /* COS17_R12_W3_VDD_CLASS_FIX */
+
+	if (vdd_class->num_levels <= 0 || !uv || !r ||
+	    !vdd_class->level_votes || cur_lvl < 0 ||
+	    cur_lvl > vdd_class->num_levels)
+		return -EINVAL;
 
 	/* aggregate votes */
 	for (level = max_lvl; level > 0; level--)
@@ -54,11 +59,15 @@ static int clk_aggregate_vdd(struct clk_vdd_class *vdd_class)
 	return 0;
 
 enable_disable_fail:
-	regulator_set_voltage(r[i], uv[cur_base + i], INT_MAX);
+	regulator_set_voltage(r[i],
+			      cur_lvl < vdd_class->num_levels ? uv[cur_base + i] : 0,
+			      INT_MAX);
 
 set_voltage_fail:
 	for (i--; i >= 0; i--) {
-		regulator_set_voltage(r[i], uv[cur_base + i], INT_MAX);
+		regulator_set_voltage(r[i],
+				      cur_lvl < vdd_class->num_levels ? uv[cur_base + i] : 0,
+				      INT_MAX);
 		if (cur_lvl == 0 || cur_lvl == vdd_class->num_levels)
 			regulator_disable(r[i]);
 		else if (level == 0)
@@ -72,7 +81,8 @@ static int clk_vote_vdd_class_level(struct clk_vdd_class *vdd_class, int level)
 {
 	int ret;
 
-	if (level >= vdd_class->num_levels)
+	if (!vdd_class || !vdd_class->level_votes ||
+	    level < 0 || level >= vdd_class->num_levels)
 		return -EINVAL;
 
 	mutex_lock(&vdd_lock);
@@ -227,7 +237,7 @@ int clk_find_vdd_level(struct clk_hw *hw,
 {
 	int level;
 
-	if (!vdd_data->num_rate_max)
+	if (!vdd_data->num_rate_max || !vdd_data->rate_max)
 		return -ENODATA;
 
 	/*
