@@ -62,7 +62,8 @@ static void rmnet_ctl_probe(void *user_data)
 
 static void rmnet_ctl_remove(void *user_data)
 {
-	rmnet_ctl_endpoint_setdev(NULL);
+	rmnet_ctl_endpoint_setdev(NULL); /* COS17_R3_RMNET_CTL_IPA_RCU_FIX */
+	synchronize_rcu();
 
 	pr_info("rmnet_ctl driver removed\n");
 }
