@@ -495,10 +495,16 @@ static QDF_STATUS tdls_process_rx_mgmt(
 	}
 
 	vdev = tdls_vdev->vdev;
+	/* COS17_R7_W5_TDLS_MGMT_FIX */
 	tdls_debug("soc:%pK, frame_len:%d, rx_freq:%d, vdev_id:%d, frm_type:%d, rx_rssi:%d, buf:%pK",
 		   tdls_soc_obj->soc, rx_mgmt->frame_len,
 		   rx_mgmt->rx_freq, rx_mgmt->vdev_id, rx_mgmt->frm_type,
 		   rx_mgmt->rx_rssi, rx_mgmt->buf);
+
+	if (rx_mgmt->frame_len <= TDLS_PUBLIC_ACTION_FRAME_OFFSET + 1) {
+		tdls_err("rx_mgmt frame_len %u too short", rx_mgmt->frame_len);
+		return QDF_STATUS_E_INVAL;
+	}
 
 	if (rx_mgmt->buf[TDLS_PUBLIC_ACTION_FRAME_OFFSET + 1] ==
 	    TDLS_PUBLIC_ACTION_DISC_RESP) {
@@ -606,6 +612,15 @@ QDF_STATUS tdls_process_rx_frame(struct scheduler_msg *msg)
 	}
 
 	tdls_rx = (struct tdls_rx_mgmt_event *) msg->bodyptr;
+
+	if (!tdls_rx->tdls_soc_obj || !tdls_rx->rx_mgmt) {
+		tdls_err("invalid tdls_soc_obj or rx_mgmt");
+		if (tdls_rx->rx_mgmt)
+			qdf_mem_free(tdls_rx->rx_mgmt);
+		qdf_mem_free(msg->bodyptr);
+		msg->bodyptr = NULL;
+		return QDF_STATUS_E_INVAL;
+	}
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(tdls_rx->tdls_soc_obj->soc,
 				tdls_rx->rx_mgmt->vdev_id, WLAN_TDLS_NB_ID);
@@ -939,6 +954,16 @@ QDF_STATUS tdls_process_mgmt_req(
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	struct wlan_serialization_command cmd = {0, };
 	enum wlan_serialization_status ser_cmd_status;
+
+	if (!tdls_mgmt_req) {
+		tdls_err("tdls_mgmt_req is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	if (!tdls_mgmt_req->vdev) {
+		tdls_err("tdls_mgmt_req->vdev is NULL");
+		qdf_mem_free(tdls_mgmt_req);
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 
 	/* If connected and in Infra. Only then allow this */
 	status = tdls_validate_mgmt_request(tdls_mgmt_req);
