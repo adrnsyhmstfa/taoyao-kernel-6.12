@@ -63,8 +63,9 @@ struct clk_rpmh {
 	u32 last_sent_aggr_state;
 	u32 valid_state_mask;
 	u32 unit;
-	struct device *dev;
+	struct device *dev; /* COS17_R12_W3_RPMH_FIX */
 	struct clk_rpmh *peer;
+	bool addr_resolved;
 };
 
 struct clk_rpmh_desc {
@@ -200,8 +201,7 @@ static int clk_rpmh_send_aggregate_command(struct clk_rpmh *c)
 
 	for (; state <= RPMH_ACTIVE_ONLY_STATE; state++) {
 		if (has_state_changed(c, state)) {
-			if (cmd_state & BIT(state))
-				cmd.data = on_val;
+			cmd.data = (cmd_state & BIT(state)) ? on_val : 0;
 
 			wait = cmd_state && state == RPMH_ACTIVE_ONLY_STATE;
 			ret = clk_rpmh_send(c, state, &cmd, wait);
@@ -276,7 +276,7 @@ static unsigned long clk_rpmh_recalc_rate(struct clk_hw *hw,
 	/*
 	 * RPMh clocks have a fixed rate. Return static rate.
 	 */
-	return prate / r->div;
+	return r->div ? prate / r->div : 0;
 }
 
 static const struct clk_ops clk_rpmh_ops = {
@@ -344,16 +344,27 @@ static int clk_rpmh_bcm_set_rate(struct clk_hw *hw, unsigned long rate,
 				 unsigned long parent_rate)
 {
 	struct clk_rpmh *c = to_clk_rpmh(hw);
+	u32 old_state;
+	int ret = 0;
 
+	if (!c->unit)
+		return -EINVAL;
+
+	mutex_lock(&rpmh_clk_lock);
+	old_state = c->aggr_state;
 	c->aggr_state = rate / c->unit;
 	/*
 	 * Since any non-zero value sent to hw would result in enabling the
 	 * clock, only send the value if the clock has already been prepared.
 	 */
-	if (clk_hw_is_prepared(hw))
-		clk_rpmh_bcm_send_cmd(c, true);
+	if (clk_hw_is_prepared(hw)) {
+		ret = __clk_rpmh_bcm_send_cmd(c, true);
+		if (ret)
+			c->aggr_state = old_state;
+	}
+	mutex_unlock(&rpmh_clk_lock);
 
-	return 0;
+	return ret;
 }
 
 static long clk_rpmh_round_rate(struct clk_hw *hw, unsigned long rate,
