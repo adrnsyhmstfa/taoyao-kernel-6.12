@@ -195,6 +195,13 @@ int adreno_get_firmware(struct adreno_device *adreno_dev,
 		return ret;
 	}
 
+	if (fw->size < 4 * sizeof(u32)) { /* COS17_R6_ADRENO_CORE_FIX */
+		dev_err(device->dev, "Invalid firmware(%s) size: %zu\n",
+				fwfile, fw->size);
+		release_firmware(fw);
+		return -EINVAL;
+	}
+
 	firmware->memdesc = kgsl_allocate_global(device, fw->size - 4, 0,
 				KGSL_MEMFLAGS_GPUREADONLY, KGSL_MEMDESC_UCODE,
 				"ucode");
@@ -839,7 +846,9 @@ static void adreno_of_get_limits(struct adreno_device *adreno_dev,
 	struct kgsl_pwrctrl *pwrctrl = &device->pwrctrl;
 	unsigned int throttle_level;
 
-	if (!ADRENO_FEATURE(adreno_dev, ADRENO_LM) || of_property_read_u32(node,
+	if (!ADRENO_FEATURE(adreno_dev, ADRENO_LM) ||
+			!pwrctrl->num_pwrlevels ||
+			of_property_read_u32(node,
 				"qcom,throttle-pwrlevel", &throttle_level))
 		return;
 
@@ -858,7 +867,7 @@ static int adreno_of_get_legacy_pwrlevels(struct adreno_device *adreno_dev,
 	struct device_node *node;
 	int ret;
 
-	node = of_find_node_by_name(parent, "qcom,gpu-pwrlevels");
+	node = of_find_node_by_name(of_node_get(parent), "qcom,gpu-pwrlevels");
 
 	if (node == NULL) {
 		dev_err(&device->pdev->dev,
@@ -1101,7 +1110,8 @@ adreno_get_gpu_model_node(struct platform_device *pdev)
 	if (fuse_model < 0)
 		return NULL;
 
-	node = of_find_node_by_name(pdev->dev.of_node, "qcom,gpu-models");
+	node = of_find_node_by_name(of_node_get(pdev->dev.of_node),
+			"qcom,gpu-models");
 	if (node == NULL)
 		return NULL;
 
@@ -1210,7 +1220,11 @@ static int adreno_probe_llcc(struct adreno_device *adreno_dev,
 	ret = PTR_ERR_OR_ZERO(adreno_dev->gpuhtw_llc_slice);
 	if (ret) {
 		if (ret == -EPROBE_DEFER) {
-			llcc_slice_putd(adreno_dev->gpu_llc_slice);
+			if (!IS_ERR_OR_NULL(adreno_dev->gpu_llc_slice)) {
+				llcc_slice_putd(adreno_dev->gpu_llc_slice);
+				adreno_dev->gpu_llc_slice = NULL;
+				adreno_dev->gpu_llc_slice_enable = false;
+			}
 			return ret;
 		}
 
@@ -3454,7 +3468,8 @@ static bool adreno_is_hw_collapsible(struct kgsl_device *device)
 	if (!gpudev->is_hw_collapsible(adreno_dev))
 		return false;
 
-	if (gpudev->clear_pending_transactions(adreno_dev))
+	if (gpudev->clear_pending_transactions &&
+			gpudev->clear_pending_transactions(adreno_dev))
 		return false;
 
 	return true;
