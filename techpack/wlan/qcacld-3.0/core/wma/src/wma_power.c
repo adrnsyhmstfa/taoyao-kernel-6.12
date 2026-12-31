@@ -1083,6 +1083,11 @@ QDF_STATUS wma_trigger_uapsd_params(tp_wma_handle wma_handle, uint32_t vdev_id,
 	uapsd_trigger_param.delay_interval =
 		trigger_uapsd_params->delay_interval;
 
+	if (vdev_id >= wma_handle->max_bssid) {
+		wma_err("Invalid vdev_id %u", vdev_id);
+		return QDF_STATUS_E_INVAL;
+	}
+
 	bssid = wma_get_vdev_bssid(wma_handle->interfaces[vdev_id].vdev);
 	if (!bssid) {
 		wma_err("Failed to get bssid for vdev_%d", vdev_id);
@@ -1105,9 +1110,15 @@ QDF_STATUS wma_disable_uapsd_per_ac(tp_wma_handle wma_handle,
 {
 	QDF_STATUS ret;
 	uint8_t *bssid;
-	struct wma_txrx_node *iface = &wma_handle->interfaces[vdev_id];
+	struct wma_txrx_node *iface;
 	struct sta_uapsd_params uapsd_trigger_param;
 	enum uapsd_up user_priority;
+
+	if (vdev_id >= wma_handle->max_bssid) {
+		wma_err("Invalid vdev_id %u", vdev_id);
+		return QDF_STATUS_E_INVAL;
+	}
+	iface = &wma_handle->interfaces[vdev_id];
 
 	wma_debug("Disable Uapsd per ac vdevId %d ac %d", vdev_id, ac);
 
@@ -1219,6 +1230,10 @@ int wma_pdev_temperature_evt_handler(void *handle, uint8_t *event,
 	}
 
 	wmi_event = param_buf->fixed_param;
+	if (!wmi_event) {
+		wma_err("Invalid pdev_temperature fixed param");
+		return -EINVAL;
+	}
 	wma_info("temperature: %d", wmi_event->value);
 
 	sme_msg.type = eWNI_SME_MSG_GET_TEMPERATURE_IND;
@@ -1405,17 +1420,20 @@ static void wma_p2p_create_sub_ie_noa(uint8_t *buf,
 				      uint16_t *new_noa_sub_ie_len)
 {
 	uint8_t tmp_octet = 0;
+	uint8_t num_desc;
 	int i;
 	uint8_t *buf_start = buf;
 
 	*buf++ = WMA_P2P_SUB_ELEMENT_NOA;       /* sub-element id */
 	ASSERT(noa->num_descriptors <= WMA_MAX_NOA_DESCRIPTORS);
+	num_desc = QDF_MIN(noa->num_descriptors,
+			   (uint8_t)WMA_MAX_NOA_DESCRIPTORS);
 
 	/*
 	 * Length = (2 octets for Index and CTWin/Opp PS) and
 	 * (13 octets for each NOA Descriptors)
 	 */
-	P2PIE_PUT_LE16(buf, WMA_NOA_IE_SIZE(noa->num_descriptors));
+	P2PIE_PUT_LE16(buf, WMA_NOA_IE_SIZE(num_desc));
 	buf += 2;
 
 	*buf++ = noa->index;    /* Instance Index */
@@ -1425,7 +1443,7 @@ static void wma_p2p_create_sub_ie_noa(uint8_t *buf,
 		tmp_octet |= WMA_P2P_NOA_IE_OPP_PS_SET;
 	*buf++ = tmp_octet;     /* Opp Ps and CTWin capabilities */
 
-	for (i = 0; i < noa->num_descriptors; i++) {
+	for (i = 0; i < num_desc; i++) {
 		ASSERT(noa->noa_descriptors[i].type_count != 0);
 
 		*buf++ = noa->noa_descriptors[i].type_count;
