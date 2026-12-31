@@ -290,7 +290,7 @@ int ucfg_cfr_set_timer(struct wlan_objmgr_pdev *pdev, uint32_t value)
 
 	if (wlan_cfr_is_feature_disabled(pdev)) {
 		cfr_err("cfr is disabled");
-		return QDF_STATUS_E_NOSUPPORT;
+		return -EOPNOTSUPP;
 	}
 
 	pa = wlan_objmgr_pdev_get_comp_private_obj(pdev, WLAN_UMAC_COMP_CFR);
@@ -314,7 +314,7 @@ int ucfg_cfr_get_timer(struct wlan_objmgr_pdev *pdev)
 
 	if (wlan_cfr_is_feature_disabled(pdev)) {
 		cfr_err("cfr is disabled");
-		return QDF_STATUS_E_NOSUPPORT;
+		return -EOPNOTSUPP;
 	}
 
 	pa = wlan_objmgr_pdev_get_comp_private_obj(pdev, WLAN_UMAC_COMP_CFR);
