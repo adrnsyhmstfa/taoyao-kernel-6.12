@@ -31,12 +31,17 @@ static int cam_ipe_cpas_vote(struct cam_ipe_device_core_info *core_info,
 {
 	int rc = 0;
 
+	int axi_rc = 0; /* COS17_R10_W4_IPE_CORE_FIX */
+
 	if (cpas_vote->ahb_vote_valid)
 		rc = cam_cpas_update_ahb_vote(core_info->cpas_handle,
 			&cpas_vote->ahb_vote);
-	if (cpas_vote->axi_vote_valid)
-		rc = cam_cpas_update_axi_vote(core_info->cpas_handle,
+	if (cpas_vote->axi_vote_valid) {
+		axi_rc = cam_cpas_update_axi_vote(core_info->cpas_handle,
 			&cpas_vote->axi_vote);
+		if (!rc)
+			rc = axi_rc;
+	}
 
 	if (rc)
 		CAM_ERR(CAM_PERF, "cpas vote is failed: %d", rc);
@@ -285,7 +290,7 @@ static int cam_ipe_cmd_reset(struct cam_hw_soc_info *soc_info,
 	cam_io_w_mb((uint32_t)0xF,
 		soc_info->reg_map[0].mem_base + IPE_CDM_RST_CMD);
 	while (retry_cnt < HFI_MAX_POLL_TRY) {
-		readw_poll_timeout((soc_info->reg_map[0].mem_base +
+		readl_poll_timeout((soc_info->reg_map[0].mem_base +
 			IPE_CDM_IRQ_STATUS),
 			status, ((status & IPE_RST_DONE_IRQ_STATUS_BIT) == 0x1),
 			100, 10000);
@@ -305,10 +310,11 @@ static int cam_ipe_cmd_reset(struct cam_hw_soc_info *soc_info,
 
 	/* IPE reset*/
 	status = 0;
+	retry_cnt = 0;
 	cam_io_w_mb((uint32_t)0x3,
 		soc_info->reg_map[0].mem_base + IPE_TOP_RST_CMD);
 	while (retry_cnt < HFI_MAX_POLL_TRY) {
-		readw_poll_timeout((soc_info->reg_map[0].mem_base +
+		readl_poll_timeout((soc_info->reg_map[0].mem_base +
 			IPE_TOP_IRQ_STATUS),
 			status, ((status & IPE_RST_DONE_IRQ_STATUS_BIT) == 0x1),
 			100, 10000);
@@ -373,7 +379,7 @@ int cam_ipe_process_cmd(void *device_priv, uint32_t cmd_type,
 		if (!cmd_args)
 			return -EINVAL;
 
-		cam_ipe_cpas_vote(core_info, cpas_vote);
+		rc = cam_ipe_cpas_vote(core_info, cpas_vote);
 		break;
 	}
 
@@ -386,7 +392,8 @@ int cam_ipe_process_cmd(void *device_priv, uint32_t cmd_type,
 		if (!core_info->cpas_start) {
 			rc = cam_cpas_start(core_info->cpas_handle,
 				&cpas_vote->ahb_vote, &cpas_vote->axi_vote);
-			core_info->cpas_start = true;
+			if (!rc)
+				core_info->cpas_start = true;
 		}
 		break;
 	}
@@ -406,8 +413,14 @@ int cam_ipe_process_cmd(void *device_priv, uint32_t cmd_type,
 	case CAM_ICP_IPE_CMD_UPDATE_CLK: {
 		struct cam_icp_clk_update_cmd *clk_upd_cmd = cmd_args;
 		struct cam_ahb_vote ahb_vote;
-		uint32_t clk_rate = clk_upd_cmd->curr_clk_rate;
+		uint32_t clk_rate;
 		int32_t clk_level  = 0, err = 0;
+
+		if (!clk_upd_cmd) {
+			CAM_ERR(CAM_ICP, "cmd args NULL");
+			return -EINVAL;
+		}
+		clk_rate = clk_upd_cmd->curr_clk_rate;
 
 		CAM_DBG(CAM_PERF, "ipe_src_clk rate = %d", (int)clk_rate);
 		if (!core_info->clk_enable) {
@@ -418,14 +431,15 @@ int cam_ipe_process_cmd(void *device_priv, uint32_t cmd_type,
 					hw_info->pwr_ctrl, true, 0x0);
 			}
 			rc = cam_ipe_toggle_clk(soc_info, true);
-			if (rc)
+			if (rc) {
 				CAM_ERR(CAM_ICP, "Enable failed");
-			else
-				core_info->clk_enable = true;
+				break;
+			}
+			core_info->clk_enable = true;
 			if (clk_upd_cmd->ipe_bps_pc_enable) {
 				rc = cam_ipe_handle_resume(ipe_dev);
 				if (rc)
-					CAM_ERR(CAM_ICP, "bps resume failed");
+					CAM_ERR(CAM_ICP, "ipe resume failed");
 			}
 		}
 		CAM_DBG(CAM_PERF, "clock rate %d", clk_rate);
