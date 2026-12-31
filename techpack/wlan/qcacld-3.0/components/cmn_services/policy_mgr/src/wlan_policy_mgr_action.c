@@ -240,9 +240,15 @@ QDF_STATUS policy_mgr_pdev_set_hw_mode(struct wlan_objmgr_psoc *psoc,
 	msg.context = psoc;
 	msg.request_id = request_id;
 
+	/* COS17_R7_W5_POLICY_MGR_ACTION_FIX */
 	policy_mgr_debug("set hw mode to sme: hw_mode_index: %d session:%d reason:%d action %d request_id %d",
 			 msg.hw_mode_index, msg.session_id, msg.reason, action,
 			 msg.request_id);
+
+	if (!pm_ctx->sme_cbacks.sme_pdev_set_hw_mode) {
+		policy_mgr_err("sme_pdev_set_hw_mode is NULL");
+		return QDF_STATUS_E_FAILURE;
+	}
 
 	status = pm_ctx->sme_cbacks.sme_pdev_set_hw_mode(msg);
 	if (status != QDF_STATUS_SUCCESS) {
@@ -1174,6 +1180,10 @@ policy_mgr_get_next_action(struct wlan_objmgr_psoc *psoc,
 		}
 		second_conn_table = policy_mgr_get_second_conn_action_table(
 			psoc, session_id, ch_freq, reason);
+		if (!second_conn_table) {
+			policy_mgr_err("second_conn_table is NULL");
+			return QDF_STATUS_E_FAILURE;
+		}
 		*next_action = (*second_conn_table)[second_index][band];
 		break;
 	case 2:
@@ -1186,6 +1196,10 @@ policy_mgr_get_next_action(struct wlan_objmgr_psoc *psoc,
 		}
 		third_conn_table = policy_mgr_get_third_conn_action_table(
 			psoc, session_id, ch_freq, reason);
+		if (!third_conn_table) {
+			policy_mgr_err("third_conn_table is NULL");
+			return QDF_STATUS_E_FAILURE;
+		}
 		*next_action = (*third_conn_table)[third_index][band];
 		break;
 	case 3:
@@ -2126,7 +2140,7 @@ bool policy_mgr_is_sap_restart_required_after_sta_disconnect(
 							  PM_NDI_MODE,
 							  NULL);
 
-	for (i = 0 ; i < cc_count; i++) {
+	for (i = 0; i < cc_count && i < (uint32_t)QDF_ARRAY_SIZE(vdev_id); i++) {
 		if (sap_vdev_id != INVALID_VDEV_ID &&
 		    sap_vdev_id != vdev_id[i])
 			continue;
@@ -2316,7 +2330,7 @@ policy_mgr_is_nan_sap_unsafe_ch_scc_allowed(struct policy_mgr_psoc_priv_obj
  *
  * Return: None
  */
-static void policy_mgr_nan_disable_work(void *data)
+void policy_mgr_nan_disable_work(void *data)
 {
 	struct wlan_objmgr_psoc *psoc = data;
 
@@ -2364,8 +2378,6 @@ bool policy_mgr_nan_sap_scc_on_unsafe_ch_chk(struct wlan_objmgr_psoc *psoc,
 	}
 	policy_mgr_info("NAN+SAP unsafe ch SCC not allowed. Disabling NAN");
 	/* change context to worker since this is executed in sched thread ctx*/
-	qdf_create_work(0, &pm_ctx->nan_sap_conc_work,
-			policy_mgr_nan_disable_work, psoc);
 	qdf_sched_work(0, &pm_ctx->nan_sap_conc_work);
 
 	return false;
@@ -4848,6 +4860,11 @@ QDF_STATUS policy_mgr_set_hw_mode_on_channel_switch(
 
 	if (!policy_mgr_is_hw_dbs_capable(psoc)) {
 		policy_mgr_rl_debug("PM/DBS is disabled");
+		return status;
+	}
+
+	if (!policy_mgr_get_current_pref_hw_mode_ptr) {
+		policy_mgr_err("policy_mgr_get_current_pref_hw_mode_ptr is NULL");
 		return status;
 	}
 
