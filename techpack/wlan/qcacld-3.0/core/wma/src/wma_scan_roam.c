@@ -951,6 +951,10 @@ int wma_rssi_breached_event_handler(void *handle,
 		return -EINVAL;
 	}
 	event = param_buf->fixed_param;
+	if (!event) {
+		wma_err("Invalid rssi breached fixed param");
+		return -EINVAL;
+	}
 
 	rssi.request_id = event->request_id;
 	rssi.session_id = event->vdev_id;
