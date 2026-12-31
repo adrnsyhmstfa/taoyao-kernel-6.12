@@ -149,8 +149,9 @@ __wlan_hdd_cfg80211_get_he_cap(struct wiphy *wiphy,
 	int ret;
 	QDF_STATUS status;
 	struct sk_buff *reply_skb;
+	/* COS17_R7_W1_HDD_HE_FIX */
 	uint32_t nl_buf_len;
-	struct he_capability he_cap;
+	struct he_capability he_cap = {0};
 	uint8_t he_supported = 0;
 
 	hdd_enter();
