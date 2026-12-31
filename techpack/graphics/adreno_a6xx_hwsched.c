@@ -350,8 +350,10 @@ static int a6xx_hwsched_gpu_boot(struct adreno_device *adreno_dev)
 	int ret;
 
 	ret = kgsl_mmu_start(device);
-	if (ret)
-		goto err;
+	if (ret) {
+		a6xx_hwsched_gmu_power_off(adreno_dev);
+		return ret;
+	}
 
 	ret = a6xx_gmu_oob_set(device, oob_gpu);
 	if (ret)
