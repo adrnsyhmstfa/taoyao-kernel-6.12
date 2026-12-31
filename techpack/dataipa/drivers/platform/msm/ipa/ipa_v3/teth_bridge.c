@@ -289,6 +289,8 @@ fail_cdev_add:
 fail_device_create:
 	unregister_chrdev_region(ipa3_teth_ctx->dev_num, 1);
 fail_alloc_chrdev_region:
+	if (!IS_ERR_OR_NULL(ipa3_teth_ctx->class))
+		class_destroy(ipa3_teth_ctx->class);
 	kfree(ipa3_teth_ctx);
 	ipa3_teth_ctx = NULL;
 
