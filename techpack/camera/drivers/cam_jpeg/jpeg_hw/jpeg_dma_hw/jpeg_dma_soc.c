@@ -30,15 +30,17 @@ int cam_jpeg_dma_init_soc_resources(struct cam_hw_soc_info *soc_info,
 	soc_info->soc_private = soc_private;
 	pdev = soc_info->pdev;
 
-	rc = cam_soc_util_get_dt_properties(soc_info);
+	rc = cam_soc_util_get_dt_properties(soc_info); /* COS17_R10_W4_JPEG_DMA_SOC_FIX */
 	if (rc)
-		return rc;
+		goto free_soc_private;
 
 	rc = cam_soc_util_request_platform_resource(soc_info,
 		jpeg_dma_irq_handler,
 		irq_data);
-	if (rc)
+	if (rc) {
 		CAM_ERR(CAM_JPEG, "init soc failed %d", rc);
+		goto free_soc_private;
+	}
 
 	soc_private->num_pid = 0;
 	soc_private->rd_mid = UINT_MAX;
@@ -62,6 +64,10 @@ int cam_jpeg_dma_init_soc_resources(struct cam_hw_soc_info *soc_info,
 		"cam_hw_wr_mid", &soc_private->wr_mid);
 
 end:
+	return rc;
+free_soc_private:
+	kfree(soc_private);
+	soc_info->soc_private = NULL;
 	return rc;
 }
 
