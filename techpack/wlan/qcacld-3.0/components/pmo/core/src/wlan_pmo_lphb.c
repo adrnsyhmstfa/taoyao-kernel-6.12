@@ -58,8 +58,15 @@ static QDF_STATUS pmo_core_send_lphb_enable(struct wlan_objmgr_psoc *psoc,
 		goto out;
 	}
 
+	/* COS17_R7_W5_PMO_LPHB_FIX */
 	/* target already configured, now cache command status */
 	if (ts_lphb_enable->enable && ts_lphb_enable->item > 0) {
+		if (ts_lphb_enable->item >
+		    (uint8_t)QDF_ARRAY_SIZE(psoc_ctx->wow.lphb_cache)) {
+			pmo_err("Invalid LPHB item %u", ts_lphb_enable->item);
+			qdf_status = QDF_STATUS_E_INVAL;
+			goto out;
+		}
 		i = ts_lphb_enable->item - 1;
 		qdf_spin_lock_bh(&psoc_ctx->lock);
 		psoc_ctx->wow.lphb_cache[i].cmd
