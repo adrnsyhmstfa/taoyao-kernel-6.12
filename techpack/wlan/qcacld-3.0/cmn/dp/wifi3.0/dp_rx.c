@@ -1121,9 +1121,7 @@ QDF_STATUS __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
 					num_entries_avail, &nbuf_frag_info,
 					dp_pdev, rx_desc_pool);
 
-		if (qdf_unlikely(QDF_IS_STATUS_ERROR(ret))) {
-			if (qdf_unlikely(ret  == QDF_STATUS_E_FAULT))
-				continue;
+		if (qdf_unlikely(QDF_IS_STATUS_ERROR(ret))) { /* COS17_R3_DP_RX_FIX */
 			break;
 		}
 
@@ -2137,9 +2135,10 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf, bool skip_tlvs)
 			qdf_assert_always(0);
 		}
 		nbuf = nbuf->next;
-	} while (!last_nbuf);
+	} while (!last_nbuf && nbuf);
 
-	qdf_nbuf_set_rx_chfrag_start(nbuf, 0);
+	if (nbuf)
+		qdf_nbuf_set_rx_chfrag_start(nbuf, 0);
 	qdf_nbuf_append_ext_list(parent, frag_list, frag_list_len);
 	parent->next = next;
 
