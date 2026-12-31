@@ -61,7 +61,9 @@ __wlan_hdd_cfg80211_get_concurrency_matrix(struct wiphy *wiphy,
 					   int data_len)
 {
 	uint32_t feature_set_matrix[CDS_MAX_FEATURE_SET] = {0};
-	uint8_t i, feature_sets, max_feature_sets;
+	/* COS17_R7_W1_CONC_MATRIX_FIX */
+	uint8_t i, feature_sets;
+	uint32_t max_feature_sets;
 	struct nlattr *tb[MAX_CONCURRENT_MATRIX + 1];
 	struct sk_buff *reply_skb;
 	uint32_t skb_len = NLMSG_HDRLEN;
