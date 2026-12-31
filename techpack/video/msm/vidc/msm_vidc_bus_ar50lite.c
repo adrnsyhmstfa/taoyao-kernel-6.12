@@ -37,7 +37,7 @@ static unsigned long __calculate_encoder(struct vidc_bus_vote_data *d)
 	overhead_factor = FP(1, 3, 100);
 	orig_read_factor = FP(1, 50, 100); /* L + C */
 	recon_write_factor = FP(1, 50, 100); /* L + C */
-	ref_c_read_factor = FP(0, 75, 100); /* 1.5/2  ( 1.5 Cache efficiency )*/
+	ref_c_read_factor = FP(0, 75, 100); /* 1.5/2  ( 1.5 Cache efficiency )*/ /* COS17_R6_VIDC_BUS_AR50_FIX */
 
 	fps = d->fps;
 	width = max(d->output_width, BASELINE_DIMENSIONS.width);
@@ -45,6 +45,8 @@ static unsigned long __calculate_encoder(struct vidc_bus_vote_data *d)
 	bitrate = d->bitrate > 0 ? (d->bitrate + 1000000 - 1) / 1000000 :
 		__lut(width, height, fps)->bitrate;
 	lcu_size = d->lcu_size;
+	if (lcu_size <= 0)
+		return 0;
 
 	/* Derived Parameters Setup*/
 	lcu_per_frame = DIV_ROUND_UP(width, lcu_size) *
@@ -188,6 +190,8 @@ static unsigned long __calculate_decoder(struct vidc_bus_vote_data *d)
 	bitrate = d->bitrate > 0 ? (d->bitrate + 1000000 - 1) / 1000000 :
 		__lut(width, height, fps)->bitrate;
 	lcu_size = d->lcu_size;
+	if (lcu_size <= 0)
+		return 0;
 
 	/* Derived Parameters Setup*/
 	lcu_per_frame = DIV_ROUND_UP(width, lcu_size) *
