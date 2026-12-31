@@ -785,11 +785,17 @@ lim_fill_sme_assoc_ind_params(
 
 	/* Required for indicating the frames to upper layer */
 	sme_assoc_ind->assocReqLength = assoc_ind->assocReqLength;
+	/* COS17_R7_W3_LIM_MLM_RSP_FIX */
 	if (assoc_req_alloc && assoc_ind->assocReqLength) {
 		sme_assoc_ind->assocReqPtr = qdf_mem_malloc(
 					     assoc_ind->assocReqLength);
-		qdf_mem_copy(sme_assoc_ind->assocReqPtr, assoc_ind->assocReqPtr,
-			     assoc_ind->assocReqLength);
+		if (!sme_assoc_ind->assocReqPtr) {
+			sme_assoc_ind->assocReqLength = 0;
+		} else {
+			qdf_mem_copy(sme_assoc_ind->assocReqPtr,
+				     assoc_ind->assocReqPtr,
+				     assoc_ind->assocReqLength);
+		}
 	} else {
 		sme_assoc_ind->assocReqPtr = assoc_ind->assocReqPtr;
 	}
@@ -1650,7 +1656,7 @@ lim_process_add_sta_rsp_mlo(struct mac_context *mac_ctx,
 void lim_process_sta_mlm_add_sta_rsp(struct mac_context *mac_ctx,
 	struct scheduler_msg *msg, struct pe_session *session_entry)
 {
-	tLimMlmAssocCnf mlm_assoc_cnf;
+	tLimMlmAssocCnf mlm_assoc_cnf = {0};
 	tpDphHashNode sta_ds;
 	uint32_t msg_type = LIM_MLM_ASSOC_CNF;
 	tpAddStaParams add_sta_params = (tpAddStaParams) msg->bodyptr;
@@ -2429,7 +2435,7 @@ static void lim_process_sta_mlm_add_bss_rsp(struct mac_context *mac_ctx,
 					    struct add_bss_rsp *add_bss_rsp,
 					    struct pe_session *session_entry)
 {
-	tLimMlmAssocCnf mlm_assoc_cnf;
+	tLimMlmAssocCnf mlm_assoc_cnf = {0};
 	uint32_t msg_type = LIM_MLM_ASSOC_CNF;
 	uint32_t sub_type = LIM_ASSOC;
 	tpDphHashNode sta_ds = NULL;
