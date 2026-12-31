@@ -1024,8 +1024,9 @@ void lim_send_sme_disassoc_ntf(struct mac_context *mac,
 		pSirSmeDisassocInd->vdev_id = smesessionId;
 		pSirSmeDisassocInd->reasonCode = reasonCode;
 		pSirSmeDisassocInd->status_code = reasonCode;
-		qdf_mem_copy(pSirSmeDisassocInd->bssid.bytes,
-			     pe_session->bssId, sizeof(tSirMacAddr));
+		if (pe_session)
+			qdf_mem_copy(pSirSmeDisassocInd->bssid.bytes,
+				     pe_session->bssId, sizeof(tSirMacAddr));
 		qdf_mem_copy(pSirSmeDisassocInd->peer_macaddr.bytes,
 			     peerMacAddr, sizeof(tSirMacAddr));
 
@@ -1394,8 +1395,9 @@ void lim_send_sme_deauth_ntf(struct mac_context *mac, tSirMacAddr peerMacAddr,
 		pSirSmeDeauthInd->reasonCode = REASON_UNSPEC_FAILURE;
 		pSirSmeDeauthInd->vdev_id = smesessionId;
 		pSirSmeDeauthInd->status_code = reasonCode;
-		qdf_mem_copy(pSirSmeDeauthInd->bssid.bytes, pe_session->bssId,
-			     sizeof(tSirMacAddr));
+		if (pe_session)
+			qdf_mem_copy(pSirSmeDeauthInd->bssid.bytes,
+				     pe_session->bssId, sizeof(tSirMacAddr));
 		qdf_mem_copy(pSirSmeDeauthInd->peer_macaddr.bytes, peerMacAddr,
 			     QDF_MAC_ADDR_SIZE);
 
