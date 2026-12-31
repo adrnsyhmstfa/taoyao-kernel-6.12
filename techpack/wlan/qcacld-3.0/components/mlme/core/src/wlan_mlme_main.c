@@ -2557,7 +2557,7 @@ mlme_acs_parse_weight_list(struct wlan_objmgr_psoc *psoc,
 			   struct wlan_mlme_acs *acs)
 {
 	char *acs_weight, *str1, *str2 = NULL, *acs_weight_temp, is_range = '-';
-	int freq1, freq2, normalize_factor;
+	int freq1, freq2, normalize_factor = 0;
 	uint8_t num_acs_weight = 0, num_acs_weight_range = 0, index = 0;
 	struct acs_weight *weight_list = acs->normalize_weight_chan;
 	struct acs_weight_range *range_list = acs->normalize_weight_range;
@@ -2569,8 +2569,8 @@ mlme_acs_parse_weight_list(struct wlan_objmgr_psoc *psoc,
 	if (!acs_weight)
 		return;
 
-	qdf_mem_copy(acs_weight, cfg_get(psoc, CFG_NORMALIZE_ACS_WEIGHT),
-		     ACS_WEIGHT_MAX_STR_LEN);
+	qdf_str_lcopy(acs_weight, cfg_get(psoc, CFG_NORMALIZE_ACS_WEIGHT),
+		      ACS_WEIGHT_MAX_STR_LEN);
 	acs_weight_temp = acs_weight;
 
 	while(acs_weight_temp) {
@@ -2581,6 +2581,8 @@ mlme_acs_parse_weight_list(struct wlan_objmgr_psoc *psoc,
 		freq2 = 0;
 		if (strchr(str1, is_range)) {
 			str2 = strsep(&str1, "-");
+			if (!str2 || !str1 || !range_list)
+				goto end;
 			sscanf(str2, "%d", &freq1);
 			sscanf(str1, "%d", &freq2);
 			strsep(&str1, "=");
@@ -4044,7 +4046,7 @@ static void mlme_init_fe_wlm_in_cfg(struct wlan_objmgr_psoc *psoc,
 static void mlme_init_fe_rrm_in_cfg(struct wlan_objmgr_psoc *psoc,
 				    struct wlan_mlme_fe_rrm *rrm_config)
 {
-	qdf_size_t len;
+	qdf_size_t len = 0;
 
 	rrm_config->rrm_enabled = cfg_get(psoc, CFG_RRM_ENABLE);
 	rrm_config->sap_rrm_enabled = cfg_get(psoc, CFG_SAP_RRM_ENABLE);
@@ -5729,14 +5731,19 @@ mlme_store_fw_scan_channels(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_FAILURE;
 	}
 
+	if (!chan_list)
+		return QDF_STATUS_E_INVAL;
+
 	lfr = &mlme_obj->cfg.lfr;
 	qdf_mem_zero(&lfr->saved_freq_list, sizeof(lfr->saved_freq_list));
-	lfr->saved_freq_list.num_channels = chan_list->numChan;
-	for (i = 0; i < chan_list->numChan; i++)
+	lfr->saved_freq_list.num_channels =
+		chan_list->numChan > QDF_ARRAY_SIZE(lfr->saved_freq_list.freq) ?
+		QDF_ARRAY_SIZE(lfr->saved_freq_list.freq) : chan_list->numChan;
+	for (i = 0; i < lfr->saved_freq_list.num_channels; i++)
 		lfr->saved_freq_list.freq[i] = chan_list->chanParam[i].freq;
 
 	mlme_legacy_debug("ROAM: save %d channels",
-			  chan_list->numChan);
+			  lfr->saved_freq_list.num_channels);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -5748,6 +5755,9 @@ QDF_STATUS mlme_get_fw_scan_channels(struct wlan_objmgr_psoc *psoc,
 	struct wlan_mlme_psoc_ext_obj *mlme_obj;
 	struct wlan_mlme_lfr_cfg *lfr;
 	uint16_t i;
+
+	if (!saved_num_chan)
+		return QDF_STATUS_E_INVAL;
 
 	if (!freq_list) {
 		mlme_legacy_err("ROAM: Freq list is NULL");
@@ -5763,9 +5773,13 @@ QDF_STATUS mlme_get_fw_scan_channels(struct wlan_objmgr_psoc *psoc,
 	}
 
 	lfr = &mlme_obj->cfg.lfr;
-	*saved_num_chan = lfr->saved_freq_list.num_channels;
+	*saved_num_chan =
+		lfr->saved_freq_list.num_channels >
+		QDF_ARRAY_SIZE(lfr->saved_freq_list.freq) ?
+		QDF_ARRAY_SIZE(lfr->saved_freq_list.freq) :
+		lfr->saved_freq_list.num_channels;
 
-	for (i = 0; i < lfr->saved_freq_list.num_channels; i++)
+	for (i = 0; i < *saved_num_chan; i++)
 		freq_list[i] = lfr->saved_freq_list.freq[i];
 
 	return QDF_STATUS_SUCCESS;
