@@ -3955,19 +3955,29 @@ qdf_nbuf_t dp_tx_send_msdu_multiple(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 			}
 
 			if (msdu_info->frm_type == dp_tx_frm_tso) {
-				dp_tx_tso_seg_history_add(
-						soc,
-						msdu_info->u.tso_info.curr_seg,
-						nbuf, 0, DP_TX_DESC_UNMAP);
-				dp_tx_tso_unmap_segment(soc,
-							msdu_info->u.tso_info.
-							curr_seg,
-							msdu_info->u.tso_info.
-							tso_num_seg_list);
+				struct qdf_tso_seg_elem_t *curr_seg =
+					msdu_info->u.tso_info.curr_seg;
+				struct qdf_tso_seg_elem_t *next_seg =
+					curr_seg ? curr_seg->next : NULL;
+				struct qdf_tso_num_seg_elem_t *tso_num_seg =
+					msdu_info->u.tso_info.tso_num_seg_list;
 
-				if (msdu_info->u.tso_info.curr_seg->next) {
-					msdu_info->u.tso_info.curr_seg =
-					msdu_info->u.tso_info.curr_seg->next;
+				dp_tx_tso_seg_history_add(
+						soc, curr_seg, nbuf, 0,
+						DP_TX_DESC_UNMAP);
+				dp_tx_tso_unmap_segment(soc, curr_seg,
+							tso_num_seg);
+				if (tso_num_seg &&
+				    tso_num_seg->num_seg.tso_cmn_num_seg == 0) {
+					dp_tso_num_seg_free(soc, tx_q->desc_pool_id,
+							    tso_num_seg);
+					msdu_info->u.tso_info.tso_num_seg_list = NULL;
+				}
+				if (curr_seg)
+					dp_tx_tso_desc_free(soc, tx_q->desc_pool_id,
+							    curr_seg);
+				if (next_seg) {
+					msdu_info->u.tso_info.curr_seg = next_seg;
 					i++;
 					continue;
 				}
@@ -4154,6 +4164,17 @@ static qdf_nbuf_t dp_tx_prepare_sg(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 
 	sg_info = &msdu_info->u.sg_info;
 	nr_frags = qdf_nbuf_get_nr_frags(nbuf);
+	if (nr_frags + 1 > DP_TX_MAX_NUM_FRAGS) {
+		if (qdf_nbuf_linearize(nbuf)) {
+			qdf_nbuf_free(nbuf);
+			return NULL;
+		}
+		nr_frags = qdf_nbuf_get_nr_frags(nbuf);
+		if (nr_frags + 1 > DP_TX_MAX_NUM_FRAGS) {
+			qdf_nbuf_free(nbuf);
+			return NULL;
+		}
+	}
 
 	if (QDF_STATUS_SUCCESS !=
 		qdf_nbuf_map_nbytes_single(vdev->osdev, nbuf,
@@ -8810,7 +8831,7 @@ qdf_nbuf_t dp_tx_non_std(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 
 	if (!vdev) {
 		dp_err("vdev handle for id %d is NULL", vdev_id);
-		return NULL;
+		return msdu_list;
 	}
 
 	if (tx_spec & OL_TX_SPEC_NO_FREE)
