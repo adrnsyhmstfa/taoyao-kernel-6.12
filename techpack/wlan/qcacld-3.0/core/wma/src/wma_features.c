@@ -300,8 +300,19 @@ void wma_process_link_status_req(tp_wma_handle wma,
 				 tAniGetLinkStatus *pGetLinkStatus)
 {
 	struct link_status_params cmd = {0};
-	struct wma_txrx_node *iface =
-		&wma->interfaces[pGetLinkStatus->sessionId];
+	struct wma_txrx_node *iface;
+
+	if (!pGetLinkStatus)
+		return;
+
+	if (!wma || pGetLinkStatus->sessionId >= wma->max_bssid) {
+		wma_err("Invalid wma or sessionId %d",
+			pGetLinkStatus->sessionId);
+		qdf_mem_free(pGetLinkStatus);
+		return;
+	}
+
+	iface = &wma->interfaces[pGetLinkStatus->sessionId];
 
 	if (iface->plink_status_req) {
 		wma_err("previous link status request is pending,deleting the new request");
@@ -374,6 +385,11 @@ int wma_vdev_tsf_handler(void *handle, uint8_t *data, uint32_t data_len)
 
 	param_buf = (WMI_VDEV_TSF_REPORT_EVENTID_param_tlvs *)data;
 	tsf_event = param_buf->fixed_param;
+	if (!tsf_event) {
+		wma_err("Invalid tsf_event fixed param");
+		qdf_mem_free(ptsf);
+		return -EINVAL;
+	}
 
 	ptsf->vdev_id = tsf_event->vdev_id;
 	ptsf->tsf_low = tsf_event->tsf_low;
@@ -3112,6 +3128,10 @@ wma_wake_reason_ap_assoc_lost(t_wma_handle *wma, void *event, uint32_t len)
 	}
 
 	roam_event = event_param->fixed_param;
+	if (!roam_event) {
+		wma_err("AP Assoc Lost fixed param is null");
+		return -EINVAL;
+	}
 	wma_alert("Beacon miss indication on vdev %d", roam_event->vdev_id);
 
 	wma_beacon_miss_handler(wma, roam_event->vdev_id, roam_event->rssi);
@@ -3315,7 +3335,12 @@ static int wma_wake_event_piggybacked(
 
 		/* first 4 bytes are the length, followed by the buffer */
 		pb_event_len = *(uint32_t *)event_param->wow_packet_buffer;
-		if (pb_event_len > (event_param->num_wow_packet_buffer - 4)) {
+		if (!pb_event_len) {
+			wma_debug("Empty piggybacked event buffer");
+			return 0;
+		}
+		if (pb_event_len < WMI_TLV_HDR_SIZE ||
+		    pb_event_len > (event_param->num_wow_packet_buffer - 4)) {
 			wma_err("Invalid pb_event_len from firmware, pb_event_len: %u, num_wow_packet_buffer: %u",
 				 pb_event_len,
 				 event_param->num_wow_packet_buffer);
@@ -3916,6 +3941,10 @@ int wma_wow_wakeup_host_event(void *handle, uint8_t *event, uint32_t len)
 	}
 
 	wake_info = event_param->fixed_param;
+	if (!wake_info) {
+		wma_err("Wake event fixed param is null");
+		return -EINVAL;
+	}
 
 	if (wake_info->vdev_id >= wma->max_bssid) {
 		wma_err("received invalid vdev_id %d", wake_info->vdev_id);
@@ -5034,6 +5063,10 @@ int wma_get_apf_caps_event_handler(void *handle, u_int8_t *cmd_param_info,
 	}
 
 	param_buf = (WMI_BPF_CAPABILIY_INFO_EVENTID_param_tlvs *)cmd_param_info;
+	if (!param_buf || !param_buf->fixed_param) {
+		wma_err("Invalid apf caps event buffer");
+		return -EINVAL;
+	}
 	event = param_buf->fixed_param;
 	apf_get_offload = qdf_mem_malloc(sizeof(*apf_get_offload));
 	if (!apf_get_offload)
@@ -5897,7 +5930,6 @@ int wma_get_arp_stats_handler(void *handle, uint8_t *data,
 	WMI_VDEV_GET_ARP_STAT_EVENTID_param_tlvs *param_buf;
 	wmi_vdev_get_arp_stats_event_fixed_param *data_event;
 	wmi_vdev_get_connectivity_check_stats *connect_stats_event;
-	uint8_t *buf_ptr;
 	struct rsp_stats rsp = {0};
 	struct mac_context *mac = cds_get_context(QDF_MODULE_ID_PE);
 
@@ -5935,13 +5967,9 @@ int wma_get_arp_stats_handler(void *handle, uint8_t *data,
 	rsp.ba_session_establishment_status =
 		data_event->ba_session_establishment_status;
 
-	buf_ptr = (uint8_t *)data_event;
-	buf_ptr = buf_ptr + sizeof(wmi_vdev_get_arp_stats_event_fixed_param) +
-		  WMI_TLV_HDR_SIZE;
-	connect_stats_event = (wmi_vdev_get_connectivity_check_stats *)buf_ptr;
-
-	if (((connect_stats_event->tlv_header & 0xFFFF0000) >> 16 ==
-	      WMITLV_TAG_STRUC_wmi_vdev_get_connectivity_check_stats)) {
+	if (param_buf->num_connectivity_check_stats &&
+	    param_buf->connectivity_check_stats) {
+		connect_stats_event = param_buf->connectivity_check_stats;
 		rsp.connect_stats_present = true;
 		rsp.tcp_ack_recvd = connect_stats_event->tcp_ack_recvd;
 		rsp.icmpv4_rsp_recvd = connect_stats_event->icmpv4_rsp_recvd;
@@ -6338,6 +6366,11 @@ int wma_rx_aggr_failure_event_handler(void *handle, u_int8_t *event_buf,
 
 	rx_aggr_failure_info = param_buf->fixed_param;
 	hole_info = param_buf->failure_info;
+	if (!rx_aggr_failure_info ||
+	    (rx_aggr_failure_info->num_failure_info && !hole_info)) {
+		wma_err("Invalid rx aggr failure event");
+		return -EINVAL;
+	}
 
 	if (rx_aggr_failure_info->num_failure_info > ((WMI_SVC_MSG_MAX_SIZE -
 	    sizeof(*rx_aggr_hole_event)) /
