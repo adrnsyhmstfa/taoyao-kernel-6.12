@@ -188,9 +188,10 @@ static int cam_a5_component_bind(struct device *dev,
 cpas_reg_failed:
 	cam_a5_deinit_soc_resources(&a5_dev->soc_info);
 init_soc_failure:
-match_err:
+match_err: /* COS17_R10_W4_A5_DEV_FIX */
 	kfree(a5_dev->core_info);
 core_info_alloc_failure:
+	platform_set_drvdata(pdev, NULL);
 	kfree(a5_dev);
 a5_dev_alloc_failure:
 	kfree(a5_dev_intf);
@@ -208,13 +209,23 @@ static void cam_a5_component_unbind(struct device *dev,
 	struct platform_device *pdev = to_platform_device(dev);
 
 	a5_dev_intf = platform_get_drvdata(pdev);
+	if (!a5_dev_intf)
+		return;
 	a5_dev = a5_dev_intf->hw_priv;
+	if (!a5_dev) {
+		platform_set_drvdata(pdev, NULL);
+		kfree(a5_dev_intf);
+		return;
+	}
 	core_info = (struct cam_a5_device_core_info *)a5_dev->core_info;
-	cam_cpas_unregister_client(core_info->cpas_handle);
+	if (core_info)
+		cam_cpas_unregister_client(core_info->cpas_handle);
 	cam_a5_deinit_soc_resources(&a5_dev->soc_info);
 	memset(&cam_a5_soc_info, 0, sizeof(struct a5_soc_info));
+	mutex_destroy(&a5_dev->hw_mutex);
 	kfree(a5_dev->core_info);
 	a5_dev->core_info = NULL;
+	platform_set_drvdata(pdev, NULL);
 	kfree(a5_dev);
 	kfree(a5_dev_intf);
 }
