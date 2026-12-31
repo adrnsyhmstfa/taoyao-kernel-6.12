@@ -26,12 +26,14 @@
 #include "wlan_pmo_main.h"
 #include "wlan_pmo_obj_mgmt_public_struct.h"
 
+/* COS17_R7_W5_PMO_NS_FIX */
 static void pmo_core_fill_ns_addr(struct pmo_ns_offload_params *request,
 				  struct pmo_ns_req *ns_req)
 {
-	int i;
+	uint32_t i;
 
-	for (i = 0; i < ns_req->count; i++) {
+	for (i = 0; i < ns_req->count &&
+	     i < PMO_MAC_NUM_TARGET_IPV6_NS_OFFLOAD_NA; i++) {
 		/*
 		 * Filling up the request structure
 		 * Filling the selfIPv6Addr with solicited address
@@ -338,8 +340,10 @@ QDF_STATUS pmo_core_cache_ns_offload_req(struct pmo_ns_req *ns_req)
 	if (status != QDF_STATUS_SUCCESS)
 		goto dec_ref;
 
-	if (ns_req->count == 0) {
-		pmo_debug("skip ns offload caching as ns count is 0");
+	if (ns_req->count == 0 ||
+	    ns_req->count > PMO_MAC_NUM_TARGET_IPV6_NS_OFFLOAD_NA) {
+		pmo_debug("skip ns offload caching as ns count %u is invalid",
+			  ns_req->count);
 		status = QDF_STATUS_E_INVAL;
 		goto dec_ref;
 	}
