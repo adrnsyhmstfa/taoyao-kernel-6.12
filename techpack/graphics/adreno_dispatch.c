@@ -1208,7 +1208,6 @@ static int adreno_dispatcher_queue_cmds(struct kgsl_device_private *dev_priv,
 	struct adreno_dispatch_job *job;
 	int ret;
 	unsigned int i, user_ts;
-	unsigned int old_tail, old_queued, old_ts, old_queued_ts;
 
 	/*
 	 * There is always a possibility that dispatcher may end up pushing
