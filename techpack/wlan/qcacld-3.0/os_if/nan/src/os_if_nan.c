@@ -213,7 +213,8 @@ static void os_if_get_ndi_vdev_by_ifname_cb(struct wlan_objmgr_psoc *psoc,
 		return;
 	}
 
-	if (!osif_priv->wdev) {
+	/* COS17_R7_W6_OSIF_NAN_FIX */
+	if (!osif_priv->wdev || !osif_priv->wdev->netdev) {
 		wlan_vdev_obj_unlock(vdev);
 		return;
 	}
@@ -267,6 +268,7 @@ os_if_get_ndi_vdev_by_ifname(struct wlan_objmgr_psoc *psoc, const char *ifname)
 static const uint8_t *os_if_ndi_get_if_name(struct wlan_objmgr_vdev *vdev)
 {
 	struct vdev_osif_priv *osif_priv;
+	const uint8_t *ifname;
 
 	wlan_vdev_obj_lock(vdev);
 
@@ -276,14 +278,15 @@ static const uint8_t *os_if_ndi_get_if_name(struct wlan_objmgr_vdev *vdev)
 		return NULL;
 	}
 
-	if (!osif_priv->wdev) {
+	if (!osif_priv->wdev || !osif_priv->wdev->netdev) {
 		wlan_vdev_obj_unlock(vdev);
 		return NULL;
 	}
 
+	ifname = osif_priv->wdev->netdev->name;
 	wlan_vdev_obj_unlock(vdev);
 
-	return osif_priv->wdev->netdev->name;
+	return ifname;
 }
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0) || \
@@ -1063,6 +1066,9 @@ static int os_if_nan_process_ndp_responder_req(struct wlan_objmgr_psoc *psoc,
 	struct osif_vdev_sync *vdev_sync;
 	int errno;
 
+	if (!wdev || !wdev->netdev)
+		return -EINVAL;
+
 	errno = osif_vdev_sync_op_start(wdev->netdev, &vdev_sync);
 	if (errno)
 		return errno;
@@ -1754,9 +1760,14 @@ static inline uint32_t osif_ndp_get_ndp_confirm_ind_len(
 	ch_info_len += nla_total_size(
 		vendor_attr_policy[QCA_WLAN_VENDOR_ATTR_NDP_NSS].len);
 
-	if (ndp_confirm->num_channels)
-		data_len += ndp_confirm->num_channels *
-				nla_total_size(ch_info_len);
+	if (ndp_confirm->num_channels) {
+		uint32_t num_ch = ndp_confirm->num_channels;
+
+		if (num_ch > QDF_ARRAY_SIZE(ndp_confirm->ch))
+			num_ch = QDF_ARRAY_SIZE(ndp_confirm->ch);
+		data_len += nla_total_size(num_ch *
+					   nla_total_size(ch_info_len));
+	}
 
 	return data_len;
 }
@@ -1764,17 +1775,21 @@ static inline uint32_t osif_ndp_get_ndp_confirm_ind_len(
 static QDF_STATUS os_if_ndp_confirm_pack_ch_info(struct sk_buff *event,
 				struct nan_datapath_confirm_event *ndp_confirm)
 {
-	int idx = 0;
+	uint32_t idx = 0;
+	uint32_t num_channels;
 	struct nlattr *ch_array, *ch_element;
 
-	if (!ndp_confirm->num_channels)
+	num_channels = ndp_confirm->num_channels;
+	if (num_channels > QDF_ARRAY_SIZE(ndp_confirm->ch))
+		num_channels = QDF_ARRAY_SIZE(ndp_confirm->ch);
+	if (!num_channels)
 		return QDF_STATUS_SUCCESS;
 
 	ch_array = nla_nest_start(event, QCA_WLAN_VENDOR_ATTR_NDP_CHANNEL_INFO);
 	if (!ch_array)
 		return QDF_STATUS_E_FAULT;
 
-	for (idx = 0; idx < ndp_confirm->num_channels; idx++) {
+	for (idx = 0; idx < num_channels; idx++) {
 		ch_element = nla_nest_start(event, idx);
 		if (!ch_element)
 			return QDF_STATUS_E_FAULT;
@@ -2092,7 +2107,8 @@ static void os_if_ndp_end_ind_handler(struct wlan_objmgr_vdev *vdev,
 	enum qca_nl80211_vendor_subcmds_index index =
 		QCA_NL80211_VENDOR_SUBCMD_NDP_INDEX;
 
-	if (!end_ind) {
+	if (!end_ind || !os_priv || !end_ind->num_ndp_ids ||
+	    end_ind->num_ndp_ids > U32_MAX / sizeof(*ndp_instance_array)) {
 		osif_err("Invalid ndp end indication");
 		return;
 	}
@@ -2235,7 +2251,8 @@ static void os_if_peer_departed_ind_handler(struct wlan_objmgr_vdev *vdev,
 	}
 	osif_debug("vdev_id: %d, peer_mac: "QDF_MAC_ADDR_FMT,
 		   vdev_id, QDF_MAC_ADDR_REF(peer_ind->peer_mac_addr.bytes));
-	active_peers--;
+	if (active_peers)
+		active_peers--;
 	ucfg_nan_set_active_peers(vdev, active_peers);
 	cb_obj.peer_departed_ind(vdev_id, peer_ind->sta_id,
 				&peer_ind->peer_mac_addr,
@@ -2430,9 +2447,13 @@ static inline uint32_t osif_ndp_get_ndp_sch_update_ind_len(
 			QCA_WLAN_VENDOR_ATTR_NDP_SUBCMD].len);
 	data_len += nla_total_size(vendor_attr_policy[
 			QCA_WLAN_VENDOR_ATTR_NDP_PEER_DISCOVERY_MAC_ADDR].len);
-	if (sch_update->num_ndp_instances)
-		data_len += nla_total_size(sch_update->num_ndp_instances *
-					   sizeof(uint32_t));
+	if (sch_update->num_ndp_instances) {
+		uint32_t num_inst = sch_update->num_ndp_instances;
+
+		if (num_inst > QDF_ARRAY_SIZE(sch_update->ndp_instances))
+			num_inst = QDF_ARRAY_SIZE(sch_update->ndp_instances);
+		data_len += nla_total_size(num_inst * sizeof(uint32_t));
+	}
 	data_len += nla_total_size(vendor_attr_policy[
 			QCA_WLAN_VENDOR_ATTR_NDP_SCHEDULE_UPDATE_REASON].len);
 	data_len += nla_total_size(vendor_attr_policy[
@@ -2445,9 +2466,14 @@ static inline uint32_t osif_ndp_get_ndp_sch_update_ind_len(
 	ch_info_len += nla_total_size(
 		vendor_attr_policy[QCA_WLAN_VENDOR_ATTR_NDP_NSS].len);
 
-	if (sch_update->num_ndp_instances)
-		data_len += sch_update->num_ndp_instances *
-						nla_total_size(ch_info_len);
+	if (sch_update->num_channels) {
+		uint32_t num_ch = sch_update->num_channels;
+
+		if (num_ch > QDF_ARRAY_SIZE(sch_update->ch))
+			num_ch = QDF_ARRAY_SIZE(sch_update->ch);
+		data_len += nla_total_size(num_ch *
+					   nla_total_size(ch_info_len));
+	}
 
 	return data_len;
 }
@@ -2455,18 +2481,22 @@ static inline uint32_t osif_ndp_get_ndp_sch_update_ind_len(
 static QDF_STATUS os_if_ndp_sch_update_pack_ch_info(struct sk_buff *event,
 			struct nan_datapath_sch_update_event *sch_update)
 {
-	int idx = 0;
+	uint32_t idx = 0;
+	uint32_t num_channels;
 	struct nlattr *ch_array, *ch_element;
 
-	osif_debug("num_ch: %d", sch_update->num_channels);
-	if (!sch_update->num_channels)
+	num_channels = sch_update->num_channels;
+	if (num_channels > QDF_ARRAY_SIZE(sch_update->ch))
+		num_channels = QDF_ARRAY_SIZE(sch_update->ch);
+	osif_debug("num_ch: %u", num_channels);
+	if (!num_channels)
 		return QDF_STATUS_SUCCESS;
 
 	ch_array = nla_nest_start(event, QCA_WLAN_VENDOR_ATTR_NDP_CHANNEL_INFO);
 	if (!ch_array)
 		return QDF_STATUS_E_FAULT;
 
-	for (idx = 0; idx < sch_update->num_channels; idx++) {
+	for (idx = 0; idx < num_channels; idx++) {
 		osif_debug("ch[%d]: freq: %d, width: %d, nss: %d",
 			   idx, sch_update->ch[idx].freq,
 			   sch_update->ch[idx].ch_width,
@@ -2565,7 +2595,7 @@ static void os_if_ndp_sch_update_ind_handler(struct wlan_objmgr_vdev *vdev,
 		goto ndp_sch_ind_nla_failed;
 
 	if (nla_put(vendor_event, QCA_WLAN_VENDOR_ATTR_NDP_INSTANCE_ID_ARRAY,
-		    sch_update->num_ndp_instances * sizeof(uint32_t),
+		    num_ndp_instances * sizeof(uint32_t),
 		    sch_update->ndp_instances))
 		goto ndp_sch_ind_nla_failed;
 
@@ -2575,17 +2605,17 @@ static void os_if_ndp_sch_update_ind_handler(struct wlan_objmgr_vdev *vdev,
 		goto ndp_sch_ind_nla_failed;
 
 	if (nla_put_u32(vendor_event, QCA_WLAN_VENDOR_ATTR_NDP_NUM_CHANNELS,
-			sch_update->num_channels))
+			num_channels))
 		goto ndp_sch_ind_nla_failed;
 
 	status = os_if_ndp_sch_update_pack_ch_info(vendor_event, sch_update);
 	if (QDF_IS_STATUS_ERROR(status))
 		goto ndp_sch_ind_nla_failed;
 
-	osif_debug("Flags: %d, num_instance_id: %d", sch_update->flags,
-		   sch_update->num_ndp_instances);
+	osif_debug("Flags: %d, num_instance_id: %u", sch_update->flags,
+		   num_ndp_instances);
 
-	for (idx = 0; idx < sch_update->num_ndp_instances; idx++)
+	for (idx = 0; idx < num_ndp_instances; idx++)
 		osif_debug("ndp_instance[%d]: %d", idx,
 			   sch_update->ndp_instances[idx]);
 
@@ -2988,7 +3018,7 @@ static int os_if_process_nan_enable_req(struct wlan_objmgr_pdev *pdev,
 	uint32_t chan_freq_2g, chan_freq_5g = 0;
 	uint32_t buf_len;
 	QDF_STATUS status;
-	uint32_t fine_time_meas_cap;
+	uint32_t fine_time_meas_cap = 0;
 	struct nan_enable_req *nan_req;
 	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
 
