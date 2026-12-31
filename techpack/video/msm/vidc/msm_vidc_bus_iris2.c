@@ -60,14 +60,19 @@ static unsigned long __calculate_decoder(struct vidc_bus_vote_data *d)
 
 	fps = d->fps;
 
-	lcu_size = d->lcu_size;
+	lcu_size = d->lcu_size; /* COS17_R6_VIDC_BUS_IRIS2_FIX */
+	if (lcu_size <= 0)
+		return 0;
 
 	dpb_bpp = __bpp(d->color_formats[0], d->sid);
 
 	unified_dpb_opb = d->num_formats == 1;
 
-	dpb_opb_scaling_ratio = fp_div(FP_INT(d->input_width * d->input_height),
-		FP_INT(d->output_width * d->output_height));
+	dpb_opb_scaling_ratio = (d->output_width && d->output_height) ?
+		fp_div(FP_INT(d->input_width * d->input_height),
+			FP_INT(d->output_width * d->output_height)) : FP_ONE;
+	if (!dpb_opb_scaling_ratio)
+		dpb_opb_scaling_ratio = FP_ONE;
 
 	opb_compression_enabled = d->num_formats >= 2 &&
 		__ubwc(d->color_formats[1]);
@@ -75,6 +80,8 @@ static unsigned long __calculate_decoder(struct vidc_bus_vote_data *d)
 	integer_part = Q16_INT(d->compression_ratio);
 	frac_part = Q16_FRAC(d->compression_ratio);
 	dpb_read_compression_factor = FP(integer_part, frac_part, 100);
+	if (!dpb_read_compression_factor)
+		dpb_read_compression_factor = FP_ONE;
 
 	integer_part = Q16_INT(d->complexity_factor);
 	frac_part = Q16_FRAC(d->complexity_factor);
@@ -169,7 +176,8 @@ static unsigned long __calculate_decoder(struct vidc_bus_vote_data *d)
 		y_bw_no_ubwc_8bpp : (opb_compression_enabled ?
 		y_bw_no_ubwc_10bpp : y_bw_10bpp_p010));
 	ddr.opb_write = fp_div(fp_mult(dpb_factor, ddr.opb_write),
-		fp_mult(dpb_opb_scaling_ratio, opb_write_compression_factor));
+		fp_mult(dpb_opb_scaling_ratio,
+			opb_write_compression_factor) ?: FP_ONE);
 
 	ddr.line_buffer_read =
 		fp_div(FP_INT(tnbr_per_lcu * lcu_per_frame * fps),
@@ -333,12 +341,15 @@ static unsigned long __calculate_encoder(struct vidc_bus_vote_data *d)
 	fps = d->fps;
 	width = max(d->output_width, BASELINE_DIMENSIONS.width);
 	height = max(d->output_height, BASELINE_DIMENSIONS.height);
-	downscaling_ratio = fp_div(FP_INT(d->input_width * d->input_height),
-		FP_INT(d->output_width * d->output_height));
+	downscaling_ratio = (d->output_width && d->output_height) ?
+		fp_div(FP_INT(d->input_width * d->input_height),
+			FP_INT(d->output_width * d->output_height)) : FP_ONE;
 	downscaling_ratio = max(downscaling_ratio, FP_ONE);
 	bitrate = d->bitrate > 0 ? DIV_ROUND_UP(d->bitrate, 1000000) :
 		__lut(width, height, fps)->bitrate;
 	lcu_size = d->lcu_size;
+	if (lcu_size <= 0)
+		return 0;
 	lcu_per_frame = DIV_ROUND_UP(width, lcu_size) *
 		DIV_ROUND_UP(height, lcu_size);
 	tnbr_per_lcu = 16;
@@ -379,6 +390,8 @@ static unsigned long __calculate_encoder(struct vidc_bus_vote_data *d)
 	integer_part = Q16_INT(d->compression_ratio);
 	frac_part = Q16_FRAC(d->compression_ratio);
 	dpb_compression_factor = FP(integer_part, frac_part, 100);
+	if (!dpb_compression_factor)
+		dpb_compression_factor = FP_ONE;
 
 	integer_part = Q16_INT(d->input_cr);
 	frac_part = Q16_FRAC(d->input_cr);
@@ -389,6 +402,7 @@ static unsigned long __calculate_encoder(struct vidc_bus_vote_data *d)
 		__compression_ratio(__lut(width, height, fps), dpb_bpp);
 	/* use input cr if it is valid (not 1), otherwise use lut */
 	if (original_compression_enabled &&
+		input_compression_factor &&
 		input_compression_factor != FP_ONE) {
 		original_compression_factor = input_compression_factor;
 		/* Luma usually has lower compression factor than Chroma,
@@ -399,6 +413,8 @@ static unsigned long __calculate_encoder(struct vidc_bus_vote_data *d)
 			fp_div(input_compression_factor, FP(1, 8, 100)) :
 			input_compression_factor;
 	}
+	if (!original_compression_factor)
+		original_compression_factor = FP_ONE;
 
 	ddr.vsp_read = fp_div(FP_INT(bitrate * bins_to_bit_factor), FP_INT(8));
 	ddr.vsp_write = ddr.vsp_read + fp_div(FP_INT(bitrate), FP_INT(8));
