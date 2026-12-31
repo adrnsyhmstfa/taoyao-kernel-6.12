@@ -72,12 +72,11 @@ static void add_waiter(struct a6xx_hwsched_hfi *hfi, u32 hdr,
 {
 	memset(ack, 0x0, sizeof(*ack));
 
-	init_completion(&ack->complete);
+	init_completion(&ack->complete); /* COS17_R6_A6XX_HWSCHED_HFI_FIX */
+	ack->sent_hdr = hdr;
 	write_lock_irq(&hfi->msglock);
 	list_add_tail(&ack->node, &hfi->msglist);
 	write_unlock_irq(&hfi->msglock);
-
-	ack->sent_hdr = hdr;
 }
 
 static void del_waiter(struct a6xx_hwsched_hfi *hfi, struct pending_cmd *ack)
@@ -410,11 +409,19 @@ static void process_log_block(struct adreno_device *adreno_dev, void *data)
 {
 	struct a6xx_gmu_device *gmu = to_a6xx_gmu(adreno_dev);
 	struct hfi_log_block *cmd = data;
-	u32 *log_event = gmu->gmu_log->hostptr;
-	u32 start, end;
+	u32 *log_event;
+	u32 start, end, max_events;
 
+	if (IS_ERR_OR_NULL(gmu->gmu_log) || !gmu->gmu_log->hostptr)
+		return;
+
+	log_event = gmu->gmu_log->hostptr;
+	max_events = gmu->gmu_log->size / (4 * sizeof(u32));
 	start = cmd->start_index;
 	end = cmd->stop_index;
+
+	if (start > end || end > max_events)
+		return;
 
 	log_event += start * 4;
 	while (start != end) {
