@@ -946,8 +946,6 @@ static void ipa3_active_clients_log_destroy(void)
 	unsigned long flags;
 	int i;
 
-	atomic_notifier_chain_unregister(&panic_notifier_list,
-			&ipa3_active_clients_panic_blk);
 	spin_lock_irqsave(&ipa3_ctx->ipa3_active_clients_logging.lock, flags);
 	ipa3_ctx->ipa3_active_clients_logging.log_rdy = false;
 	kfree(active_clients_table_buf);
@@ -11952,8 +11950,8 @@ static int ipa_smmu_uc_cb_probe(struct device *dev)
 	}
 
 	if (smmu_info.use_64_bit_dma_mask) {
-		if (dma_set_mask(dev, DMA_BIT_MASK(64)) ||
-			dma_set_coherent_mask(dev, DMA_BIT_MASK(64))) {
+		if (dma_set_mask(dev, (~0ULL)) ||
+			dma_set_coherent_mask(dev, (~0ULL))) {
 			IPAERR_BOOTUP("DMA set 64bit mask failed\n");
 			return -EOPNOTSUPP;
 		}
@@ -12121,8 +12119,8 @@ static int ipa_smmu_ap_cb_probe(struct device *dev)
 	}
 
 	if (smmu_info.use_64_bit_dma_mask) {
-		if (dma_set_mask(dev, DMA_BIT_MASK(64)) ||
-			dma_set_coherent_mask(dev, DMA_BIT_MASK(64))) {
+		if (dma_set_mask(dev, (~0ULL)) ||
+			dma_set_coherent_mask(dev, (~0ULL))) {
 			IPAERR_BOOTUP("DMA set 64bit mask failed\n");
 			return -EOPNOTSUPP;
 		}
@@ -12340,8 +12338,8 @@ static int ipa_smmu_rtp_cb_probe(struct device *dev)
 	}
 
 	if (smmu_info.use_64_bit_dma_mask) {
-		if (dma_set_mask(dev, DMA_BIT_MASK(64)) ||
-			dma_set_coherent_mask(dev, DMA_BIT_MASK(64))) {
+		if (dma_set_mask(dev, (~0ULL)) ||
+			dma_set_coherent_mask(dev, (~0ULL))) {
 			IPAERR("DMA set 64bit mask failed\n");
 			return -EOPNOTSUPP;
 		}
@@ -12879,7 +12877,7 @@ int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 		if (of_property_read_bool(pdev_p->dev.of_node,
 			"qcom,use-64-bit-dma-mask")) {
 			smmu_info.use_64_bit_dma_mask = true;
-			if (dma_set_mask_and_coherent(&pdev_p->dev, DMA_BIT_MASK(64))) {
+			if (dma_set_mask_and_coherent(&pdev_p->dev, (~0ULL))) {
 				IPAERR_BOOTUP("DMA set 64bit mask failed\n");
 				return -EOPNOTSUPP;
 			}
@@ -12888,7 +12886,7 @@ int ipa3_plat_drv_probe(struct platform_device *pdev_p)
 	} else {
 		if (of_property_read_bool(pdev_p->dev.of_node,
 			"qcom,use-64-bit-dma-mask")) {
-			if (dma_set_mask_and_coherent(&pdev_p->dev, DMA_BIT_MASK(64))) {
+			if (dma_set_mask_and_coherent(&pdev_p->dev, (~0ULL))) {
 				IPAERR_BOOTUP("DMA set 64bit mask failed\n");
 				return -EOPNOTSUPP;
 			}
