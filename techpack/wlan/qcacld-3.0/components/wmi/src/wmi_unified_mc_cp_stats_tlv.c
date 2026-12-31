@@ -35,26 +35,30 @@ extract_per_chain_rssi_stats_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 			       uint32_t index,
 			       struct wmi_host_per_chain_rssi_stats *rssi_stats)
 {
-	uint8_t *data;
+	/* COS17_R7_W6_WMI_MC_CP_STATS_TLV_FIX */
 	wmi_rssi_stats *fw_rssi_stats;
 	wmi_per_chain_rssi_stats *rssi_event;
 	WMI_UPDATE_STATS_EVENTID_param_tlvs *param_buf;
 
-	if (!evt_buf) {
-		wmi_err("evt_buf is null");
+	if (!evt_buf || !rssi_stats) {
+		wmi_err("evt_buf or rssi_stats is null");
 		return QDF_STATUS_E_NULL_VALUE;
 	}
 
 	param_buf = (WMI_UPDATE_STATS_EVENTID_param_tlvs *) evt_buf;
 	rssi_event = param_buf->chain_stats;
+	if (!rssi_event || !param_buf->rssi_stats) {
+		wmi_err("rssi_event or rssi_stats TLV is null");
+		return QDF_STATUS_E_INVAL;
+	}
 
-	if (index >= rssi_event->num_per_chain_rssi_stats) {
+	if (index >= rssi_event->num_per_chain_rssi_stats ||
+	    index >= param_buf->num_rssi_stats) {
 		wmi_err("Invalid index: %u", index);
 		return QDF_STATUS_E_INVAL;
 	}
 
-	data = ((uint8_t *)(&rssi_event[1])) + WMI_TLV_HDR_SIZE;
-	fw_rssi_stats = &((wmi_rssi_stats *)data)[index];
+	fw_rssi_stats = &param_buf->rssi_stats[index];
 	if (fw_rssi_stats->vdev_id >= WLAN_UMAC_PDEV_MAX_VDEVS)
 		return QDF_STATUS_E_INVAL;
 
@@ -87,7 +91,10 @@ static QDF_STATUS extract_peer_adv_stats_tlv(wmi_unified_t wmi_handle,
 {
 	WMI_UPDATE_STATS_EVENTID_param_tlvs *param_buf;
 	wmi_peer_extd2_stats *adv_stats;
-	int i;
+	uint32_t i;
+
+	if (!evt_buf || !peer_adv_stats)
+		return QDF_STATUS_E_INVAL;
 
 	param_buf = (WMI_UPDATE_STATS_EVENTID_param_tlvs *)evt_buf;
 
@@ -476,10 +483,16 @@ extract_peer_stats_info_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 	WMI_PEER_STATS_INFO_EVENTID_param_tlvs *param_buf;
 	wmi_peer_stats_info_event_fixed_param *ev_param;
 
+	if (!evt_buf || !peer_stats_info)
+		return QDF_STATUS_E_INVAL;
+
 	param_buf = (WMI_PEER_STATS_INFO_EVENTID_param_tlvs *)evt_buf;
 	ev_param = param_buf->fixed_param;
+	if (!ev_param || !param_buf->peer_stats_info)
+		return QDF_STATUS_E_INVAL;
 
-	if (index < ev_param->num_peers) {
+	if (index < ev_param->num_peers &&
+	    index < param_buf->num_peer_stats_info) {
 		wmi_peer_stats_info *ev = &param_buf->peer_stats_info[index];
 		dump_peer_stats_info(ev);
 		WMI_MAC_ADDR_TO_CHAR_ARRAY(&ev->peer_macaddr,
