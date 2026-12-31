@@ -4274,7 +4274,7 @@ int hdd_softap_set_channel_change(struct wlan_hdd_link_info *link_info,
 	status = policy_mgr_get_sta_sap_scc_on_dfs_chnl(
 				hdd_ctx->psoc, &sta_sap_scc_on_dfs_chnl);
 	if (QDF_STATUS_SUCCESS != status) {
-		return status;
+		return qdf_status_to_os_return(status);
 	}
 
 	if (!policy_mgr_is_sap_go_interface_allowed_on_indoor(
@@ -5032,6 +5032,7 @@ uint32_t hdd_get_ap_6ghz_capable(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
 	keymgmt = wlan_crypto_get_param(vdev, WLAN_CRYPTO_PARAM_KEY_MGMT);
 	if (keymgmt < 0) {
 		hdd_err("Invalid mgmt cipher");
+		wlansap_context_put(sap_context);
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_HDD_ID_OBJ_MGR);
 		return 0;
 	}
@@ -8123,6 +8124,11 @@ int wlan_hdd_cfg80211_start_bss(struct wlan_hdd_link_info *link_info,
 	config->SSIDinfo.ssidHidden = false;
 
 	if (ssid) {
+		if (ssid_len > sizeof(config->SSIDinfo.ssid.ssId)) {
+			hdd_err("Invalid SSID len %zu", ssid_len);
+			ret = -EINVAL;
+			goto error;
+		}
 		qdf_mem_copy(config->SSIDinfo.ssid.ssId, ssid, ssid_len);
 		config->SSIDinfo.ssid.length = ssid_len;
 
