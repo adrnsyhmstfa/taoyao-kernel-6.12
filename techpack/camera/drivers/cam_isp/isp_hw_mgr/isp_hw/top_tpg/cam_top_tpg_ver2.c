@@ -84,15 +84,29 @@ static int cam_top_tpg_ver2_reserve(
 		return -EINVAL;
 	}
 
+	if (!reserv->in_port) { /* COS17_R10_W3A_CAM_TOP_TPG_VER2_FIX */
+		mutex_unlock(&tpg_hw->hw_info->hw_mutex);
+		return -EINVAL;
+	}
+
 	tpg_data = (struct cam_top_tpg_cfg *)tpg_hw->tpg_res.res_priv;
+	if (!tpg_data) {
+		mutex_unlock(&tpg_hw->hw_info->hw_mutex);
+		return -EINVAL;
+	}
 	tpg_data->h_blank_count = reserv->in_port->hbi_cnt;
 	tpg_data->v_blank_count = 600;
 	tpg_data->dt_cfg[0].data_type = reserv->in_port->dt[0];
 	tpg_data->dt_cfg[0].frame_height = reserv->in_port->height;
-	if (reserv->in_port->usage_type)
+	if (reserv->in_port->usage_type) {
+		if (reserv->in_port->right_stop < reserv->in_port->left_start) {
+			mutex_unlock(&tpg_hw->hw_info->hw_mutex);
+			return -EINVAL;
+		}
 		tpg_data->dt_cfg[0].frame_width =
 			((reserv->in_port->right_stop -
 				reserv->in_port->left_start) + 1);
+	}
 	else
 		tpg_data->dt_cfg[0].frame_width =
 			reserv->in_port->left_width;
@@ -142,7 +156,7 @@ static int cam_top_tpg_ver2_start(
 	tpg_data = (struct cam_top_tpg_cfg  *)tpg_res->res_priv;
 	soc_info = &tpg_hw->hw_info->soc_info;
 
-	if ((tpg_res->res_type != CAM_ISP_RESOURCE_TPG) ||
+	if (!tpg_data || (tpg_res->res_type != CAM_ISP_RESOURCE_TPG) ||
 		(tpg_res->res_state != CAM_ISP_RESOURCE_STATE_RESERVED)) {
 		CAM_ERR(CAM_ISP, "TPG:%d Invalid Res type:%d res_state:%d",
 			tpg_hw->hw_intf->hw_idx,
