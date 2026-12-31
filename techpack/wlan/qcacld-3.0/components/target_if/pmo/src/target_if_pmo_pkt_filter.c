@@ -27,6 +27,7 @@
 #include "wmi_unified_pmo_api.h"
 #include "wlan_pmo_pkt_filter_public_struct.h"
 
+/* COS17_R7_W5_TARGET_IF_PMO_PKT_FILTER_FIX */
 QDF_STATUS target_if_pmo_send_pkt_filter_req(struct wlan_objmgr_vdev *vdev,
 			struct pmo_rcv_pkt_fltr_cfg *rcv_filter_param)
 {
@@ -35,8 +36,8 @@ QDF_STATUS target_if_pmo_send_pkt_filter_req(struct wlan_objmgr_vdev *vdev,
 	QDF_STATUS status;
 	wmi_unified_t wmi_handle;
 
-	if (!vdev) {
-		target_if_err("vdev ptr passed is NULL");
+	if (!vdev || !rcv_filter_param) {
+		target_if_err("vdev or rcv_filter_param ptr passed is NULL");
 		return QDF_STATUS_E_INVAL;
 	}
 
@@ -79,8 +80,8 @@ QDF_STATUS target_if_pmo_clear_pkt_filter_req(struct wlan_objmgr_vdev *vdev,
 	QDF_STATUS status;
 	wmi_unified_t wmi_handle;
 
-	if (!vdev) {
-		target_if_err("vdev ptr passed is NULL");
+	if (!vdev || !rcv_clear_param) {
+		target_if_err("vdev or rcv_clear_param ptr passed is NULL");
 		return QDF_STATUS_E_INVAL;
 	}
 
