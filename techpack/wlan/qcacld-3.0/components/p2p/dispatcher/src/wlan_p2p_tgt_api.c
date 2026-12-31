@@ -202,9 +202,11 @@ tgt_p2p_add_mac_addr_status_event_cb(struct wlan_objmgr_psoc *psoc,
 	mac_filter_rsp->vdev_id = event_info->vdev_id;
 	mac_filter_rsp->status = event_info->status;
 
+	/* COS17_R7_W6_P2P_TGT_API_FIX */
 	msg.type = P2P_EVENT_ADD_MAC_RSP;
 	msg.bodyptr = mac_filter_rsp;
 	msg.callback = p2p_process_evt;
+	msg.flush_callback = p2p_event_flush_callback;
 	status = scheduler_post_message(QDF_MODULE_ID_P2P, QDF_MODULE_ID_P2P,
 					QDF_MODULE_ID_TARGET_IF, &msg);
 	if (QDF_IS_STATUS_ERROR(status))
@@ -348,9 +350,11 @@ QDF_STATUS tgt_p2p_mgmt_frame_rx_cb(struct wlan_objmgr_psoc *psoc,
 
 	p2p_debug("psoc:%pK, peer:%pK, type:%d", psoc, peer, frm_type);
 
-	if (!mgmt_rx_params) {
-		p2p_err("mgmt rx params is NULL");
-		qdf_nbuf_free(buf);
+	if (!buf || !mgmt_rx_params ||
+	    mgmt_rx_params->buf_len > qdf_nbuf_len(buf)) {
+		p2p_err("invalid mgmt rx buf or params");
+		if (buf)
+			qdf_nbuf_free(buf);
 		return QDF_STATUS_E_INVAL;
 	}
 
@@ -406,6 +410,7 @@ QDF_STATUS tgt_p2p_mgmt_frame_rx_cb(struct wlan_objmgr_psoc *psoc,
 			mgmt_rx_params->buf_len);
 	if (!rx_mgmt) {
 		p2p_debug_rl("Failed to allocate rx mgmt frame");
+		qdf_mem_free(rx_mgmt_event);
 		qdf_nbuf_free(buf);
 		return QDF_STATUS_E_NOMEM;
 	}
