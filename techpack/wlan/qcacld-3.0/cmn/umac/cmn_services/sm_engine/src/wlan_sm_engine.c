@@ -133,19 +133,19 @@ void wlan_sm_transition_to(struct wlan_sm *sm, uint8_t state)
 		return;
 	}
 
-	qdf_atomic_set(&sm->in_state_transition, 1);
-
-	wlan_sm_save_history(sm, SM_EVENT_STATE_TRANSITION, sm->cur_state,
-			     state, 0xFF);
-
-	if ((state == WLAN_SM_ENGINE_STATE_NONE) ||
+	if ((state == WLAN_SM_ENGINE_STATE_NONE) || /* COS17_R3_SM_ENGINE_FIX */
 	    (state >= WLAN_SM_ENGINE_MAX_STATES) ||
 	    (state >= sm->num_states)) {
 		sm_engine_err(
 			"%s: to state %d needs to be a valid state current_state=%d",
-					sm->name, cur_state, state);
+					sm->name, state, cur_state);
 		return;
 	}
+
+	qdf_atomic_set(&sm->in_state_transition, 1);
+
+	wlan_sm_save_history(sm, SM_EVENT_STATE_TRANSITION, sm->cur_state,
+			     state, 0xFF);
 
 	/*
 	 * Here state and sub state are derived for debug printing only
@@ -202,7 +202,7 @@ void wlan_sm_reset(struct wlan_sm *sm, uint8_t init_state)
 
 static QDF_STATUS wlan_sm_validate_state_info(const char *name,
 				const struct wlan_sm_state_info *state_info,
-				uint8_t i)
+				uint8_t i, uint8_t num_states)
 {
 	bool state_visited[WLAN_SM_ENGINE_MAX_STATES] = {false};
 	uint8_t state, next_state;
@@ -228,6 +228,12 @@ static QDF_STATUS wlan_sm_validate_state_info(const char *name,
 		state_visited[state] = true;
 		next_state = state_info[state].parent_state;
 		if (next_state != WLAN_SM_ENGINE_STATE_NONE) {
+			if (next_state >= num_states ||
+			    next_state >= WLAN_SM_ENGINE_MAX_STATES) {
+				sm_engine_err("%s: invalid parent state %d of %d",
+					      name, next_state, state);
+				return QDF_STATUS_E_FAILURE;
+			}
 			if (!state_info[next_state].has_substates) {
 				sm_engine_err(
 					"%s: state %d is marked as parent of %d but is not a super state",
@@ -262,7 +268,7 @@ struct wlan_sm *wlan_sm_create(const char *name, void *ctx,
 	 * need to be in order.
 	 */
 	for (i = 0; i < num_states; ++i) {
-		if (wlan_sm_validate_state_info(name, state_info, i) !=
+		if (wlan_sm_validate_state_info(name, state_info, i, num_states) !=
 				QDF_STATUS_SUCCESS) {
 			sm_engine_err("%s: states validation failed", name);
 			return NULL;
