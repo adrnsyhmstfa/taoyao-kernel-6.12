@@ -396,7 +396,11 @@ int msm_vidc_get_decoder_internal_buffer_sizes(struct msm_vidc_inst *inst)
 
 	vpp_delay = inst->bse_vpp_delay;
 
-	num_vpp_pipes = inst->core->platform_data->num_vpp_pipes;
+	num_vpp_pipes = inst->core->platform_data->num_vpp_pipes; /* COS17_R6_VIDC_BUFCALC_FIX */
+	if (!num_vpp_pipes) {
+		s_vpr_e(inst->sid, "%s: invalid num_vpp_pipes\n", __func__);
+		return -EINVAL;
+	}
 	f = &inst->fmts[INPUT_PORT].v4l2_fmt;
 	switch (f->fmt.pix_mp.pixelformat) {
 	case V4L2_PIX_FMT_H264:
@@ -530,6 +534,10 @@ int msm_vidc_get_encoder_internal_buffer_sizes(struct msm_vidc_inst *inst)
 	}
 
 	num_vpp_pipes = inst->core->platform_data->num_vpp_pipes;
+	if (!num_vpp_pipes) {
+		s_vpr_e(inst->sid, "%s: invalid num_vpp_pipes\n", __func__);
+		return -EINVAL;
+	}
 	f = &inst->fmts[OUTPUT_PORT].v4l2_fmt;
 	switch (f->fmt.pix_mp.pixelformat) {
 	case V4L2_PIX_FMT_H264:
@@ -636,7 +644,7 @@ void msm_vidc_init_buffer_size_calculators(struct msm_vidc_inst *inst)
 	struct msm_vidc_core *core;
 	uint32_t vpu;
 
-	if (!inst)
+	if (!inst || !inst->core || !inst->core->platform_data)
 		return;
 
 	inst->buffer_size_calculators = NULL;
@@ -1032,13 +1040,17 @@ static inline u32 ROI_EXTRADATA_SIZE(
 	u32 lcu_width = 0;
 	u32 lcu_height = 0;
 	u32 n_shift = 0;
+	u32 orig_lcu = lcu_size;
+
+	if (!orig_lcu)
+		return 0;
 
 	while (lcu_size && !(lcu_size & 0x1)) {
 		n_shift++;
 		lcu_size = lcu_size >> 1;
 	}
-	lcu_width = (width + (lcu_size - 1)) >> n_shift;
-	lcu_height = (height + (lcu_size - 1)) >> n_shift;
+	lcu_width = (width + (orig_lcu - 1)) >> n_shift;
+	lcu_height = (height + (orig_lcu - 1)) >> n_shift;
 
 	return (((lcu_width + 7) >> 3) << 3) * lcu_height * 2;
 }
