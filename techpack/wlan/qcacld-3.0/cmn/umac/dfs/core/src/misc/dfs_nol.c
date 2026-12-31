@@ -322,8 +322,8 @@ void dfs_get_nol(struct wlan_dfs *dfs,
 		return;
 	}
 
-	nol = dfs->dfs_nol;
-	while (nol) {
+	nol = dfs->dfs_nol; /* COS17_R3_DFS_NOL_BOUNDS_FIX */
+	while (nol && *nchan < DFS_CHAN_MAX) {
 		dfs_nol[*nchan].nol_freq = nol->nol_freq;
 		dfs_nol[*nchan].nol_chwidth = nol->nol_chwidth;
 		dfs_nol[*nchan].nol_start_us = nol->nol_start_us;
@@ -506,7 +506,7 @@ void dfs_nol_update(struct wlan_dfs *dfs)
 	 * when you start debugging.
 	 */
 	dfs_nol = (struct dfsreq_nolelem *)qdf_mem_malloc(
-		sizeof(struct dfsreq_nolelem) * dfs->dfs_nol_count);
+		sizeof(struct dfsreq_nolelem) * DFS_CHAN_MAX);
 
 	/*
 	 * XXX TODO: if this fails, just schedule a task to retry
