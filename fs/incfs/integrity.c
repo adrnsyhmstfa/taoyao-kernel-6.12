@@ -58,7 +58,8 @@ struct signature_info {
 
 static bool read_u32(u8 **p, u8 *top, u32 *result)
 {
-	if (*p + sizeof(u32) > top)
+	/* COS17_R13_W3_INTEGRITY_BOUNDS_FIX */
+	if ((size_t)(top - *p) < sizeof(u32))
 		return false;
 
 	*result = le32_to_cpu(*(__le32 *)*p);
@@ -68,7 +69,7 @@ static bool read_u32(u8 **p, u8 *top, u32 *result)
 
 static bool read_u8(u8 **p, u8 *top, u8 *result)
 {
-	if (*p + sizeof(u8) > top)
+	if ((size_t)(top - *p) < sizeof(u8))
 		return false;
 
 	*result = *(u8 *)*p;
@@ -80,7 +81,7 @@ static bool read_mem_range(u8 **p, u8 *top, struct mem_range *range)
 {
 	u32 len;
 
-	if (!read_u32(p, top, &len) || *p + len > top)
+	if (!read_u32(p, top, &len) || len > (size_t)(top - *p))
 		return false;
 
 	range->len = len;
@@ -92,19 +93,23 @@ static bool read_mem_range(u8 **p, u8 *top, struct mem_range *range)
 static int incfs_parse_signature(struct mem_range signature,
 				 struct signature_info *si)
 {
-	u8 *p = signature.data;
-	u8 *top = signature.data + signature.len;
+	u8 *p;
+	u8 *top;
 	u32 hash_section_size;
 
-	if (signature.len > INCFS_MAX_SIGNATURE_SIZE)
+	/* COS17_R13_W3_INTEGRITY_PARSE_SIG_FIX */
+	if (!signature.data || signature.len > INCFS_MAX_SIGNATURE_SIZE)
 		return -EINVAL;
+
+	p = signature.data;
+	top = signature.data + signature.len;
 
 	if (!read_u32(&p, top, &si->version) ||
 	    si->version != INCFS_SIGNATURE_VERSION)
 		return -EINVAL;
 
 	if (!read_u32(&p, top, &hash_section_size) ||
-	    p + hash_section_size > top)
+	    hash_section_size > (size_t)(top - p))
 		return -EINVAL;
 	top = p + hash_section_size;
 
@@ -136,9 +141,10 @@ struct mtree *incfs_alloc_mtree(struct mem_range signature,
 	struct incfs_hash_alg *hash_alg = NULL;
 	int hash_per_block;
 	int lvl;
-	int total_blocks = 0;
-	int blocks_in_level[INCFS_MAX_MTREE_LEVELS];
-	int blocks = data_block_count;
+	/* COS17_R13_W3_INTEGRITY_MTREE_OVF_FIX */
+	u64 total_blocks = 0;
+	u64 blocks_in_level[INCFS_MAX_MTREE_LEVELS];
+	u64 blocks = data_block_count;
 
 	if (data_block_count <= 0)
 		return ERR_PTR(-EINVAL);
@@ -172,9 +178,12 @@ struct mtree *incfs_alloc_mtree(struct mem_range signature,
 		blocks = (blocks + hash_per_block - 1) / hash_per_block;
 		blocks_in_level[lvl] = blocks;
 		total_blocks += blocks;
+		if (total_blocks >
+		    (u64)(INCFS_MAX_HASH_AREA_SIZE / INCFS_DATA_FILE_BLOCK_SIZE))
+			goto err;
 	}
 	result->depth = lvl;
-	result->hash_tree_area_size = total_blocks * INCFS_DATA_FILE_BLOCK_SIZE;
+	result->hash_tree_area_size = (u32)(total_blocks * INCFS_DATA_FILE_BLOCK_SIZE);
 	if (result->hash_tree_area_size > INCFS_MAX_HASH_AREA_SIZE)
 		goto err;
 
@@ -184,8 +193,8 @@ struct mtree *incfs_alloc_mtree(struct mem_range signature,
 		u32 suboffset;
 
 		blocks += blocks_in_level[lvl];
-		suboffset = (total_blocks - blocks)
-					* INCFS_DATA_FILE_BLOCK_SIZE;
+		suboffset = (u32)((total_blocks - blocks)
+					* INCFS_DATA_FILE_BLOCK_SIZE);
 
 		result->hash_level_suboffset[lvl] = suboffset;
 	}
