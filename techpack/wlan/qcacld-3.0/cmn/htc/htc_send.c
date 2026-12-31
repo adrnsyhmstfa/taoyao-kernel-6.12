@@ -1182,12 +1182,12 @@ static void get_htc_send_packets_credit_based(HTC_TARGET *target,
 	AR_DEBUG_PRINTF(ATH_DEBUG_SEND,
 			("+get_htc_send_packets_credit_based\n"));
 
-	INIT_HTC_PACKET_QUEUE(&pm_queue);
+	INIT_HTC_PACKET_QUEUE(&pm_queue); /* COS17_R3_HTC_SEND_FIX */
+	INIT_HTC_PACKET_QUEUE(&sys_pm_queue);
 	extract_htc_pm_packets(pEndpoint, &pm_queue);
 	if (HTC_QUEUE_EMPTY(&pm_queue)) {
 		do_pm_get = true;
 
-		INIT_HTC_PACKET_QUEUE(&sys_pm_queue);
 		extract_htc_system_resume_pkts(pEndpoint, &sys_pm_queue);
 		if (HTC_QUEUE_EMPTY(&sys_pm_queue)) {
 			tx_queue = &pEndpoint->TxQueue;
@@ -1333,6 +1333,9 @@ static void get_htc_send_packets_credit_based(HTC_TARGET *target,
 		}
 	}
 
+	if (!HTC_QUEUE_EMPTY(&sys_pm_queue))
+		HTC_PACKET_QUEUE_TRANSFER_TO_HEAD(&pEndpoint->TxQueue,
+						  &sys_pm_queue);
 	if (!HTC_QUEUE_EMPTY(&pm_queue))
 		queue_htc_pm_packets(pEndpoint, &pm_queue);
 
