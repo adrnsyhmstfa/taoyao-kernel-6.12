@@ -433,6 +433,7 @@ static int ipa_flt_alloc_cmd_buffers(enum ipa_ip_type ip, u16 entries,
 
 fail_cmd_alloc:
 	kfree(*desc);
+	*desc = NULL;
 fail_desc_alloc:
 	return -ENOMEM;
 }
@@ -1422,7 +1423,7 @@ int ipa3_add_flt_rule_usr_v2(struct ipa_ioc_add_flt_rule_v2
 	int result;
 
 	if (rules == NULL || rules->num_rules == 0 ||
-			rules->ip >= IPA_IP_MAX) {
+			!rules->rules || rules->ip >= IPA_IP_MAX) {
 		IPAERR_RL("bad parm\n");
 		return -EINVAL;
 	}
@@ -1612,7 +1613,7 @@ int ipa3_add_flt_rule_after_v2(struct ipa_ioc_add_flt_rule_after_v2
 	struct ipa3_flt_entry *entry;
 
 	if (rules == NULL || rules->num_rules == 0 ||
-			rules->ip >= IPA_IP_MAX) {
+			!rules->rules || rules->ip >= IPA_IP_MAX) {
 		IPAERR_RL("bad parm\n");
 		return -EINVAL;
 	}
@@ -1814,7 +1815,8 @@ int ipa3_mdfy_flt_rule_v2(struct ipa_ioc_mdfy_flt_rule_v2 *hdls)
 	int i;
 	int result;
 
-	if (hdls == NULL || hdls->num_rules == 0 || hdls->ip >= IPA_IP_MAX) {
+	if (hdls == NULL || hdls->num_rules == 0 ||
+	    !hdls->rules || hdls->ip >= IPA_IP_MAX) {
 		IPAERR_RL("bad parm\n");
 		return -EINVAL;
 	}
@@ -1996,8 +1998,12 @@ void ipa3_install_dflt_flt_rules(u32 ipa_ep_idx)
 
 void ipa3_delete_dflt_flt_rules(u32 ipa_ep_idx)
 {
-	struct ipa3_ep_context *ep = &ipa3_ctx->ep[ipa_ep_idx];
+	struct ipa3_ep_context *ep;
 	struct ipa3_flt_tbl *tbl;
+
+	if (ipa_ep_idx >= IPA3_MAX_NUM_PIPES)
+		return;
+	ep = &ipa3_ctx->ep[ipa_ep_idx];
 
 	mutex_lock(&ipa3_ctx->lock);
 	if (ep->dflt_flt4_rule_hdl) {
@@ -2186,6 +2192,11 @@ int ipa3_flt_read_tbl_from_hw(u32 pipe_idx, enum ipa_ip_type ip_type,
 	 * SRAM memory not allocated to hash tables. Reading of hash table
 	 * rules operation not supported
 	 */
+	if (!entry || !num_entry) {
+		IPAERR_RL("Invalid entry or num_entry\n");
+		return -EFAULT;
+	}
+
 	if (hashable && ipa3_ctx->ipa_fltrt_not_hashable) {
 		IPAERR_RL("Reading hashable rules not supported\n");
 		*num_entry = 0;
@@ -2300,7 +2311,7 @@ int ipa3_flt_read_tbl_from_hw(u32 pipe_idx, enum ipa_ip_type ip_type,
 	*num_entry = rule_idx;
 bail:
 	iounmap(ipa_sram_mmio);
-	return 0;
+	return res;
 }
 
 int ipa_flt_sram_set_client_prio_high(enum ipa_client_type client)
