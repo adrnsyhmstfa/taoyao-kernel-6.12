@@ -3905,7 +3905,7 @@ send:
 static QDF_STATUS
 lim_send_connect_req_to_mlm(struct pe_session *session)
 {
-	tLimMlmJoinReq *mlm_join_req;
+	tLimMlmJoinReq *mlm_join_req = NULL;
 	uint32_t len;
 	QDF_STATUS status;
 
@@ -4308,7 +4308,7 @@ static inline uint8_t *lim_rebuild_rsnxe_cap(uint8_t *rsnx_ie, uint8_t length)
 	}
 
 	rsnxe_cap = wlan_crypto_parse_rsnxe_ie(rsnx_ie, &cap_len);
-	if (!rsnxe_cap)
+	if (!rsnxe_cap || cap_len < length)
 		return NULL;
 
 	new_rsnxe = qdf_mem_malloc(length + SIR_MAC_IE_TYPE_LEN_SIZE);
@@ -8365,9 +8365,10 @@ void __lim_process_sme_assoc_cnf_new(struct mac_context *mac_ctx, uint32_t msg_t
 				       session_entry);
 	}
 end:
-	if (((session_entry) && (sta_ds)) &&
-		(session_entry->parsedAssocReq[sta_ds->assocId]) &&
-		!assoc_cnf.need_assoc_rsp_tx_cb) {
+	if (session_entry && sta_ds && session_entry->parsedAssocReq &&
+	    sta_ds->assocId < session_entry->dph.dphHashTable.size &&
+	    session_entry->parsedAssocReq[sta_ds->assocId] &&
+	    !assoc_cnf.need_assoc_rsp_tx_cb) {
 		assoc_req = (tpSirAssocReq)
 			session_entry->parsedAssocReq[sta_ds->assocId];
 		lim_free_assoc_req_frm_buf(assoc_req);
@@ -8592,6 +8593,11 @@ __lim_process_sme_delts_req(struct mac_context *mac, uint32_t *msg_buf)
 	uint8_t sessionId;
 	uint32_t status = QDF_STATUS_SUCCESS;
 	uint8_t smesessionId;
+
+	if (!pDeltsReq) {
+		pe_err("pDeltsReq is NULL");
+		return;
+	}
 
 	smesessionId = pDeltsReq->sessionId;
 
@@ -10939,11 +10945,12 @@ lim_start_bss_update_add_ie_buffer(struct mac_context *mac,
 {
 
 	if (srcDataLen > 0 && pSrcData_buff) {
-		*pDstDataLen = srcDataLen;
-
-		*pDstData_buff = qdf_mem_malloc(*pDstDataLen);
-		if (!*pDstData_buff)
+		*pDstData_buff = qdf_mem_malloc(srcDataLen);
+		if (!*pDstData_buff) {
+			*pDstDataLen = 0;
 			return;
+		}
+		*pDstDataLen = srcDataLen;
 		qdf_mem_copy(*pDstData_buff, pSrcData_buff, *pDstDataLen);
 	} else {
 		*pDstData_buff = NULL;
@@ -10985,12 +10992,16 @@ lim_update_add_ie_buffer(struct mac_context *mac,
 		return;
 	}
 
-	if (srcDataLen > *pDstDataLen) {
-		*pDstDataLen = srcDataLen;
+	if (!srcDataLen) {
+		*pDstDataLen = 0;
+		return;
+	}
+
+	if (srcDataLen > *pDstDataLen || !*pDstData_buff) {
 		/* free old buffer */
 		qdf_mem_free(*pDstData_buff);
 		/* allocate a new */
-		*pDstData_buff = qdf_mem_malloc(*pDstDataLen);
+		*pDstData_buff = qdf_mem_malloc(srcDataLen);
 		if (!*pDstData_buff) {
 			*pDstDataLen = 0;
 			return;
@@ -11154,7 +11165,7 @@ static void lim_process_update_add_ies(struct mac_context *mac_ctx,
 		default:
 			break;
 		}
-		return;
+		goto end;
 	}
 	switch (update_add_ies->updateType) {
 	case eUPDATE_IE_PROBE_RESP:
