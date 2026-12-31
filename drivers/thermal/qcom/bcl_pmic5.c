@@ -944,7 +944,7 @@ static int bcl_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, bcl_perph);
 
-	snprintf(bcl_name, sizeof(bcl_name), "bcl_0x%04x_%d",
+	scnprintf(bcl_name, sizeof(bcl_name), "bcl_0x%04x_%d",
 					bcl_perph->fg_bcl_addr, id);
 	bcl_perph->ipc_log = ipc_log_context_create(IPC_LOGPAGES,
 							bcl_name, 0);
