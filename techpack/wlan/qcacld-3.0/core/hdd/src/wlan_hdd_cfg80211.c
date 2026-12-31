@@ -10429,7 +10429,7 @@ static int hdd_config_access_policy(struct wlan_hdd_link_info *link_info,
 	struct nlattr *ielist_attr =
 		tb[QCA_WLAN_VENDOR_ATTR_CONFIG_ACCESS_POLICY_IE_LIST];
 	uint32_t access_policy;
-	uint8_t ie[WLAN_MAX_IE_LEN + 2];
+	uint8_t ie[WLAN_MAX_IE_LEN + 2] = {0};
 	QDF_STATUS status;
 
 	/* nothing to do if neither attribute is present */
@@ -17663,12 +17663,14 @@ __wlan_hdd_cfg80211_set_wifi_test_config(struct wiphy *wiphy,
 				tb2, QCA_WLAN_VENDOR_ATTR_OCI_OVERRIDE_MAX,
 				tb[cmd_id], wlan_oci_override_policy)) {
 			hdd_debug("Failed to parse OCI override");
+			ret_val = -EINVAL;
 			goto send_err;
 		}
 
 		if (!(tb2[QCA_WLAN_VENDOR_ATTR_OCI_OVERRIDE_FRAME_TYPE] &&
 		      tb2[QCA_WLAN_VENDOR_ATTR_OCI_OVERRIDE_FREQUENCY])) {
 			hdd_debug("Invalid ATTR FRAME_TYPE/FREQUENCY");
+			ret_val = -EINVAL;
 			goto send_err;
 		}
 
@@ -17676,6 +17678,7 @@ __wlan_hdd_cfg80211_set_wifi_test_config(struct wiphy *wiphy,
 				sizeof(struct ocv_wfatest_params));
 		if (!wfa_param.ocv_param) {
 			hdd_err("Failed to alloc memory for ocv param");
+			ret_val = -ENOMEM;
 			goto send_err;
 		}
 
@@ -17705,7 +17708,8 @@ __wlan_hdd_cfg80211_set_wifi_test_config(struct wiphy *wiphy,
 			hdd_debug("Invalid frame type for ocv test config %d",
 				  nla_get_u8(tb2[cmd_id]));
 			qdf_mem_free(wfa_param.ocv_param);
-				goto send_err;
+			ret_val = -EINVAL;
+			goto send_err;
 		}
 
 		cmd_id = QCA_WLAN_VENDOR_ATTR_OCI_OVERRIDE_FREQUENCY;
@@ -17716,6 +17720,7 @@ __wlan_hdd_cfg80211_set_wifi_test_config(struct wiphy *wiphy,
 		    !WLAN_REG_IS_6GHZ_CHAN_FREQ(wfa_param.ocv_param->freq)) {
 			hdd_debug("Invalid Freq %d", wfa_param.ocv_param->freq);
 			qdf_mem_free(wfa_param.ocv_param);
+			ret_val = -EINVAL;
 			goto send_err;
 		}
 
@@ -17736,6 +17741,7 @@ __wlan_hdd_cfg80211_set_wifi_test_config(struct wiphy *wiphy,
 		    wfa_param.value != SA_QUERY_TIMEOUT_IGNORE) {
 			hdd_debug("Invalid SA query timeout config %d",
 				  wfa_param.value);
+			ret_val = -EINVAL;
 			goto send_err;
 		}
 		wfa_param.cmd = WFA_CONFIG_SA_QUERY;
@@ -18787,7 +18793,8 @@ wlan_hdd_add_tx_ptrn(struct hdd_adapter *adapter, struct hdd_context *hdd_ctx,
 		goto fail;
 	}
 
-	if (!tb[PARAM_SRC_MAC_ADDR]) {
+	if (!tb[PARAM_SRC_MAC_ADDR] ||
+	    nla_len(tb[PARAM_SRC_MAC_ADDR]) != QDF_MAC_ADDR_SIZE) {
 		hdd_err("attr source mac address failed");
 		ret = -EINVAL;
 		goto fail;
@@ -18804,7 +18811,8 @@ wlan_hdd_add_tx_ptrn(struct hdd_adapter *adapter, struct hdd_context *hdd_ctx,
 		goto fail;
 	}
 
-	if (!tb[PARAM_DST_MAC_ADDR]) {
+	if (!tb[PARAM_DST_MAC_ADDR] ||
+	    nla_len(tb[PARAM_DST_MAC_ADDR]) != QDF_MAC_ADDR_SIZE) {
 		hdd_err("attr dst mac address failed");
 		ret = -EINVAL;
 		goto fail;
@@ -18869,6 +18877,8 @@ wlan_hdd_add_tx_ptrn(struct hdd_adapter *adapter, struct hdd_context *hdd_ctx,
 	status = sme_add_periodic_tx_ptrn(mac_handle, add_req);
 	if (!QDF_IS_STATUS_SUCCESS(status)) {
 		hdd_err("sme_add_periodic_tx_ptrn failed (err=%d)", status);
+		hdd_unmap_req_id_to_pattern_id(hdd_ctx, request_id,
+					       &pattern_id);
 		ret = qdf_status_to_os_return(status);
 		goto fail;
 	}
