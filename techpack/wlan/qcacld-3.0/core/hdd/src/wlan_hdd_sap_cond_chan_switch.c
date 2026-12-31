@@ -120,9 +120,9 @@ __wlan_hdd_cfg80211_conditional_chan_switch(struct wiphy *wiphy,
 		tb[QCA_WLAN_VENDOR_ATTR_SAP_CONDITIONAL_CHAN_SWITCH_FREQ_LIST])/
 		sizeof(uint32_t);
 
-	if (freq_len > NUM_CHANNELS) {
-		hdd_err("insufficient space to hold channels");
-		return -ENOMEM;
+	if (!freq_len || freq_len > NUM_CHANNELS) {
+		hdd_err("invalid freq_len %u", freq_len);
+		return !freq_len ? -EINVAL : -ENOMEM;
 	}
 
 	hdd_debug("freq_len=%d", freq_len);
