@@ -108,8 +108,9 @@ target_if_scan_event_handler(ol_scn_t scn, uint8_t *data, uint32_t datalen)
 	}
 
 	scan_rx_ops = target_if_scan_get_rx_ops(psoc);
-	if (!scan_rx_ops) {
+	if (!scan_rx_ops) { /* COS17_R3_TGT_SCAN_LEAK_FIX */
 		target_if_err("scan_rx_ops is NULL");
+		qdf_mem_free(event_info);
 		return -EINVAL;
 	}
 
@@ -172,6 +173,7 @@ int target_if_nlo_complete_handler(ol_scn_t scn, uint8_t *data,
 	scan_rx_ops = target_if_scan_get_rx_ops(psoc);
 	if (!scan_rx_ops) {
 		target_if_err("scan_rx_ops is NULL");
+		qdf_mem_free(event_info);
 		return -EINVAL;
 	}
 
@@ -232,6 +234,7 @@ int target_if_nlo_match_event_handler(ol_scn_t scn, uint8_t *data,
 	scan_rx_ops = target_if_scan_get_rx_ops(psoc);
 	if (!scan_rx_ops) {
 		target_if_err("scan_rx_ops is NULL");
+		qdf_mem_free(event_info);
 		return -EINVAL;
 	}
 
