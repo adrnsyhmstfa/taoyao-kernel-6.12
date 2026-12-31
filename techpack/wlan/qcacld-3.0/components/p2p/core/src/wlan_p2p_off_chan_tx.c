@@ -293,11 +293,13 @@ static const uint8_t *p2p_get_p2pie_from_probe_rsp(
 	ie = tx_ctx->buf + PROBE_RSP_IE_OFFSET;
 	ie_len = tx_ctx->buf_len - PROBE_RSP_IE_OFFSET;
 	p2p_ie = p2p_get_p2pie_ptr(ie, ie_len);
+	/* COS17_R7_W6_P2P_OFF_CHAN_TX_FIX */
 	while ((p2p_ie) &&
 		(WLAN_MAX_IE_LEN == p2p_ie[1])) {
 		ie_len = tx_ctx->buf_len - (p2p_ie - tx_ctx->buf);
-		if (ie_len > 2) {
+		if (ie_len > WLAN_MAX_IE_LEN + 2) {
 			ie = p2p_ie + WLAN_MAX_IE_LEN + 2;
+			ie_len -= (WLAN_MAX_IE_LEN + 2);
 			tmp_p2p_ie = p2p_get_p2pie_ptr(ie, ie_len);
 		}
 
@@ -396,15 +398,15 @@ static uint8_t p2p_get_noa_attr_stream_in_mult_p2p_ies(uint8_t *noa_stream,
  *
  * Return: pointer to noa information
  */
-static struct p2p_noa_info *p2p_get_vdev_noa_info(
-	struct tx_action_context *tx_ctx)
+static bool p2p_get_vdev_noa_info(
+	struct tx_action_context *tx_ctx, struct p2p_noa_info *noa_info)
 {
 	struct p2p_vdev_priv_obj *p2p_vdev_obj;
 	struct p2p_soc_priv_obj *p2p_soc_obj;
 	struct wlan_objmgr_vdev *vdev;
 	struct wlan_objmgr_psoc *psoc;
 	enum QDF_OPMODE mode;
-	struct p2p_noa_info *noa_info = NULL;
+	bool found = false;
 
 	p2p_soc_obj = tx_ctx->p2p_soc_obj;
 	psoc = p2p_soc_obj->soc;
@@ -412,7 +414,7 @@ static struct p2p_noa_info *p2p_get_vdev_noa_info(
 			tx_ctx->vdev_id, WLAN_P2P_ID);
 	if (!vdev) {
 		p2p_err("vdev obj is NULL");
-		return NULL;
+		return false;
 	}
 
 	mode = wlan_vdev_mlme_get_opmode(vdev);
@@ -430,12 +432,13 @@ static struct p2p_noa_info *p2p_get_vdev_noa_info(
 		goto fail;
 	}
 
-	noa_info = p2p_vdev_obj->noa_info;
+	*noa_info = *(p2p_vdev_obj->noa_info);
+	found = true;
 
 fail:
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_P2P_ID);
 
-	return noa_info;
+	return found;
 }
 
 /**
@@ -450,14 +453,14 @@ fail:
 static uint8_t p2p_get_noa_attr_stream(
 	struct tx_action_context *tx_ctx, uint8_t *pnoa_stream)
 {
-	struct p2p_noa_info *noa_info;
+	struct p2p_noa_info noa_info_buf;
+	struct p2p_noa_info *noa_info = &noa_info_buf;
 	struct noa_descriptor *noa_desc_0;
 	struct noa_descriptor *noa_desc_1;
 	uint8_t *pbody = pnoa_stream;
 	uint8_t len = 0;
 
-	noa_info = p2p_get_vdev_noa_info(tx_ctx);
-	if (!noa_info) {
+	if (!p2p_get_vdev_noa_info(tx_ctx, noa_info)) {
 		p2p_debug("not valid noa information");
 		return 0;
 	}
@@ -537,22 +540,29 @@ static uint16_t p2p_update_noa_stream(struct tx_action_context *tx_ctx,
 	uint8_t *noa_stream)
 {
 	uint16_t noa_len;
+	uint16_t old_noa_len;
 	uint16_t overflow_len;
 	uint8_t orig_len;
 	uint32_t nbytes_copy;
 	uint32_t buf_len = *total_len;
 
 	noa_len = p2p_get_noa_attr_stream(tx_ctx, noa_stream);
-	if (noa_len <= 0) {
+	if (!noa_len) {
 		p2p_debug("do not find out noa attr");
 		return 0;
 	}
 
 	orig_len = p2p_ie[1];
 	if (noa_attr) {
-		noa_len = noa_attr[1] | (noa_attr[2] << 8);
-		orig_len -= (noa_len + 1 + 2);
-		buf_len -= (noa_len + 1 + 2);
+		old_noa_len = noa_attr[1] | (noa_attr[2] << 8);
+		if ((uint32_t)old_noa_len + 3 > orig_len ||
+		    (uint32_t)old_noa_len + 3 > buf_len) {
+			p2p_err("invalid old noa len %u orig %u buf %u",
+				old_noa_len, orig_len, buf_len);
+			return 0;
+		}
+		orig_len -= (old_noa_len + 1 + 2);
+		buf_len -= (old_noa_len + 1 + 2);
 		p2p_ie[1] = orig_len;
 	}
 
@@ -1661,6 +1671,9 @@ static void p2p_tx_timeout(void *pdata)
 			if (ret == QDF_STATUS_SUCCESS) {
 				qdf_mc_timer_destroy(&tx_ctx->tx_timer);
 				p2p_send_tx_conf(tx_ctx, false);
+				if (tx_ctx->id)
+					qdf_idr_remove(&p2p_soc_obj->p2p_idr,
+						       tx_ctx->id);
 				qdf_mem_free(tx_ctx->buf);
 				qdf_mem_free(tx_ctx);
 			} else
@@ -2148,6 +2161,9 @@ QDF_STATUS p2p_process_cleanup_tx_queue(struct p2p_cleanup_param *param)
 						   &curr_tx_ctx->node);
 			if (ret == QDF_STATUS_SUCCESS) {
 				p2p_send_tx_conf(curr_tx_ctx, false);
+				if (curr_tx_ctx->id)
+					qdf_idr_remove(&p2p_soc_obj->p2p_idr,
+						       curr_tx_ctx->id);
 				qdf_mem_free(curr_tx_ctx->buf);
 				qdf_mem_free(curr_tx_ctx);
 			} else
@@ -2172,6 +2188,9 @@ QDF_STATUS p2p_process_cleanup_tx_queue(struct p2p_cleanup_param *param)
 			if (ret == QDF_STATUS_SUCCESS) {
 				p2p_disable_tx_timer(curr_tx_ctx);
 				p2p_send_tx_conf(curr_tx_ctx, false);
+				if (curr_tx_ctx->id)
+					qdf_idr_remove(&p2p_soc_obj->p2p_idr,
+						       curr_tx_ctx->id);
 				qdf_mem_free(curr_tx_ctx->buf);
 				qdf_mem_free(curr_tx_ctx);
 			} else
@@ -3501,10 +3520,13 @@ QDF_STATUS p2p_process_rx_mgmt(
 	struct p2p_frame_info frame_info;
 	uint8_t *mac_from;
 
+	if (!rx_mgmt_event)
+		return QDF_STATUS_E_INVAL;
+
 	p2p_soc_obj = rx_mgmt_event->p2p_soc_obj;
 	rx_mgmt = rx_mgmt_event->rx_mgmt;
 
-	if (!p2p_soc_obj || !(p2p_soc_obj->start_param)) {
+	if (!rx_mgmt || !p2p_soc_obj || !(p2p_soc_obj->start_param)) {
 		p2p_err("Invalid psoc object or start parameters");
 		qdf_mem_free(rx_mgmt);
 		return QDF_STATUS_E_INVAL;
@@ -3516,8 +3538,16 @@ QDF_STATUS p2p_process_rx_mgmt(
 		  rx_mgmt->rx_rssi, rx_mgmt->buf);
 
 	if (rx_mgmt->frm_type == MGMT_ACTION_VENDOR_SPECIFIC) {
-		p2p_get_frame_info(rx_mgmt->buf, rx_mgmt->frame_len,
-				&frame_info);
+		if (rx_mgmt->frame_len <
+		    SRC_MAC_ADDR_OFFSET + QDF_MAC_ADDR_SIZE ||
+		    QDF_IS_STATUS_ERROR(p2p_get_frame_info(rx_mgmt->buf,
+							   rx_mgmt->frame_len,
+							   &frame_info))) {
+			p2p_debug("invalid p2p rx mgmt frame len %u",
+				  rx_mgmt->frame_len);
+			qdf_mem_free(rx_mgmt);
+			return QDF_STATUS_E_INVAL;
+		}
 
 		/* update P2P connection status with rx frame info */
 		mac_from = &(rx_mgmt->buf[SRC_MAC_ADDR_OFFSET]);
