@@ -358,11 +358,15 @@ QDF_STATUS scheduler_deregister_module(QDF_MODULE_ID qid)
 	if (!sched_ctx)
 		return QDF_STATUS_E_FAILURE;
 
+	if (qid >= QDF_MODULE_ID_MAX) /* COS17_R3_SCHEDULER_DEREG_FIX */
+		return QDF_STATUS_E_INVAL;
 	ctx = &sched_ctx->queue_ctx;
 	qidx = ctx->scheduler_msg_qid_to_qidx[qid];
+	if (qidx >= SCHEDULER_NUMBER_OF_MSG_QUEUE)
+		return QDF_STATUS_E_INVAL;
 	ctx->scheduler_msg_process_fn[qidx] = NULL;
 	sched_ctx->sch_last_qidx--;
-	ctx->scheduler_msg_qid_to_qidx[qidx] = SCHEDULER_NUMBER_OF_MSG_QUEUE;
+	ctx->scheduler_msg_qid_to_qidx[qid] = SCHEDULER_NUMBER_OF_MSG_QUEUE;
 
 	sched_exit();
 
