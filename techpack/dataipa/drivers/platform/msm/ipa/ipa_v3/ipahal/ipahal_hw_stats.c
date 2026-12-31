@@ -709,7 +709,7 @@ static struct ipahal_stats_init_pyld *ipahal_generate_init_pyld_flt_rt(
 	incremental_offset =
 		(hdr_entries * sizeof(struct ipahal_stats_flt_rt_hdr_hw))
 			/ 8;
-	for (i = start_entry; i < hdr_entries; i++) {
+	for (i = start_entry; i < start_entry + hdr_entries; i++) { /* COS17_R4_IPAHAL_HW_STATS_FIX */
 		struct ipahal_stats_flt_rt_hdr_hw *hdr = pyld_ptr;
 
 		hdr->en_mask = in->rule_id_bitmask[i];
@@ -735,7 +735,7 @@ static int ipahal_get_offset_flt_rt(void *params,
 	int rule_bit = in->rule_id % 32;
 	int rule_idx = in->rule_id / 32;
 
-	if (rule_idx >= IPAHAL_MAX_RULE_ID_32) {
+	if (rule_idx < 0 || rule_idx >= IPAHAL_MAX_RULE_ID_32) {
 		IPAHAL_ERR("invalid rule_id %d\n", in->rule_id);
 		return -EPERM;
 	}
@@ -753,7 +753,7 @@ static int ipahal_get_offset_flt_rt(void *params,
 	}
 	start_entry = i;
 
-	for (i = IPAHAL_MAX_RULE_ID_32 - 1; i >= 0; i--) {
+	for (i = IPAHAL_MAX_RULE_ID_32 - 1; i >= start_entry; i--) {
 		if (in->init.rule_id_bitmask[i] != 0)
 			break;
 		hdr_entries--;
@@ -1061,6 +1061,9 @@ int ipahal_stats_get_offset(enum ipahal_hw_stats_type type, void *params,
 		return -EFAULT;
 	}
 
+	if (!ipahal_ctx ||
+	    !ipahal_hw_stats_objs[ipahal_ctx->hw_type][type].get_offset)
+		return -EFAULT;
 	return ipahal_hw_stats_objs[ipahal_ctx->hw_type][type].get_offset(
 		params, out);
 }
@@ -1076,7 +1079,11 @@ struct ipahal_stats_init_pyld *ipahal_stats_generate_init_pyld(
 		return NULL;
 	}
 
+	if (!ipahal_ctx || !params)
+		return NULL;
 	hw_obj_ptr = &ipahal_hw_stats_objs[ipahal_ctx->hw_type][type];
+	if (!hw_obj_ptr->generate_init_pyld)
+		return NULL;
 	return hw_obj_ptr->generate_init_pyld(params, is_atomic_ctx);
 }
 
@@ -1090,6 +1097,9 @@ int ipahal_parse_stats(enum ipahal_hw_stats_type type, void *init_params,
 	if (WARN((!raw_stats || !parsed_stats), "Null arg\n"))
 		return -EFAULT;
 
+	if (!ipahal_ctx ||
+	    !ipahal_hw_stats_objs[ipahal_ctx->hw_type][type].parse_stats)
+		return -EFAULT;
 	return ipahal_hw_stats_objs[ipahal_ctx->hw_type][type].parse_stats(
 		init_params, raw_stats, parsed_stats);
 }
