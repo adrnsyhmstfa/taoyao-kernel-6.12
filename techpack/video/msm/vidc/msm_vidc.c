@@ -180,10 +180,11 @@ int msm_vidc_query_menu(void *instance, struct v4l2_querymenu *qmenu)
 			__func__, ctrl->name, ctrl->type);
 		return -EINVAL;
 	}
-	if (qmenu->index < ctrl->minimum || qmenu->index > ctrl->maximum)
+	if (qmenu->index < ctrl->minimum || qmenu->index > ctrl->maximum || /* COS17_R6_VIDC_CORE_FIX */
+		qmenu->index >= 64)
 		return -EINVAL;
 
-	if (ctrl->menu_skip_mask & (1 << qmenu->index))
+	if (ctrl->menu_skip_mask & BIT_ULL(qmenu->index))
 		rc = -EINVAL;
 
 	s_vpr_h(inst->sid,
@@ -307,9 +308,11 @@ static bool valid_v4l2_buffer(struct v4l2_buffer *b,
 		b->type == INPUT_MPLANE ? INPUT_PORT :
 								MAX_PORT_NUM;
 
+	if (port == MAX_PORT_NUM || !b->m.planes)
+		return false;
+
 	f = &inst->fmts[port].v4l2_fmt;
-	return port != MAX_PORT_NUM &&
-		f->fmt.pix_mp.num_planes == b->length;
+	return f->fmt.pix_mp.num_planes == b->length;
 }
 
 int msm_vidc_release_buffer(void *instance, int type, unsigned int index)
@@ -862,8 +865,10 @@ static inline int start_streaming(struct msm_vidc_inst *inst)
 	}
 
 	if (is_encode_session(inst)) {
-		if (!(msm_vidc_set_cvp_metadata(inst)))
+		if (!(msm_vidc_set_cvp_metadata(inst))) {
+			rc = -EINVAL;
 			goto fail_start;
+		}
 	}
 
 	b.buffer_type = HFI_BUFFER_OUTPUT;
@@ -1492,7 +1497,8 @@ void *msm_vidc_open(int core_id, int session_type)
 	int rc = 0;
 	int i = 0;
 
-	if (core_id >= MSM_VIDC_CORES_MAX ||
+	if (core_id < 0 || core_id >= MSM_VIDC_CORES_MAX ||
+			session_type < 0 ||
 			session_type >= MSM_VIDC_MAX_DEVICES) {
 		d_vpr_e("Invalid input, core_id = %d, session = %d\n",
 			core_id, session_type);
@@ -1574,11 +1580,13 @@ void *msm_vidc_open(int core_id, int session_type)
 	}
 
 	if (session_type == MSM_VIDC_DECODER) {
-		msm_vdec_inst_init(inst);
-		rc = msm_vdec_ctrl_init(inst, &msm_vidc_ctrl_ops);
+		rc = msm_vdec_inst_init(inst);
+		if (!rc)
+			rc = msm_vdec_ctrl_init(inst, &msm_vidc_ctrl_ops);
 	} else if (session_type == MSM_VIDC_ENCODER) {
-		msm_venc_inst_init(inst);
-		rc = msm_venc_ctrl_init(inst, &msm_vidc_ctrl_ops);
+		rc = msm_venc_inst_init(inst);
+		if (!rc)
+			rc = msm_venc_ctrl_init(inst, &msm_vidc_ctrl_ops);
 	}
 	if (rc) {
 		s_vpr_e(inst->sid, "Failed control initialization\n");
@@ -1648,9 +1656,9 @@ fail_bufq_capture:
 	DEINIT_MSM_VIDC_LIST(&inst->fbd_data);
 	DEINIT_MSM_VIDC_LIST(&inst->window_data);
 	DEINIT_MSM_VIDC_LIST(&inst->timestamps);
+	put_sid(inst->sid);
 
 err_invalid_sid:
-	put_sid(inst->sid);
 	kfree(inst);
 	inst = NULL;
 	return inst;
@@ -1750,6 +1758,8 @@ int msm_vidc_destroy(struct msm_vidc_inst *inst)
 
 	core = inst->core;
 
+	msm_vidc_debugfs_deinit_inst(inst);
+
 	for (i = 0; i < MAX_PORT_NUM; i++)
 		vb2_queue_release(&inst->bufq[i].vb2_bufq);
 
@@ -1819,6 +1829,7 @@ int msm_vidc_close(void *instance)
 
 	msm_comm_session_clean(inst);
 	msm_comm_memory_drain(inst);
+	cancel_delayed_work_sync(&inst->batch_work);
 
 	kref_put(&inst->kref, close_helper);
 	return 0;
