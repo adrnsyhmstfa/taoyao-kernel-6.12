@@ -4,6 +4,7 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
+#include <linux/of.h> /* COS17_R12_W1_PHY_QCOM_UFS_FIX */
 #include "phy-qcom-ufs-i.h"
 
 #define MAX_PROP_NAME              32
@@ -66,7 +67,7 @@ int ufs_qcom_phy_calibrate(struct ufs_qcom_phy *ufs_qcom_phy,
 
 	if (!tbl_A) {
 		dev_err(dev, "%s: tbl_A is NULL\n", __func__);
-		ret = EINVAL;
+		ret = -EINVAL;
 		goto out;
 	}
 
@@ -82,7 +83,7 @@ int ufs_qcom_phy_calibrate(struct ufs_qcom_phy *ufs_qcom_phy,
 		if (!tbl_B) {
 			dev_err(dev, "%s: tbl_B is NULL\n",
 				__func__);
-			ret = EINVAL;
+			ret = -EINVAL;
 			goto out;
 		}
 
@@ -93,8 +94,10 @@ int ufs_qcom_phy_calibrate(struct ufs_qcom_phy *ufs_qcom_phy,
 	mb();
 
 	ret = reset_control_deassert(ufs_qcom_phy->ufs_reset);
-	if (ret)
+	if (ret) {
 		dev_err(dev, "Failed to deassert UFS PHY reset %d\n", ret);
+		goto out;
+	}
 
 	ret = ufs_qcom_phy_start_serdes(ufs_qcom_phy);
 	if (ret)
@@ -363,25 +366,29 @@ static int ufs_qcom_phy_init_vreg(struct device *dev,
 	int err = 0;
 
 	char prop_name[MAX_PROP_NAME];
+	struct device_node *supply_np;
 
 	if (dev->of_node) {
-		snprintf(prop_name, MAX_PROP_NAME, "%s-supply", name);
-		if (!of_parse_phandle(dev->of_node, prop_name, 0)) {
+		scnprintf(prop_name, MAX_PROP_NAME, "%s-supply", name);
+		supply_np = of_parse_phandle(dev->of_node, prop_name, 0);
+		if (!supply_np) {
 			dev_dbg(dev, "No vreg data found for %s\n", prop_name);
 			return -ENODATA;
 		}
+		of_node_put(supply_np);
 	}
 
 	vreg->name = name;
 	vreg->reg = devm_regulator_get(dev, name);
 	if (IS_ERR(vreg->reg)) {
 		err = PTR_ERR(vreg->reg);
+		vreg->reg = NULL;
 		dev_err(dev, "failed to get %s, %d\n", name, err);
 		goto out;
 	}
 
 	if (dev->of_node) {
-		snprintf(prop_name, MAX_PROP_NAME, "%s-max-microamp", name);
+		scnprintf(prop_name, MAX_PROP_NAME, "%s-max-microamp", name);
 		err = of_property_read_u32(dev->of_node,
 					prop_name, &vreg->max_uA);
 		if (err && err != -EINVAL) {
@@ -942,6 +949,7 @@ out_disable_iface_clk:
 out_disable_pll:
 	ufs_qcom_phy_disable_vreg(dev, &phy_common->vdda_pll);
 out_disable_phy:
+	phy_common->phy_spec_ops->power_control(phy_common, false);
 	ufs_qcom_phy_disable_vreg(dev, &phy_common->vdda_phy);
 out:
 	return err;
@@ -1024,7 +1032,7 @@ int ufs_qcom_phy_dump_regs(struct ufs_qcom_phy *phy, int offset,
 	u32 *regs;
 	size_t pos;
 
-	if (offset % 4 != 0 || len % 4 != 0) /* keep readl happy */
+	if (offset < 0 || len <= 0 || offset % 4 != 0 || len % 4 != 0)
 		return -EINVAL;
 
 	regs = kzalloc(len, GFP_KERNEL);
