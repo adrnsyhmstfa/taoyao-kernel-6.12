@@ -122,7 +122,7 @@ static ssize_t trigger_ssr_write(struct file *filp, const char __user *buf,
 	size_t size = MAX_SSR_STRING_LEN;
 	char kbuf[MAX_SSR_STRING_LEN + 1] = {0};
 
-	if (!buf)
+	if (!buf || !core) /* COS17_R6_VIDC_DEBUG_FIX */
 		return -EINVAL;
 
 	if (!count)
@@ -160,6 +160,9 @@ static ssize_t debug_level_write(struct file *filp, const char __user *buf,
 	int rc = 0;
 	struct msm_vidc_core *core = filp->private_data;
 	char kbuf[MAX_DEBUG_LEVEL_STRING_LEN] = {0};
+
+	if (!core)
+		return -EINVAL;
 
 	/* filter partial writes and invalid commands */
 	if (*ppos != 0 || count >= sizeof(kbuf) || count == 0) {
@@ -210,7 +213,10 @@ struct dentry *msm_vidc_debugfs_init_drv(void)
 {
 	struct dentry *dir = NULL;
 
-	msm_vidc_vpp_delay = 0;
+	msm_vidc_vpp_delay = 0; /* COS17_R7_VIDC_DEBUGFS_GUARD_FIX */
+
+	if (!IS_ENABLED(CONFIG_DEBUG_FS))
+		return NULL;
 
 	dir = debugfs_create_dir("msm_vidc", NULL);
 	if (IS_ERR_OR_NULL(dir))
@@ -240,6 +246,9 @@ struct dentry *msm_vidc_debugfs_init_core(struct msm_vidc_core *core,
 	struct dentry *dir = NULL;
 	char debugfs_name[MAX_DEBUGFS_NAME];
 
+	if (!IS_ENABLED(CONFIG_DEBUG_FS))
+		return NULL;
+
 	if (!core) {
 		d_vpr_e("%s: invalid params\n", __func__);
 		goto failed_create_dir;
@@ -252,20 +261,25 @@ struct dentry *msm_vidc_debugfs_init_core(struct msm_vidc_core *core,
 		d_vpr_e("Failed to create debugfs for msm_vidc\n");
 		goto failed_create_dir;
 	}
-	if (!debugfs_create_file("info", 0444, dir, core, &core_info_fops)) {
+	if (IS_ERR_OR_NULL(debugfs_create_file("info", 0444, dir, core,
+			&core_info_fops))) {
 		d_vpr_e("debugfs_create_file: fail\n");
-		goto failed_create_dir;
+		goto failed_create_file;
 	}
-	if (!debugfs_create_file("trigger_ssr", 0200,
-			dir, core, &ssr_fops)) {
+	if (IS_ERR_OR_NULL(debugfs_create_file("trigger_ssr", 0200,
+			dir, core, &ssr_fops))) {
 		d_vpr_e("debugfs_create_file: fail\n");
-		goto failed_create_dir;
+		goto failed_create_file;
 	}
-	if (!debugfs_create_file("debug_level", 0644,
-			parent, core, &debug_level_fops)) {
+	if (IS_ERR_OR_NULL(debugfs_create_file("debug_level", 0644,
+			parent, core, &debug_level_fops))) {
 		d_vpr_e("debugfs_create_file: fail\n");
-		goto failed_create_dir;
+		goto failed_create_file;
 	}
+	return dir;
+failed_create_file:
+	debugfs_remove_recursive(dir);
+	dir = NULL;
 failed_create_dir:
 	return dir;
 }
@@ -403,7 +417,8 @@ static ssize_t inst_info_read(struct file *file, char __user *buf,
 		cur += write_str(cur, end - cur, "count: %u\n",
 				vb2_get_num_buffers(&inst->bufq[i].vb2_bufq));
 
-		for (j = 0; j < f->fmt.pix_mp.num_planes; j++)
+		for (j = 0; j < min_t(int, f->fmt.pix_mp.num_planes,
+				VIDEO_MAX_PLANES); j++)
 			cur += write_str(cur, end - cur,
 				"size for plane %d: %u\n",
 				j, f->fmt.pix_mp.plane_fmt[j].sizeimage);
@@ -452,6 +467,9 @@ struct dentry *msm_vidc_debugfs_init_inst(struct msm_vidc_inst *inst,
 	char debugfs_name[MAX_DEBUGFS_NAME];
 	struct core_inst_pair *idata = NULL;
 
+	if (!IS_ENABLED(CONFIG_DEBUG_FS))
+		return NULL;
+
 	if (!inst) {
 		d_vpr_e("%s: invalid params\n", __func__);
 		goto exit;
@@ -497,18 +515,22 @@ exit:
 void msm_vidc_debugfs_deinit_inst(struct msm_vidc_inst *inst)
 {
 	struct dentry *dentry = NULL;
+	void *idata = NULL;
 
 	if (!inst || !inst->debugfs_root)
 		return;
 
 	dentry = inst->debugfs_root;
+	inst->debugfs_root = NULL;
 	if (dentry->d_inode) {
-		s_vpr_l(inst->sid, "Destroy %pK\n", dentry->d_inode->i_private);
-		kfree(dentry->d_inode->i_private);
+		idata = dentry->d_inode->i_private;
 		dentry->d_inode->i_private = NULL;
 	}
 	debugfs_remove_recursive(dentry);
-	inst->debugfs_root = NULL;
+	if (idata) {
+		s_vpr_l(inst->sid, "Destroy %pK\n", idata);
+		kfree(idata);
+	}
 }
 
 void msm_vidc_debugfs_update(struct msm_vidc_inst *inst,
@@ -588,6 +610,9 @@ int get_sid(u32 *sid, u32 session_type)
 {
 	int i;
 
+	if (!sid || !vidc_driver || !vidc_driver->ctxt)
+		return -EINVAL;
+
 	for (i = 0; i < vidc_driver->num_ctxt; i++) {
 		if (!vidc_driver->ctxt[i].used) {
 			vidc_driver->ctxt[i].used = 1;
@@ -606,9 +631,11 @@ inline void update_log_ctxt(u32 sid, u32 session_type, u32 fourcc)
 	char type;
 	u32 s_type = 0;
 
-	if (!sid || sid > vidc_driver->num_ctxt) {
+	if (!vidc_driver || !vidc_driver->ctxt ||
+		!sid || sid > vidc_driver->num_ctxt) {
 		d_vpr_e("%s: invalid sid %#x\n",
 			__func__, sid);
+		return;
 	}
 
 	switch (fourcc) {
