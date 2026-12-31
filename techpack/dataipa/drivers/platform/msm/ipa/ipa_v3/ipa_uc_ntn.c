@@ -146,6 +146,8 @@ EXPORT_SYMBOL(ipa3_ntn_uc_reg_rdyCB);
 
 void ipa3_ntn_uc_dereg_rdyCB(void)
 {
+	if (!ipa3_ctx) /* COS17_R4_IPA_UC_NTN_FIX */
+		return;
 	ipa3_ctx->uc_ntn_ctx.uc_ready_cb = NULL;
 	ipa3_ctx->uc_ntn_ctx.priv = NULL;
 }
@@ -378,7 +380,11 @@ static int ipa3_smmu_map_uc_ntn_pipes(struct ipa_ntn_setup_info *params,
 	smmu_domain = ipa3_get_smmu_domain();
 	if (!smmu_domain) {
 		IPAERR("invalid smmu domain\n");
-		return -EINVAL;
+		result = -EINVAL;
+		if (params->smmu_enabled)
+			goto fail_map_data_buff_smmu_enabled;
+		else
+			goto fail_map_data_buff_smmu_disabled;
 	}
 
 	for (i = 0; i < params->num_buffers; i++) {
@@ -444,7 +450,7 @@ int ipa3_setup_uc_ntn_pipes(struct ipa_ntn_conn_in_params *in,
 	int result = 0;
 	bool is_vlan_mode;
 
-	if (in == NULL) {
+	if (in == NULL || outp == NULL) {
 		IPAERR("invalid input\n");
 		return -EINVAL;
 	}
