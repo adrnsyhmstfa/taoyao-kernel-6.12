@@ -236,9 +236,10 @@ bool pmo_tgt_psoc_get_runtime_pm_inprogress(struct wlan_objmgr_psoc *psoc)
 	struct wlan_pmo_tx_ops pmo_tx_ops;
 
 	pmo_tx_ops = GET_PMO_TX_OPS_FROM_PSOC(psoc);
+	/* COS17_R7_W5_PMO_TGT_SUSPEND_RESUME_FIX */
 	if (!pmo_tx_ops.psoc_get_runtime_pm_in_progress) {
 		pmo_err("psoc_get_runtime_pm_in_progress is null");
-		return QDF_STATUS_E_NULL_VALUE;
+		return false;
 	}
 
 	return pmo_tx_ops.psoc_get_runtime_pm_in_progress(psoc);
