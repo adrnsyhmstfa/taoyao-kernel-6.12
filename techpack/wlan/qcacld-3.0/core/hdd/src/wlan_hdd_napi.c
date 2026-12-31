@@ -548,9 +548,12 @@ int hdd_clear_napi_stats(void)
 		return -EFAULT;
 	}
 
+	/* COS17_R7_W1_HDD_NAPI_FIX */
 	for (i = 0; i < CE_COUNT_MAX; i++)
 		if (napid->ce_map & (0x01 << i)) {
 			napii = napid->napis[i];
+			if (!napii)
+				continue;
 			for (j = 0; j < NR_CPUS; j++) {
 				napis = &(napii->stats[j]);
 				qdf_mem_zero(napis,
