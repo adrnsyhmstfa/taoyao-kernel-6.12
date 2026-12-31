@@ -34,9 +34,13 @@
 #include "target_if.h"
 #include "wlan_mlme_api.h"
 
+/* COS17_R7_W6_P2P_UCFG_API_FIX */
 static inline struct wlan_lmac_if_p2p_tx_ops *
 ucfg_p2p_psoc_get_tx_ops(struct wlan_objmgr_psoc *psoc)
 {
+	if (!psoc || !psoc->soc_cb.tx_ops)
+		return NULL;
+
 	return &(psoc->soc_cb.tx_ops->p2p);
 }
 
@@ -124,14 +128,14 @@ QDF_STATUS ucfg_p2p_roc_req(struct wlan_objmgr_psoc *soc,
 	QDF_STATUS status;
 	int32_t id;
 
+	if (!soc || !roc_req || !cookie) {
+		p2p_err("psoc, roc_req or cookie is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
+
 	p2p_debug("soc:%pK, vdev_id:%d, chanfreq:%d, phy_mode:%d, duration:%d",
 		  soc, roc_req->vdev_id, roc_req->chan_freq,
 		  roc_req->phy_mode, roc_req->duration);
-
-	if (!soc) {
-		p2p_err("psoc context passed is NULL");
-		return QDF_STATUS_E_INVAL;
-	}
 
 	p2p_soc_obj = wlan_objmgr_psoc_get_comp_private_obj(soc,
 			WLAN_UMAC_COMP_P2P);
@@ -174,6 +178,7 @@ QDF_STATUS ucfg_p2p_roc_req(struct wlan_objmgr_psoc *soc,
 	msg.type = P2P_ROC_REQ;
 	msg.bodyptr = roc_ctx;
 	msg.callback = p2p_process_cmd;
+	msg.flush_callback = p2p_msg_flush_callback;
 	status = scheduler_post_message(QDF_MODULE_ID_HDD,
 					QDF_MODULE_ID_P2P,
 					QDF_MODULE_ID_OS_IF,
@@ -370,6 +375,8 @@ QDF_STATUS ucfg_p2p_mgmt_tx(struct wlan_objmgr_psoc *soc,
 	tx_action->opmode = mgmt_frm->opmode;
 	tx_action->buf = qdf_mem_malloc(tx_action->buf_len);
 	if (!(tx_action->buf)) {
+		if (id)
+			qdf_idr_remove(&p2p_soc_obj->p2p_idr, id);
 		qdf_mem_free(tx_action);
 		return QDF_STATUS_E_NOMEM;
 	}
@@ -511,7 +518,7 @@ QDF_STATUS ucfg_p2p_set_ps(struct wlan_objmgr_psoc *soc,
 	go_ps_config.vdev_id = obj_id;
 
 	p2p_ops = ucfg_p2p_psoc_get_tx_ops(soc);
-	if (p2p_ops->set_ps) {
+	if (p2p_ops && p2p_ops->set_ps) {
 		status = p2p_ops->set_ps(soc, &go_ps_config);
 		p2p_debug("p2p set ps vdev %d, status:%d", obj_id, status);
 	}
@@ -526,6 +533,11 @@ QDF_STATUS ucfg_p2p_lo_start(struct wlan_objmgr_psoc *soc,
 	struct wlan_lmac_if_p2p_tx_ops *p2p_ops;
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
 
+	if (!soc || !p2p_lo_start) {
+		p2p_err("psoc or p2p_lo_start passed is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
+
 	p2p_debug("soc:%pK, vdev_id:%d, ctl_flags:%d, freq:%d, period:%d, interval:%d, count:%d, dev_types_len:%d, probe_resp_len:%d, device_types:%pK, probe_resp_tmplt:%pK",
 		soc, p2p_lo_start->vdev_id, p2p_lo_start->ctl_flags,
 		p2p_lo_start->freq, p2p_lo_start->period,
@@ -533,13 +545,8 @@ QDF_STATUS ucfg_p2p_lo_start(struct wlan_objmgr_psoc *soc,
 		p2p_lo_start->dev_types_len, p2p_lo_start->probe_resp_len,
 		p2p_lo_start->device_types, p2p_lo_start->probe_resp_tmplt);
 
-	if (!soc) {
-		p2p_err("psoc context passed is NULL");
-		return QDF_STATUS_E_INVAL;
-	}
-
 	p2p_ops = ucfg_p2p_psoc_get_tx_ops(soc);
-	if (p2p_ops->lo_start) {
+	if (p2p_ops && p2p_ops->lo_start) {
 		status = p2p_ops->lo_start(soc, p2p_lo_start);
 		p2p_debug("p2p lo start, status:%d", status);
 	}
@@ -561,7 +568,7 @@ QDF_STATUS ucfg_p2p_lo_stop(struct wlan_objmgr_psoc *soc,
 	}
 
 	p2p_ops = ucfg_p2p_psoc_get_tx_ops(soc);
-	if (p2p_ops->lo_stop) {
+	if (p2p_ops && p2p_ops->lo_stop) {
 		status = p2p_ops->lo_stop(soc, vdev_id);
 		p2p_debug("p2p lo stop, status:%d", status);
 	}
@@ -620,7 +627,7 @@ QDF_STATUS  ucfg_p2p_set_noa(struct wlan_objmgr_psoc *soc,
 	QDF_STATUS status = QDF_STATUS_E_INVAL;
 
 	p2p_ops = ucfg_p2p_psoc_get_tx_ops(soc);
-	if (p2p_ops->set_noa) {
+	if (p2p_ops && p2p_ops->set_noa) {
 		status = p2p_ops->set_noa(soc, vdev_id, disable_noa);
 		p2p_debug("p2p set noa, status:%d", status);
 	}
