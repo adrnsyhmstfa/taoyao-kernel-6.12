@@ -5912,10 +5912,10 @@ static QDF_STATUS dp_vdev_detach_wifi3(struct cdp_soc_t *cdp_soc,
 	vdev->delete.callback = callback;
 	vdev->delete.context = cb_context;
 
-	if (vdev->opmode != wlan_op_mode_monitor)
+	if (vdev->opmode != wlan_op_mode_monitor) {
 		dp_vdev_pdev_list_remove(soc, pdev, vdev);
-
-	pdev->vdev_count--;
+		pdev->vdev_count--;
+	}
 	/* release reference taken above for find */
 	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
 
@@ -6426,14 +6426,14 @@ dp_peer_create_wifi3(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	if (peer_context_size)
 		peer = (struct dp_peer *)qdf_mem_malloc(peer_context_size);
 #endif
-	wlan_minidump_log(peer,
-			  sizeof(*peer),
-			  soc->ctrl_psoc,
-			  WLAN_MD_DP_PEER, "dp_peer");
 	if (!peer) {
 		dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
 		return QDF_STATUS_E_FAILURE; /* failure */
 	}
+	wlan_minidump_log(peer,
+			  sizeof(*peer),
+			  soc->ctrl_psoc,
+			  WLAN_MD_DP_PEER, "dp_peer");
 
 	qdf_mem_zero(peer, sizeof(struct dp_peer));
 
@@ -9181,7 +9181,8 @@ dp_get_htt_stats(struct cdp_soc_t *soc, uint8_t pdev_id, void *data,
 	if (!pdev)
 		return QDF_STATUS_E_FAILURE;
 
-	QDF_ASSERT(data_len == sizeof(struct httstats_cmd_req));
+	if (!data || data_len < sizeof(struct httstats_cmd_req))
+		return QDF_STATUS_E_INVAL;
 	dp_h2t_ext_stats_msg_send(pdev, req->stats_id,
 				req->config_param0, req->config_param1,
 				req->config_param2, req->config_param3,
