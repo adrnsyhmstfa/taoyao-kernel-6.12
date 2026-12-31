@@ -276,10 +276,12 @@ QDF_STATUS if_mgr_enable_roaming_after_p2p_disconnect(
  *
  * Return: valid beacon interval value
  */
+/* COS17_R7_W5_IF_MGR_ROAM_FIX */
 static uint16_t if_mgr_calculate_mcc_beacon_interval(uint16_t sta_bi,
 						     uint16_t go_given_bi)
 {
-	uint8_t num_beacons, is_multiple;
+	uint16_t num_beacons;
+	uint8_t is_multiple;
 	uint16_t go_calculated_bi, go_final_bi, sta_calculated_bi;
 
 	/* ensure BI ranges between 100 and 200 */
@@ -377,7 +379,7 @@ static void if_mgr_update_beacon_interval(struct wlan_objmgr_pdev *pdev,
 					  void *object, void *arg)
 {
 	struct wlan_objmgr_psoc *psoc;
-	uint8_t allow_mcc_go_diff_bi;
+	uint8_t allow_mcc_go_diff_bi = 0;
 	struct wlan_objmgr_peer *peer;
 	enum wlan_peer_type bss_persona;
 	struct beacon_interval_arg *bss_arg = arg;
@@ -432,7 +434,7 @@ if_mgr_update_mcc_p2p_beacon_interval(struct wlan_objmgr_vdev *vdev,
 {
 	struct wlan_objmgr_psoc *psoc;
 	struct wlan_objmgr_pdev *pdev;
-	uint8_t enable_mcc_mode;
+	uint8_t enable_mcc_mode = 0;
 
 	pdev = wlan_vdev_get_pdev(vdev);
 	if (!pdev)
@@ -571,7 +573,7 @@ static bool if_mgr_validate_p2pcli_bcn_intrvl(struct wlan_objmgr_vdev *vdev,
 {
 	enum QDF_OPMODE curr_persona;
 	enum wlan_peer_type bss_persona;
-	uint32_t beacon_interval;
+	uint32_t beacon_interval = 0;
 	struct wlan_channel *chan;
 	struct wlan_objmgr_peer *peer;
 	struct vdev_mlme_obj *vdev_mlme;
@@ -625,7 +627,7 @@ if_mgr_validate_p2pgo_bcn_intrvl(struct wlan_objmgr_vdev *vdev,
 	struct wlan_objmgr_psoc *psoc;
 	struct vdev_mlme_obj *vdev_mlme;
 	enum QDF_OPMODE curr_persona;
-	uint32_t beacon_interval;
+	uint32_t beacon_interval = 0;
 	struct wlan_channel *chan;
 	uint8_t conc_rule1 = 0, conc_rule2 = 0;
 	uint16_t new_bcn_interval;
@@ -734,8 +736,8 @@ bool if_mgr_is_beacon_interval_valid(struct wlan_objmgr_pdev *pdev,
 				     struct validate_bss_data *candidate)
 {
 	struct wlan_objmgr_psoc *psoc;
-	struct beacon_interval_arg bss_arg;
-	uint8_t enable_mcc_mode;
+	struct beacon_interval_arg bss_arg = {0};
+	uint8_t enable_mcc_mode = 0;
 	struct wlan_objmgr_vdev *vdev;
 
 	psoc = wlan_pdev_get_psoc(pdev);
