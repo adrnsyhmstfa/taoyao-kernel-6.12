@@ -54,8 +54,9 @@ static int pld_ipci_probe(struct device *dev)
 	struct pld_context *pld_context;
 	int ret = 0;
 
+	/* COS17_R7_W4_PLD_IPCI_FIX */
 	pld_context = pld_get_global_context();
-	if (!pld_context) {
+	if (!pld_context || !pld_context->ops || !pld_context->ops->probe) {
 		ret = -ENODEV;
 		goto out;
 	}
@@ -64,8 +65,10 @@ static int pld_ipci_probe(struct device *dev)
 	if (ret)
 		goto out;
 
-	return pld_context->ops->probe(dev, PLD_BUS_TYPE_IPCI,
-				       NULL, NULL);
+	ret = pld_context->ops->probe(dev, PLD_BUS_TYPE_IPCI,
+				      NULL, NULL);
+	if (ret)
+		pld_del_dev(pld_context, dev);
 
 out:
 	return ret;
@@ -123,7 +126,7 @@ static int pld_ipci_reinit(struct device *dev)
 	struct pld_context *pld_context;
 
 	pld_context = pld_get_global_context();
-	if (pld_context->ops->reinit)
+	if (pld_context && pld_context->ops && pld_context->ops->reinit)
 		return pld_context->ops->reinit(dev, PLD_BUS_TYPE_IPCI,
 						NULL, NULL);
 
@@ -143,7 +146,7 @@ static void pld_ipci_shutdown(struct device *dev)
 	struct pld_context *pld_context;
 
 	pld_context = pld_get_global_context();
-	if (pld_context->ops->shutdown)
+	if (pld_context && pld_context->ops && pld_context->ops->shutdown)
 		pld_context->ops->shutdown(dev, PLD_BUS_TYPE_IPCI);
 }
 
@@ -161,7 +164,8 @@ static void pld_ipci_crash_shutdown(void *dev)
 	struct pld_context *pld_context;
 
 	pld_context = pld_get_global_context();
-	if (pld_context->ops->crash_shutdown)
+	if (pld_context && pld_context->ops &&
+	    pld_context->ops->crash_shutdown)
 		pld_context->ops->crash_shutdown(dev, PLD_BUS_TYPE_IPCI);
 }
 
@@ -181,6 +185,8 @@ static int pld_ipci_pm_suspend(struct device *dev)
 
 	state.event = PM_EVENT_SUSPEND;
 	pld_context = pld_get_global_context();
+	if (!pld_context || !pld_context->ops || !pld_context->ops->suspend)
+		return -ENODEV;
 	return pld_context->ops->suspend(dev, PLD_BUS_TYPE_IPCI, state);
 }
 
@@ -198,6 +204,8 @@ static int pld_ipci_pm_resume(struct device *dev)
 	struct pld_context *pld_context;
 
 	pld_context = pld_get_global_context();
+	if (!pld_context || !pld_context->ops || !pld_context->ops->resume)
+		return -ENODEV;
 	return pld_context->ops->resume(dev, PLD_BUS_TYPE_IPCI);
 }
 
@@ -464,10 +472,10 @@ static int pld_ipci_idle_shutdown_cb(struct device *dev)
 
 	pld_context = pld_get_global_context();
 
-	if (!pld_context)
+	if (!pld_context || !pld_context->ops)
 		return -EINVAL;
 
-	if (pld_context->ops->shutdown)
+	if (pld_context->ops->idle_shutdown)
 		return pld_context->ops->idle_shutdown(dev,
 						       PLD_BUS_TYPE_IPCI);
 
@@ -493,7 +501,7 @@ static int pld_ipci_set_thermal_state(struct device *dev,
 	struct pld_context *pld_context;
 
 	pld_context = pld_get_global_context();
-	if (!pld_context)
+	if (!pld_context || !pld_context->ops)
 		return -EINVAL;
 
 	if (pld_context->ops->set_curr_therm_cdev_state)
@@ -602,6 +610,9 @@ int pld_ipci_wlan_enable(struct device *dev, struct pld_wlan_enable_cfg *config,
 
 	if (!dev)
 		return -ENODEV;
+
+	if (!config)
+		return -EINVAL;
 
 	cfg.num_ce_tgt_cfg = config->num_ce_tgt_cfg;
 	cfg.ce_tgt_cfg = (struct ce_tgt_pipe_cfg *)
