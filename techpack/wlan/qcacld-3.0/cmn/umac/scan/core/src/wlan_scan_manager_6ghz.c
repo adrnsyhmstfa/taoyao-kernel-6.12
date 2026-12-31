@@ -71,7 +71,7 @@ scm_sort_6ghz_channel_list(struct wlan_objmgr_vdev *vdev,
 	if (!scan_obj)
 		return;
 
-	for (i = 0; i < chan_list->num_chan; i++)
+	for (i = 0; i < chan_list->num_chan && j < MAX_6GHZ_CHANNEL; i++) /* COS17_R3_SCAN_MGR_6GHZ_FIX */
 		if (WLAN_REG_IS_6GHZ_CHAN_FREQ(chan_list->chan[i].freq))
 			temp_list[j++] = chan_list->chan[i];
 
@@ -111,6 +111,11 @@ scm_sort_6ghz_channel_list(struct wlan_objmgr_vdev *vdev,
 
 	qdf_mutex_release(&scan_obj->rnr_channel_db.rnr_db_lock);
 
+	tmp_list_count = j;
+	if (tmp_list_count <= 1) {
+		qdf_mem_free(rnr_chan_info);
+		return;
+	}
 	/* Sort the channel using selection sort - descending order */
 	for (i = 0; i < tmp_list_count - 1; i++) {
 		max = i;
@@ -130,7 +135,7 @@ scm_sort_6ghz_channel_list(struct wlan_objmgr_vdev *vdev,
 	}
 
 	/* update the 6g list based on the weightage */
-	for (i = 0, j = 0; (i < NUM_CHANNELS && j < tmp_list_count); i++)
+	for (i = 0, j = 0; (i < chan_list->num_chan && j < tmp_list_count); i++)
 		if (wlan_reg_is_6ghz_chan_freq(chan_list->chan[i].freq)) {
 			chan_list->chan[i].freq = rnr_chan_info[j].chan_freq;
 			chan_list->chan[i].flags = rnr_chan_info[j].flags;
@@ -320,6 +325,8 @@ void scm_add_all_valid_6g_channels(struct wlan_objmgr_pdev *pdev,
 		}
 		if (!found && cur_chan_list[i].state != CHANNEL_STATE_DISABLE &&
 		    cur_chan_list[i].state != CHANNEL_STATE_INVALID) {
+			if (chan_list->num_chan >= NUM_CHANNELS)
+				break;
 			chan_list->chan[chan_list->num_chan].freq =
 						cur_chan_list[i].center_freq;
 			chan_list->chan[chan_list->num_chan].flags =
