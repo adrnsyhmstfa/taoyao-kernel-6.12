@@ -1300,10 +1300,14 @@ static QDF_STATUS send_roam_invoke_cmd_tlv(wmi_unified_t wmi_handle,
 	wmi_roam_invoke_cmd_fixed_param *cmd;
 	wmi_buf_t wmi_buf;
 	u_int8_t *buf_ptr;
-	u_int16_t len, args_tlv_len;
+	uint32_t len, args_tlv_len;
 	uint32_t *channel_list;
 	wmi_mac_addr *bssid_list;
 	wmi_tlv_buf_len_param *buf_len_tlv;
+
+	if ((roaminvoke->frame_len && !roaminvoke->frame_buf) ||
+	    roaminvoke->frame_len > U32_MAX - 1024)
+		return QDF_STATUS_E_INVAL;
 
 	args_tlv_len = (4 * WMI_TLV_HDR_SIZE) + sizeof(uint32_t) +
 			sizeof(wmi_mac_addr) + sizeof(wmi_tlv_buf_len_param) +
@@ -1387,9 +1391,10 @@ static QDF_STATUS send_roam_invoke_cmd_tlv(wmi_unified_t wmi_handle,
 		       roundup(roaminvoke->frame_len, sizeof(uint32_t)));
 
 	/* copy frame after the header */
-	qdf_mem_copy(buf_ptr + WMI_TLV_HDR_SIZE,
-		     roaminvoke->frame_buf,
-		     roaminvoke->frame_len);
+	if (roaminvoke->frame_len && roaminvoke->frame_buf)
+		qdf_mem_copy(buf_ptr + WMI_TLV_HDR_SIZE,
+			     roaminvoke->frame_buf,
+			     roaminvoke->frame_len);
 
 	wmi_debug("flag:%d, MODE:%d, ap:%d, dly:%d, n_ch:%d, n_bssid:%d, ch_freq:%d, is_same_bss:%d",
 		  cmd->flags, cmd->roam_scan_mode,
@@ -1826,6 +1831,8 @@ send_vdev_set_pcl_cmd_tlv(wmi_unified_t wmi_handle,
 	uint32_t chan_len;
 
 	chan_len = params->weights->saved_num_chan;
+	if (chan_len > QDF_ARRAY_SIZE(params->weights->weighed_valid_list))
+		chan_len = QDF_ARRAY_SIZE(params->weights->weighed_valid_list);
 	len = sizeof(*cmd) + WMI_TLV_HDR_SIZE + (chan_len * sizeof(uint32_t));
 
 	buf = wmi_buf_alloc(wmi_handle, len);
@@ -4637,20 +4644,36 @@ static uint8_t *wmi_add_fils_tlv(wmi_unified_t wmi_handle,
 	erp_info = (wmi_erp_info *)(&fils_tlv->vdev_erp_info);
 
 	erp_info->username_length = roam_fils_params->username_length;
+	if (erp_info->username_length > sizeof(erp_info->username))
+		erp_info->username_length = sizeof(erp_info->username);
+	if (erp_info->username_length > sizeof(roam_fils_params->username))
+		erp_info->username_length = sizeof(roam_fils_params->username);
 	qdf_mem_copy(erp_info->username, roam_fils_params->username,
 		     erp_info->username_length);
 
 	erp_info->next_erp_seq_num = roam_fils_params->next_erp_seq_num;
 
 	erp_info->rRk_length = roam_fils_params->rrk_length;
+	if (erp_info->rRk_length > sizeof(erp_info->rRk))
+		erp_info->rRk_length = sizeof(erp_info->rRk);
+	if (erp_info->rRk_length > sizeof(roam_fils_params->rrk))
+		erp_info->rRk_length = sizeof(roam_fils_params->rrk);
 	qdf_mem_copy(erp_info->rRk, roam_fils_params->rrk,
 		     erp_info->rRk_length);
 
 	erp_info->rIk_length = roam_fils_params->rik_length;
+	if (erp_info->rIk_length > sizeof(erp_info->rIk))
+		erp_info->rIk_length = sizeof(erp_info->rIk);
+	if (erp_info->rIk_length > sizeof(roam_fils_params->rik))
+		erp_info->rIk_length = sizeof(roam_fils_params->rik);
 	qdf_mem_copy(erp_info->rIk, roam_fils_params->rik,
 		     erp_info->rIk_length);
 
 	erp_info->realm_len = roam_fils_params->realm_len;
+	if (erp_info->realm_len > sizeof(erp_info->realm))
+		erp_info->realm_len = sizeof(erp_info->realm);
+	if (erp_info->realm_len > sizeof(roam_fils_params->realm))
+		erp_info->realm_len = sizeof(roam_fils_params->realm);
 	qdf_mem_copy(erp_info->realm, roam_fils_params->realm,
 		     erp_info->realm_len);
 
@@ -4873,9 +4896,17 @@ wmi_fill_rso_tlvs(wmi_unified_t wmi_handle, uint8_t *buf,
 
 			roam_offload_11r->r0kh_id_len =
 				src_11r_info->r0kh_id_length;
+			if (roam_offload_11r->r0kh_id_len >
+			    sizeof(roam_offload_11r->r0kh_id))
+				roam_offload_11r->r0kh_id_len =
+					sizeof(roam_offload_11r->r0kh_id);
+			if (roam_offload_11r->r0kh_id_len >
+			    sizeof(src_11r_info->r0kh_id))
+				roam_offload_11r->r0kh_id_len =
+					sizeof(src_11r_info->r0kh_id);
 			qdf_mem_copy(roam_offload_11r->r0kh_id,
 				     src_11r_info->r0kh_id,
-				     src_11r_info->r0kh_id_length);
+				     roam_offload_11r->r0kh_id_len);
 
 			wmi_fill_roam_offload_11r_params(akm, roam_offload_11r,
 							 roam_req);
@@ -5507,6 +5538,8 @@ send_roam_scan_offload_ap_profile_cmd_tlv(wmi_unified_t wmi_handle,
 	profile->rssi_threshold = ap_profile->profile.rssi_threshold;
 	profile->bg_rssi_threshold = ap_profile->profile.bg_rssi_threshold;
 	profile->ssid.ssid_len = ap_profile->profile.ssid.length;
+	if (profile->ssid.ssid_len > sizeof(profile->ssid.ssid))
+		profile->ssid.ssid_len = sizeof(profile->ssid.ssid);
 	qdf_mem_copy(profile->ssid.ssid, ap_profile->profile.ssid.ssid,
 		     profile->ssid.ssid_len);
 	profile->rsn_authmode = ap_profile->profile.rsn_authmode;
@@ -5910,6 +5943,11 @@ static QDF_STATUS send_roam_scan_offload_chan_list_cmd_tlv(
 	uint32_t *roam_chan_list_array;
 	uint8_t chan_count = rso_ch_info->chan_count;
 	uint32_t *chan_list = rso_ch_info->chan_freq_list;
+
+	if (chan_count > QDF_ARRAY_SIZE(rso_ch_info->chan_freq_list))
+		chan_count = QDF_ARRAY_SIZE(rso_ch_info->chan_freq_list);
+	if (chan_count > WMI_ROAM_MAX_CHANNELS)
+		chan_count = WMI_ROAM_MAX_CHANNELS;
 
 	/* Channel list is a table of 2 TLV's */
 	list_tlv_len = WMI_TLV_HDR_SIZE + chan_count * sizeof(uint32_t);
@@ -6552,6 +6590,10 @@ send_offload_11k_cmd_tlv(wmi_unified_t wmi_handle,
 			max_neighbor_report_req_cap;
 		neighbor_report_offload->ssid.ssid_len =
 			params->neighbor_report_params.ssid.length;
+		if (neighbor_report_offload->ssid.ssid_len >
+		    sizeof(neighbor_report_offload->ssid.ssid))
+			neighbor_report_offload->ssid.ssid_len =
+				sizeof(neighbor_report_offload->ssid.ssid);
 		qdf_mem_copy(neighbor_report_offload->ssid.ssid,
 			     &params->neighbor_report_params.ssid.ssid,
 			     neighbor_report_offload->ssid.ssid_len);
@@ -6614,6 +6656,8 @@ static QDF_STATUS send_invoke_neighbor_report_cmd_tlv(
 	cmd->flags = params->send_resp_to_host;
 
 	cmd->ssid.ssid_len = params->ssid.length;
+	if (cmd->ssid.ssid_len > sizeof(cmd->ssid.ssid))
+		cmd->ssid.ssid_len = sizeof(cmd->ssid.ssid);
 	qdf_mem_copy(cmd->ssid.ssid, &params->ssid.ssid, cmd->ssid.ssid_len);
 
 	wmi_mtrace(WMI_11K_INVOKE_NEIGHBOR_REPORT_CMDID, cmd->vdev_id, 0);
