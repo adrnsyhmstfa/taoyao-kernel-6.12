@@ -699,9 +699,11 @@ int verity_fec_ctr(struct dm_verity *v)
 	f->bufio = dm_bufio_client_create(f->dev->bdev,
 					  f->io_size,
 					  1, 0, NULL, NULL, 0);
-	if (IS_ERR(f->bufio)) {
+	if (IS_ERR(f->bufio)) { /* COS17_R3_DM_VERITY_FEC_ERRPTR_FIX */
+		ret = PTR_ERR(f->bufio);
+		f->bufio = NULL;
 		ti->error = "Cannot initialize FEC bufio client";
-		return PTR_ERR(f->bufio);
+		return ret;
 	}
 
 	dm_bufio_set_sector_offset(f->bufio, f->start << (v->data_dev_block_bits - SECTOR_SHIFT));
@@ -715,8 +717,10 @@ int verity_fec_ctr(struct dm_verity *v)
 					       1 << v->data_dev_block_bits,
 					       1, 0, NULL, NULL, 0);
 	if (IS_ERR(f->data_bufio)) {
+		ret = PTR_ERR(f->data_bufio);
+		f->data_bufio = NULL;
 		ti->error = "Cannot initialize FEC data bufio client";
-		return PTR_ERR(f->data_bufio);
+		return ret;
 	}
 
 	if (dm_bufio_get_device_size(f->data_bufio) < v->data_blocks) {
