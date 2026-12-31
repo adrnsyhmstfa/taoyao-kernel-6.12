@@ -89,9 +89,10 @@ bool pmo_tgt_get_multiple_mc_filter_support(struct wlan_objmgr_vdev *vdev)
 	psoc = pmo_vdev_get_psoc(vdev);
 
 	pmo_tx_ops = GET_PMO_TX_OPS_FROM_PSOC(psoc);
+	/* COS17_R7_W5_PMO_TGT_MC_ADDR_FIX */
 	if (!pmo_tx_ops.get_multiple_mc_filter_support) {
 		pmo_err("get_multiple_mc_filter_support is null");
-		return QDF_STATUS_E_NULL_VALUE;
+		return false;
 	}
 
 	return pmo_tx_ops.get_multiple_mc_filter_support(psoc);
