@@ -57,12 +57,13 @@ void rmnet_ctl_set_dbgfs(bool enable)
 		if (!ctl_ep.ipc_log)
 			ctl_ep.ipc_log = ipc_log_context_create(
 				RMNET_CTL_LOG_PAGE, RMNET_CTL_LOG_NAME, 0);
-	} else {
+	} else { /* COS17_R3_RMNET_CTL_RCU_FIX */
+		void *ipc_log = xchg(&ctl_ep.ipc_log, NULL);
+
 		debugfs_remove_recursive(ctl_ep.dbgfs_dir);
-		ipc_log_context_destroy(ctl_ep.ipc_log);
 		ctl_ep.dbgfs_dir = NULL;
 		ctl_ep.dbgfs_loglvl = NULL;
-		ctl_ep.ipc_log = NULL;
+		ipc_log_context_destroy(ipc_log);
 	}
 }
 
@@ -128,7 +129,8 @@ void *rmnet_ctl_register_client(struct rmnet_ctl_client_hooks *hook)
 	spin_lock(&client_lock);
 
 	/* Only support one client for now */
-	if (rcu_dereference(ctl_ep.client)) {
+	if (rcu_dereference_protected(ctl_ep.client,
+				      lockdep_is_held(&client_lock))) {
 		spin_unlock(&client_lock);
 		kfree(client);
 		return NULL;
@@ -150,7 +152,8 @@ int rmnet_ctl_unregister_client(void *handle)
 
 	spin_lock(&client_lock);
 
-	if (rcu_dereference(ctl_ep.client) != client) {
+	if (rcu_dereference_protected(ctl_ep.client,
+				      lockdep_is_held(&client_lock)) != client) {
 		spin_unlock(&client_lock);
 		return -EINVAL;
 	}
