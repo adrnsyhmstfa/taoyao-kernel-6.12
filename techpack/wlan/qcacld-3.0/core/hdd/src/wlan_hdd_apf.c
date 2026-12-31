@@ -228,8 +228,15 @@ void hdd_get_apf_capabilities_cb(void *context,
 	hdd_enter();
 
 	request = osif_request_get(context);
+	/* COS17_R7_W1_HDD_APF_FIX */
 	if (!request) {
 		hdd_err("Obsolete request");
+		return;
+	}
+
+	if (!data) {
+		hdd_err("APF capabilities data is NULL");
+		osif_request_put(request);
 		return;
 	}
 
@@ -747,8 +754,10 @@ static int hdd_apf_read_memory(struct hdd_adapter *adapter, struct nlattr **tb)
 		return -EINVAL;
 	}
 	read_mem_params.length = nla_get_u32(tb[APF_PACKET_SIZE]);
-	if (!read_mem_params.length) {
-		hdd_err("apf read length cannot be zero!");
+	if (!read_mem_params.length ||
+	    read_mem_params.length > MAX_APF_MEMORY_LEN - read_mem_params.addr_offset) {
+		hdd_err("Invalid apf read length %u (offset %u)",
+			read_mem_params.length, read_mem_params.addr_offset);
 		return -EINVAL;
 	}
 	bufptr = qdf_mem_malloc(read_mem_params.length);
@@ -756,11 +765,13 @@ static int hdd_apf_read_memory(struct hdd_adapter *adapter, struct nlattr **tb)
 		return -ENOMEM;
 
 	qdf_event_reset(&context->qdf_apf_event);
+	qdf_spin_lock(&context->lock);
 	context->offset = read_mem_params.addr_offset;
 
 	context->buf = bufptr;
 	context->buf_len = read_mem_params.length;
 	context->magic = APF_CONTEXT_MAGIC;
+	qdf_spin_unlock(&context->lock);
 
 	status = sme_apf_read_work_memory(mac_handle, &read_mem_params,
 					  hdd_apf_read_memory_callback);
@@ -776,7 +787,6 @@ static int hdd_apf_read_memory(struct hdd_adapter *adapter, struct nlattr **tb)
 					       WLAN_WAIT_TIME_APF_READ_MEM);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Target response timed out");
-		context->magic = 0;
 		ret = -ETIMEDOUT;
 		goto fail;
 	}
@@ -806,10 +816,14 @@ static int hdd_apf_read_memory(struct hdd_adapter *adapter, struct nlattr **tb)
 	QDF_TRACE_HEX_DUMP(QDF_MODULE_ID_HDD, QDF_TRACE_LEVEL_DEBUG,
 			   context->buf, read_mem_params.length);
 fail:
-	if (context->buf) {
-		qdf_mem_free(context->buf);
-		context->buf = NULL;
-	}
+	qdf_spin_lock(&context->lock);
+	context->magic = 0;
+	bufptr = context->buf;
+	context->buf = NULL;
+	context->buf_len = 0;
+	qdf_spin_unlock(&context->lock);
+	if (bufptr)
+		qdf_mem_free(bufptr);
 
 	return ret;
 }
