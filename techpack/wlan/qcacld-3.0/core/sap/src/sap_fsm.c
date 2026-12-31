@@ -1163,9 +1163,11 @@ static void sap_set_forcescc_required(uint8_t vdev_id)
 		return;
 	}
 
+	/* COS17_R7_W4_SAP_FSM_FIX */
 	for (i = 0; i < SAP_MAX_NUM_SESSION; i++) {
 		sap_ctx = mac_ctx->sap.sapCtxList[i].sap_context;
-		if (QDF_P2P_GO_MODE == mac_ctx->sap.sapCtxList[i].sapPersona &&
+		if (sap_ctx &&
+		    QDF_P2P_GO_MODE == mac_ctx->sap.sapCtxList[i].sapPersona &&
 		    sap_ctx->sessionId == vdev_id) {
 			sap_debug("update forcescc restart for vdev %d",
 				  vdev_id);
@@ -1883,6 +1885,11 @@ QDF_STATUS sap_set_session_param(mac_handle_t mac_handle,
 {
 	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
 	int i;
+
+	if (!sapctx || session_id >= SAP_MAX_NUM_SESSION) {
+		sap_err("Invalid sapctx or session_id %u", session_id);
+		return QDF_STATUS_E_INVAL;
+	}
 
 	sapctx->sessionId = session_id;
 	wlan_pre_cac_set_status(sapctx->vdev, false);
@@ -4700,9 +4707,9 @@ void sap_add_mac_to_acl(struct qdf_mac_addr *macList,
 
 	sap_debug("add acl entered");
 
-	if (!macList || *size > MAX_ACL_MAC_ADDRESS) {
+	if (!macList || !size || !peerMac || *size >= MAX_ACL_MAC_ADDRESS) {
 		sap_debug("either buffer is NULL or size = %d is incorrect",
-			  *size);
+			  size ? *size : -1);
 		return;
 	}
 
@@ -4736,10 +4743,10 @@ void sap_remove_mac_from_acl(struct qdf_mac_addr *macList,
 	 * the index of the mac addr to be removed and this will only get
 	 * called if the search is successful. Still no harm in having the check
 	 */
-	if ((!macList) || (*size == 0) ||
-					(*size > MAX_ACL_MAC_ADDRESS)) {
+	if (!macList || !size || *size == 0 ||
+	    *size > MAX_ACL_MAC_ADDRESS || index >= *size) {
 		sap_err("either buffer is NULL or size %d is incorrect",
-			 *size);
+			size ? *size : -1);
 		return;
 	}
 	for (i = index; i < ((*size) - 1); i++) {
