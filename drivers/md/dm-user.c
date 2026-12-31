@@ -209,7 +209,8 @@ static void process_delayed_work(struct work_struct *work)
 	/*
 	 * There is at least one thread to process the IO.
 	 */
-	if (is_user_space_thread_present(t)) {
+	if (is_user_space_thread_present(t)) { /* COS17_R3_DM_USER_FIX */
+		msg->delayed = false;
 		mutex_unlock(&t->lock);
 		return;
 	}
@@ -491,7 +492,7 @@ static ssize_t bio_copy_from_iter(struct bio *bio, struct iov_iter *iter)
 			break;
 
 		if (ret < bvec.bv_len)
-			return ret;
+			break;
 	}
 
 	return out;
@@ -517,7 +518,7 @@ static ssize_t bio_copy_to_iter(struct bio *bio, struct iov_iter *iter)
 			break;
 
 		if (ret < bvec.bv_len)
-			return ret;
+			break;
 	}
 
 	return out;
@@ -647,16 +648,16 @@ static int target_poll(struct target *t)
 static void target_release(struct kref *ref)
 {
 	struct target *t = container_of(ref, struct target, references);
-	struct list_head *cur, *tmp;
 
 	/*
 	 * There may be outstanding BIOs that have not yet been given to
 	 * userspace.  At this point there's nothing we can do about them, as
 	 * there are and will never be any channels.
 	 */
-	list_for_each_safe (cur, tmp, &t->to_user) {
-		struct message *m = list_entry(cur, struct message, to_user);
+	while (!list_empty(&t->to_user)) {
+		struct message *m = list_first_entry(&t->to_user, struct message, to_user);
 
+		list_del_init(&m->to_user);
 		if (unlikely(m->delayed)) {
 			bool ret;
 
@@ -672,6 +673,7 @@ static void target_release(struct kref *ref)
 	mempool_exit(&t->message_pool);
 	mutex_unlock(&t->lock);
 	mutex_destroy(&t->lock);
+	kfree(t->miscdev.name);
 	kfree(t);
 }
 
@@ -1055,8 +1057,10 @@ static int user_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 	mutex_init(&t->lock);
 	init_waitqueue_head(&t->wq);
 	INIT_LIST_HEAD(&t->to_user);
-	mempool_init_kmalloc_pool(&t->message_pool, MAX_OUTSTANDING_MESSAGES,
-				  sizeof(struct message));
+	r = mempool_init_kmalloc_pool(&t->message_pool, MAX_OUTSTANDING_MESSAGES,
+				      sizeof(struct message));
+	if (r)
+		goto cleanup_message_pool;
 
 	t->miscdev.minor = MISC_DYNAMIC_MINOR;
 	t->miscdev.fops = &file_operations;
