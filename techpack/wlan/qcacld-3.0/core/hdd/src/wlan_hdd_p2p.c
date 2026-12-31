@@ -898,11 +898,13 @@ struct wireless_dev *__wlan_hdd_add_virtual_intf(struct wiphy *wiphy,
 						 struct vif_params *params)
 {
 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+	/* COS17_R7_W1_HDD_P2P_FIX */
 	struct hdd_adapter *adapter = NULL;
 	bool p2p_dev_addr_admin = false;
 	enum QDF_OPMODE mode;
 	QDF_STATUS status;
 	struct wlan_objmgr_vdev *vdev;
+	uint8_t *device_address = NULL;
 	int ret;
 	struct hdd_adapter_create_param create_params = {0};
 	uint8_t *device_address = NULL;
@@ -2132,6 +2134,8 @@ void wlan_hdd_set_mcc_latency(struct hdd_adapter *adapter, int set_value)
 		 */
 		set_value = set_first_connection_operating_channel(
 			hdd_ctx, set_value, adapter->device_mode);
+		if (set_value == -EINVAL)
+			return;
 
 		wlan_hdd_send_mcc_latency(adapter, set_value);
 	} else {
