@@ -894,10 +894,16 @@ wlansap_roam_process_infra_assoc_ind(struct sap_context *sap_ctx,
 
 	sap_debug("CSR roam_result = eCSR_ROAM_RESULT_INFRA_ASSOCIATION_IND (%d)",
 		  roam_result);
-	sap_ctx->nStaWPARSnReqIeLength = csr_roam_info->rsnIELen;
-	if (sap_ctx->nStaWPARSnReqIeLength)
+	/* COS17_R7_W4_SAP_LINK_CNTL_FIX */
+	if (csr_roam_info->rsnIELen && csr_roam_info->prsnIE) {
+		sap_ctx->nStaWPARSnReqIeLength =
+			(uint32_t)QDF_MIN((size_t)csr_roam_info->rsnIELen,
+					  sizeof(sap_ctx->pStaWpaRsnReqIE));
 		qdf_mem_copy(sap_ctx->pStaWpaRsnReqIE, csr_roam_info->prsnIE,
 			     sap_ctx->nStaWPARSnReqIeLength);
+	} else {
+		sap_ctx->nStaWPARSnReqIeLength = 0;
+	}
 	/* MAC filtering */
 	qdf_status = sap_is_peer_mac_allowed(sap_ctx,
 				     (uint8_t *) csr_roam_info->peerMac.bytes);
@@ -1342,11 +1348,17 @@ QDF_STATUS wlansap_roam_callback(void *ctx,
 			qdf_ret_status = QDF_STATUS_E_NULL_VALUE;
 			break;
 		}
-		sap_ctx->nStaWPARSnReqIeLength = csr_roam_info->rsnIELen;
-		if (sap_ctx->nStaWPARSnReqIeLength)
+		if (csr_roam_info->rsnIELen && csr_roam_info->prsnIE) {
+			sap_ctx->nStaWPARSnReqIeLength =
+				(uint32_t)QDF_MIN(
+					(size_t)csr_roam_info->rsnIELen,
+					sizeof(sap_ctx->pStaWpaRsnReqIE));
 			qdf_mem_copy(sap_ctx->pStaWpaRsnReqIE,
 				     csr_roam_info->prsnIE,
 				     sap_ctx->nStaWPARSnReqIeLength);
+		} else {
+			sap_ctx->nStaWPARSnReqIeLength = 0;
+		}
 
 		/* Fill in the event structure */
 		qdf_status = sap_signal_hdd_event(sap_ctx, csr_roam_info,
