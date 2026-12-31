@@ -1841,6 +1841,10 @@ static inline QDF_STATUS dp_peer_map_ast(struct dp_soc *soc,
 	}
 
 	if (ast_entry) {
+		if (hw_peer_id >= wlan_cfg_get_max_ast_idx(soc->wlan_cfg_ctx)) {
+			qdf_spin_unlock_bh(&soc->ast_lock);
+			return QDF_STATUS_E_INVAL;
+		}
 		ast_entry->ast_idx = hw_peer_id;
 		soc->ast_table[hw_peer_id] = ast_entry;
 		ast_entry->is_active = TRUE;
