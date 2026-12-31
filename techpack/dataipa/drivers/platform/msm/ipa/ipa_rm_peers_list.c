@@ -33,7 +33,9 @@ static int ipa_rm_peers_list_get_resource_index(
 static bool ipa_rm_peers_list_check_index(int index,
 		struct ipa_rm_peers_list *peers_list)
 {
-	return !(index > peers_list->max_peers || index < 0);
+	if (!peers_list) /* COS17_R4_IPA_RM_PEERS_LIST_FIX */
+		return false;
+	return !(index >= peers_list->max_peers || index < 0);
 }
 
 /**
@@ -99,14 +101,20 @@ void ipa_rm_peers_list_remove_peer(
 		struct ipa_rm_peers_list *peers_list,
 		enum ipa_rm_resource_name resource_name)
 {
+	int idx;
+
 	if (!peers_list)
 		return;
+	idx = ipa_rm_peers_list_get_resource_index(resource_name);
+	if (!ipa_rm_peers_list_check_index(idx, peers_list))
+		return;
 
-	peers_list->peers[ipa_rm_peers_list_get_resource_index(
-			resource_name)].resource = NULL;
-	peers_list->peers[ipa_rm_peers_list_get_resource_index(
-			resource_name)].userspace_dep = false;
-	peers_list->peers_count--;
+	if (peers_list->peers[idx].resource) {
+		peers_list->peers[idx].resource = NULL;
+		peers_list->peers[idx].userspace_dep = false;
+		if (peers_list->peers_count > 0)
+			peers_list->peers_count--;
+	}
 }
 
 /**
@@ -121,14 +129,18 @@ void ipa_rm_peers_list_add_peer(
 		struct ipa_rm_resource *resource,
 		bool userspace_dep)
 {
+	int idx;
+
 	if (!peers_list || !resource)
 		return;
+	idx = ipa_rm_peers_list_get_resource_index(resource->name);
+	if (!ipa_rm_peers_list_check_index(idx, peers_list))
+		return;
 
-	peers_list->peers[ipa_rm_peers_list_get_resource_index(
-			resource->name)].resource = resource;
-	peers_list->peers[ipa_rm_peers_list_get_resource_index(
-		resource->name)].userspace_dep = userspace_dep;
-	peers_list->peers_count++;
+	if (!peers_list->peers[idx].resource)
+		peers_list->peers_count++;
+	peers_list->peers[idx].resource = resource;
+	peers_list->peers[idx].userspace_dep = userspace_dep;
 }
 
 /**
@@ -201,17 +213,21 @@ bool ipa_rm_peers_list_check_dependency(
 		return result;
 
 	resource_index = ipa_rm_peers_list_get_resource_index(depends_on_name);
-	peer_ptr = &resource_peers->peers[resource_index];
-	if (peer_ptr->resource != NULL) {
-		result = true;
-		*userspace_dep = peer_ptr->userspace_dep;
+	if (ipa_rm_peers_list_check_index(resource_index, resource_peers)) {
+		peer_ptr = &resource_peers->peers[resource_index];
+		if (peer_ptr->resource != NULL) {
+			result = true;
+			*userspace_dep = peer_ptr->userspace_dep;
+		}
 	}
 
 	resource_index = ipa_rm_peers_list_get_resource_index(resource_name);
-	peer_ptr = &depends_on_peers->peers[resource_index];
-	if (peer_ptr->resource != NULL) {
-		result = true;
-		*userspace_dep = peer_ptr->userspace_dep;
+	if (ipa_rm_peers_list_check_index(resource_index, depends_on_peers)) {
+		peer_ptr = &depends_on_peers->peers[resource_index];
+		if (peer_ptr->resource != NULL) {
+			result = true;
+			*userspace_dep = peer_ptr->userspace_dep;
+		}
 	}
 
 	return result;
