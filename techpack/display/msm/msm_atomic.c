@@ -155,7 +155,7 @@ static inline bool _msm_seamless_for_conn(struct drm_connector *connector,
 }
 
 /* clear specified crtcs (no longer pending update) */
-static void commit_destroy(struct msm_commit *c)
+static void commit_destroy(struct msm_commit *c, bool free_commit)
 {
 	struct msm_drm_private *priv = c->dev->dev_private;
 	uint32_t crtc_mask = c->crtc_mask;
@@ -169,7 +169,8 @@ static void commit_destroy(struct msm_commit *c)
 	wake_up_all_locked(&priv->pending_crtcs_event);
 	spin_unlock(&priv->pending_crtcs_event.lock);
 
-	kfree(c);
+	if (free_commit)
+		kfree(c);
 }
 
 static void msm_atomic_wait_for_commit_done(
@@ -648,7 +649,7 @@ int msm_atomic_prepare_fb(struct drm_plane *plane,
 /* The (potentially) asynchronous part of the commit.  At this point
  * nothing can fail short of armageddon.
  */
-static void complete_commit(struct msm_commit *c)
+static void complete_commit(struct msm_commit *c, bool free_commit)
 {
 	struct drm_atomic_state *state = c->state;
 	struct drm_device *dev = state->dev;
@@ -687,7 +688,7 @@ static void complete_commit(struct msm_commit *c)
 
 	drm_atomic_state_put(state);
 
-	commit_destroy(c);
+	commit_destroy(c, free_commit);
 }
 
 static void _msm_drm_commit_work_cb(struct kthread_work *work)
@@ -702,7 +703,7 @@ static void _msm_drm_commit_work_cb(struct kthread_work *work)
 	commit = container_of(work, struct msm_commit, commit_work);
 
 	SDE_ATRACE_BEGIN("complete_commit");
-	complete_commit(commit);
+	complete_commit(commit, commit->nonblock);
 	SDE_ATRACE_END("complete_commit");
 }
 
@@ -783,12 +784,14 @@ static void msm_atomic_commit_dispatch(struct drm_device *dev,
 		 * fallback now to a synchronous complete_commit to try and
 		 * ensure that SW and HW state don't get out of sync.
 		 */
-		complete_commit(commit);
+		complete_commit(commit, true);
 		return;
 	}
 
-	if (!nonblock)
+	if (!nonblock) {
 		kthread_flush_work(&commit->commit_work);
+		kfree(commit);
+	}
 }
 
 /**
