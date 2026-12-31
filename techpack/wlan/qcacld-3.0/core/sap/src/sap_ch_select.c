@@ -318,9 +318,12 @@ sap_process_avoid_ie(struct mac_context *mac_ctx,
 				util_scan_entry_ie_data(cur_node->entry),
 				util_scan_entry_ie_len(cur_node->entry));
 
+		/* COS17_R7_W4_SAP_CH_SELECT_FIX */
 		if (temp_ptr) {
 			avoid_ch_ie = (struct sAvoidChannelIE *)temp_ptr;
-			if (avoid_ch_ie->type !=
+			if (temp_ptr[1] <
+			    (sizeof(struct sAvoidChannelIE) - 2) ||
+			    avoid_ch_ie->type !=
 					QCOM_VENDOR_IE_MCC_AVOID_CH) {
 				qdf_list_peek_next(scan_list,
 						   cur_lst, &next_lst);
@@ -3573,7 +3576,7 @@ next_bw:
 		for (i = 0; i < spect_info->num_ch; i++) {
 			if (pspect_info[i].chan_freq == (best_chan_freq - 20))
 				weight_below = pspect_info[i].weight;
-			if (pspect_info[i].chan_freq == (best_ch_num + 20))
+			if (pspect_info[i].chan_freq == (best_chan_freq + 20))
 				weight_above = pspect_info[i].weight;
 		}
 
