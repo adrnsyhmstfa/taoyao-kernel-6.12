@@ -30,7 +30,8 @@ int cam_isp_add_change_base(
 	num_ent = prepare->num_hw_update_entries;
 
 	/* Max one hw entries required for each base */
-	if (num_ent + 1 >= prepare->max_hw_update_entries) {
+	if (prepare->max_hw_update_entries < 2 || /* COS17_R10_W3A_CAM_ISP_PKT_PARSER_FIX */
+		num_ent >= prepare->max_hw_update_entries - 1) {
 		CAM_ERR(CAM_ISP, "Insufficient  HW entries :%d %d",
 			num_ent, prepare->max_hw_update_entries);
 		return -EINVAL;
@@ -53,6 +54,8 @@ int cam_isp_add_change_base(
 			get_base.cmd_type = CAM_ISP_HW_CMD_GET_CHANGE_BASE;
 			get_base.cmd.cmd_buf_addr = kmd_buf_info->cpu_addr +
 				kmd_buf_info->used_bytes/4;
+			if (kmd_buf_info->used_bytes >= kmd_buf_info->size)
+				return -ENOMEM;
 			get_base.cmd.size  = kmd_buf_info->size -
 					kmd_buf_info->used_bytes;
 
@@ -288,7 +291,8 @@ int cam_isp_add_command_buffers(
 			continue;
 
 		/* One hw entry space required for left or right or common */
-		if (num_ent + 1 >= prepare->max_hw_update_entries) {
+		if (prepare->max_hw_update_entries < 2 ||
+			num_ent >= prepare->max_hw_update_entries - 1) {
 			CAM_ERR(CAM_ISP, "Insufficient  HW entries :%d %d",
 				num_ent, prepare->max_hw_update_entries);
 			return -EINVAL;
@@ -385,7 +389,8 @@ int cam_isp_add_command_buffers(
 						rc);
 					return rc;
 				}
-				hw_entry[num_ent].flags = CAM_ISP_IQ_BL;
+				if (num_ent < prepare->num_hw_update_entries)
+					hw_entry[num_ent].flags = CAM_ISP_IQ_BL;
 				num_ent = prepare->num_hw_update_entries;
 			}
 			break;
@@ -408,7 +413,8 @@ int cam_isp_add_command_buffers(
 						rc);
 					return rc;
 				}
-				hw_entry[num_ent].flags = CAM_ISP_IQ_BL;
+				if (num_ent < prepare->num_hw_update_entries)
+					hw_entry[num_ent].flags = CAM_ISP_IQ_BL;
 				num_ent = prepare->num_hw_update_entries;
 			}
 			break;
@@ -429,7 +435,8 @@ int cam_isp_add_command_buffers(
 					"Failed in processing blobs %d", rc);
 				return rc;
 			}
-			hw_entry[num_ent].flags = CAM_ISP_IQ_BL;
+			if (num_ent < prepare->num_hw_update_entries)
+				hw_entry[num_ent].flags = CAM_ISP_IQ_BL;
 			num_ent = prepare->num_hw_update_entries;
 		}
 			break;
@@ -511,8 +518,9 @@ int cam_isp_add_io_buffers(
 	prepare->pf_data->packet = prepare->packet;
 
 	/* Max one hw entries required for each base */
-	if (prepare->num_hw_update_entries + 1 >=
-			prepare->max_hw_update_entries) {
+	if (prepare->max_hw_update_entries < 2 ||
+		prepare->num_hw_update_entries >=
+		prepare->max_hw_update_entries - 1) {
 		CAM_ERR(CAM_ISP, "Insufficient  HW entries :%d %d",
 			prepare->num_hw_update_entries,
 			prepare->max_hw_update_entries);
@@ -668,6 +676,11 @@ int cam_isp_add_io_buffers(
 					return rc;
 				}
 
+				if ((size_t)io_cfg[i].offsets[plane_id] >= size) {
+					CAM_ERR(CAM_ISP, "io offset %u >= size %zu",
+						io_cfg[i].offsets[plane_id], size);
+					return -EINVAL;
+				}
 				/* need to update with offset */
 				io_addr[plane_id] +=
 						io_cfg[i].offsets[plane_id];
@@ -689,11 +702,12 @@ int cam_isp_add_io_buffers(
 				return rc;
 			}
 
-			if ((kmd_buf_info->used_bytes + io_cfg_used_bytes) <
-				kmd_buf_info->size) {
+			if (kmd_buf_info->used_bytes < kmd_buf_info->size &&
+				io_cfg_used_bytes < (kmd_buf_info->size -
+				kmd_buf_info->used_bytes)) {
 				kmd_buf_remain_size = kmd_buf_info->size -
-					(kmd_buf_info->used_bytes +
-					io_cfg_used_bytes);
+					kmd_buf_info->used_bytes -
+					io_cfg_used_bytes;
 			} else {
 				CAM_ERR(CAM_ISP,
 					"no free kmd memory for base %d",
@@ -716,8 +730,10 @@ int cam_isp_add_io_buffers(
 				plane_id++)
 				wm_update.image_buf_offset[plane_id] = 0;
 
-			iova_addr = frame_header_info->frame_header_iova_addr;
-			if ((frame_header_info->frame_header_enable) &&
+			iova_addr = frame_header_info ?
+				frame_header_info->frame_header_iova_addr : 0;
+			if (frame_header_info &&
+				(frame_header_info->frame_header_enable) &&
 				!(frame_header_info->frame_header_res_id)) {
 				wm_update.frame_header = iova_addr;
 				wm_update.local_id =
@@ -742,7 +758,7 @@ int cam_isp_add_io_buffers(
 				return rc;
 			}
 
-			if (wm_update.fh_enabled) {
+			if (wm_update.fh_enabled && frame_header_info) {
 				frame_header_info->frame_header_res_id =
 					res->res_id;
 				CAM_DBG(CAM_ISP,
@@ -829,6 +845,11 @@ int cam_isp_add_io_buffers(
 					return rc;
 				}
 
+				if ((size_t)io_cfg[i].offsets[plane_id] >= size) {
+					CAM_ERR(CAM_ISP, "io offset %u >= size %zu",
+						io_cfg[i].offsets[plane_id], size);
+					return -EINVAL;
+				}
 				/* need to update with offset */
 				io_addr[plane_id] +=
 						io_cfg[i].offsets[plane_id];
@@ -850,11 +871,12 @@ int cam_isp_add_io_buffers(
 				return rc;
 			}
 
-			if ((kmd_buf_info->used_bytes + io_cfg_used_bytes) <
-				kmd_buf_info->size) {
+			if (kmd_buf_info->used_bytes < kmd_buf_info->size &&
+				io_cfg_used_bytes < (kmd_buf_info->size -
+				kmd_buf_info->used_bytes)) {
 				kmd_buf_remain_size = kmd_buf_info->size -
-					(kmd_buf_info->used_bytes +
-					io_cfg_used_bytes);
+					kmd_buf_info->used_bytes -
+					io_cfg_used_bytes;
 			} else {
 				CAM_ERR(CAM_ISP,
 					"no free kmd memory for base %d",
@@ -937,8 +959,9 @@ int cam_isp_add_reg_update(
 	uint32_t kmd_buf_remain_size, num_ent, i, reg_update_size;
 
 	/* Max one hw entries required for each base */
-	if (prepare->num_hw_update_entries + 1 >=
-		prepare->max_hw_update_entries) {
+	if (prepare->max_hw_update_entries < 2 ||
+		prepare->num_hw_update_entries >=
+		prepare->max_hw_update_entries - 1) {
 		CAM_ERR(CAM_ISP, "Insufficient  HW entries :%d %d",
 			prepare->num_hw_update_entries,
 			prepare->max_hw_update_entries);
@@ -958,15 +981,15 @@ int cam_isp_add_reg_update(
 			if (res->hw_intf->hw_idx != base_idx)
 				continue;
 
-			if (kmd_buf_info->size > (kmd_buf_info->used_bytes +
-				reg_update_size)) {
+			if (kmd_buf_info->used_bytes < kmd_buf_info->size &&
+				reg_update_size < (kmd_buf_info->size -
+				kmd_buf_info->used_bytes)) {
 				kmd_buf_remain_size =  kmd_buf_info->size -
-					(kmd_buf_info->used_bytes +
-					reg_update_size);
+					kmd_buf_info->used_bytes -
+					reg_update_size;
 			} else {
 				CAM_ERR(CAM_ISP, "no free mem %d %d %d",
 					base_idx, kmd_buf_info->size,
-					kmd_buf_info->used_bytes +
 					reg_update_size);
 				rc = -EINVAL;
 				return rc;
@@ -1035,8 +1058,9 @@ int cam_isp_add_go_cmd(
 	uint32_t kmd_buf_remain_size, num_ent, i, reg_update_size;
 
 	/* Max one hw entries required for each base */
-	if (prepare->num_hw_update_entries + 1 >=
-		prepare->max_hw_update_entries) {
+	if (prepare->max_hw_update_entries < 2 ||
+		prepare->num_hw_update_entries >=
+		prepare->max_hw_update_entries - 1) {
 		CAM_ERR(CAM_ISP, "Insufficient  HW entries :%d %d",
 			prepare->num_hw_update_entries,
 			prepare->max_hw_update_entries);
@@ -1056,15 +1080,15 @@ int cam_isp_add_go_cmd(
 			if (res->hw_intf->hw_idx != base_idx)
 				continue;
 
-			if (kmd_buf_info->size > (kmd_buf_info->used_bytes +
-				reg_update_size)) {
+			if (kmd_buf_info->used_bytes < kmd_buf_info->size &&
+				reg_update_size < (kmd_buf_info->size -
+				kmd_buf_info->used_bytes)) {
 				kmd_buf_remain_size =  kmd_buf_info->size -
-					(kmd_buf_info->used_bytes +
-					reg_update_size);
+					kmd_buf_info->used_bytes -
+					reg_update_size;
 			} else {
 				CAM_ERR(CAM_ISP, "no free mem %d %d %d",
 					base_idx, kmd_buf_info->size,
-					kmd_buf_info->used_bytes +
 					reg_update_size);
 				rc = -EINVAL;
 				return rc;
@@ -1153,10 +1177,11 @@ int cam_isp_add_comp_wait(
 
 	hw_intf = hw_mgr_res->hw_res[CAM_ISP_HW_SPLIT_LEFT]->hw_intf;
 
-	if (kmd_buf_info->size > (kmd_buf_info->used_bytes +
-			add_wait_size)) {
+	if (kmd_buf_info->used_bytes < kmd_buf_info->size &&
+		add_wait_size < (kmd_buf_info->size -
+		kmd_buf_info->used_bytes)) {
 		kmd_buf_remain_size =  kmd_buf_info->size -
-			(kmd_buf_info->used_bytes + add_wait_size);
+			kmd_buf_info->used_bytes - add_wait_size;
 	} else {
 		CAM_ERR(CAM_ISP, "no free mem %d %d %d",
 			base_idx, kmd_buf_info->size,
@@ -1228,8 +1253,9 @@ int cam_isp_add_wait_trigger(
 	uint32_t kmd_buf_remain_size, num_ent, add_trigger_size;
 
 	/* Max one hw entries required for each base */
-	if (prepare->num_hw_update_entries + 1 >=
-				prepare->max_hw_update_entries) {
+	if (prepare->max_hw_update_entries < 2 ||
+		prepare->num_hw_update_entries >=
+		prepare->max_hw_update_entries - 1) {
 		CAM_ERR(CAM_ISP, "Insufficient  HW entries");
 		return -EINVAL;
 	}
@@ -1253,10 +1279,11 @@ int cam_isp_add_wait_trigger(
 
 	hw_intf = hw_mgr_res->hw_res[CAM_ISP_HW_SPLIT_RIGHT]->hw_intf;
 
-	if (kmd_buf_info->size > (kmd_buf_info->used_bytes +
-			add_trigger_size)) {
+	if (kmd_buf_info->used_bytes < kmd_buf_info->size &&
+		add_trigger_size < (kmd_buf_info->size -
+		kmd_buf_info->used_bytes)) {
 		kmd_buf_remain_size =  kmd_buf_info->size -
-			(kmd_buf_info->used_bytes + add_trigger_size);
+			kmd_buf_info->used_bytes - add_trigger_size;
 	} else {
 		CAM_ERR(CAM_ISP, "no free mem %d %d %d",
 			base_idx, kmd_buf_info->size,
