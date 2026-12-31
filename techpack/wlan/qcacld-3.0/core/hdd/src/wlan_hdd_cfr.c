@@ -1399,13 +1399,17 @@ static QDF_STATUS hdd_stop_enh_cfr(struct wlan_objmgr_vdev *vdev)
 		return QDF_STATUS_SUCCESS;
 
 	hdd_debug("cleanup rcc mode");
-	wlan_objmgr_vdev_try_get_ref(vdev, WLAN_CFR_ID);
+	if (QDF_IS_STATUS_ERROR(wlan_objmgr_vdev_try_get_ref(vdev,
+							     WLAN_CFR_ID)))
+		return QDF_STATUS_E_FAILURE;
 	ucfg_cfr_set_rcc_mode(vdev, RCC_DIS_ALL_MODE, 0);
-	ucfg_cfr_subscribe_ppdu_desc(wlan_vdev_get_pdev(vdev),
-				     false);
+	if (wlan_vdev_get_pdev(vdev))
+		ucfg_cfr_subscribe_ppdu_desc(wlan_vdev_get_pdev(vdev),
+					     false);
 	ucfg_cfr_committed_rcc_config(vdev);
 	ucfg_cfr_stop_indication(vdev);
-	ucfg_cfr_suspend(wlan_vdev_get_pdev(vdev));
+	if (wlan_vdev_get_pdev(vdev))
+		ucfg_cfr_suspend(wlan_vdev_get_pdev(vdev));
 	hdd_debug("stop indication done");
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_CFR_ID);
 
