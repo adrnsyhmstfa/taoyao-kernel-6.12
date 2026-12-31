@@ -103,7 +103,9 @@ int hdd_green_ap_start_state_mc(struct hdd_context *hdd_ctx,
 {
 	struct hdd_config *cfg;
 	bool enable_green_ap = false;
-	uint8_t num_sap_sessions = 0, num_p2p_go_sessions = 0, ret = 0;
+	/* COS17_R7_W1_GREEN_AP_FIX */
+	uint8_t num_sap_sessions = 0, num_p2p_go_sessions = 0;
+	int ret = 0;
 	QDF_STATUS status;
 	uint8_t enable_mimo = WLAN_MIMO_CAP_DISABLE, ps_enable;
 
