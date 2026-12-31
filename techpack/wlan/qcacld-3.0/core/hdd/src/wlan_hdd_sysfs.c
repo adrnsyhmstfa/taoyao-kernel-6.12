@@ -535,7 +535,7 @@ static void hdd_sysfs_create_version_interface(struct wlan_objmgr_psoc *psoc)
 {
 	int error = 0;
 	uint32_t psoc_id;
-	char buf[MAX_PSOC_ID_SIZE];
+	char buf[12];
 
 	if (!driver_kobject || !wlan_kobject) {
 		hdd_err("could not get driver kobject!");
