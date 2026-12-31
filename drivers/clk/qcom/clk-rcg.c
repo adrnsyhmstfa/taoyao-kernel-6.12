@@ -93,14 +93,18 @@ err:
 
 static int clk_rcg_set_parent(struct clk_hw *hw, u8 index)
 {
-	struct clk_rcg *rcg = to_clk_rcg(hw);
-	u32 ns;
+	struct clk_rcg *rcg = to_clk_rcg(hw); /* COS17_R12_W3_RCG_FIX */
+	u32 ns = 0;
+	int ret;
 
-	regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
+	if (index >= clk_hw_get_num_parents(hw))
+		return -EINVAL;
+
+	ret = regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
+	if (ret)
+		return ret;
 	ns = src_to_ns(&rcg->s, rcg->s.parent_map[index].cfg, ns);
-	regmap_write(rcg->clkr.regmap, rcg->ns_reg, ns);
-
-	return 0;
+	return regmap_write(rcg->clkr.regmap, rcg->ns_reg, ns);
 }
 
 static u32 md_to_m(struct mn *mn, u32 md)
@@ -264,7 +268,7 @@ static int configure_bank(struct clk_dyn_rcg *rcg, const struct freq_tbl *f)
 
 	if (banked_p) {
 		p = &rcg->p[new_bank];
-		ns = pre_div_to_ns(p, f->pre_div - 1, ns);
+		ns = pre_div_to_ns(p, f->pre_div ? f->pre_div - 1 : 0, ns);
 	}
 
 	s = &rcg->s[new_bank];
@@ -297,13 +301,24 @@ static int clk_dyn_rcg_set_parent(struct clk_hw *hw, u8 index)
 	bool banked_mn = !!rcg->mn[1].width;
 	bool banked_p = !!rcg->p[1].pre_div_width;
 
-	regmap_read(rcg->clkr.regmap, rcg->bank_reg, &reg);
+	int ret;
+
+	if (index >= clk_hw_get_num_parents(hw))
+		return -EINVAL;
+
+	ret = regmap_read(rcg->clkr.regmap, rcg->bank_reg, &reg);
+	if (ret)
+		return ret;
 	bank = reg_to_bank(rcg, reg);
 
-	regmap_read(rcg->clkr.regmap, rcg->ns_reg[bank], &ns);
+	ret = regmap_read(rcg->clkr.regmap, rcg->ns_reg[bank], &ns);
+	if (ret)
+		return ret;
 
 	if (banked_mn) {
-		regmap_read(rcg->clkr.regmap, rcg->md_reg[bank], &md);
+		ret = regmap_read(rcg->clkr.regmap, rcg->md_reg[bank], &md);
+		if (ret)
+			return ret;
 		f.m = md_to_m(&rcg->mn[bank], md);
 		f.n = ns_m_to_n(&rcg->mn[bank], ns, f.m);
 	}
@@ -311,7 +326,7 @@ static int clk_dyn_rcg_set_parent(struct clk_hw *hw, u8 index)
 	if (banked_p)
 		f.pre_div = ns_to_pre_div(&rcg->p[bank], ns) + 1;
 
-	f.src = qcom_find_src_index(hw, rcg->s[bank].parent_map, index);
+	f.src = rcg->s[bank].parent_map[index].src;
 	return configure_bank(rcg, &f);
 }
 
@@ -328,7 +343,7 @@ calc_rate(unsigned long rate, u32 m, u32 n, u32 mode, u32 pre_div)
 	if (pre_div)
 		rate /= pre_div + 1;
 
-	if (mode) {
+	if (mode && n) {
 		u64 tmp = rate;
 		tmp *= m;
 		do_div(tmp, n);
@@ -345,16 +360,21 @@ clk_rcg_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 	u32 pre_div, m = 0, n = 0, ns, md, mode = 0;
 	struct mn *mn = &rcg->mn;
 
-	regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
+	if (regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns))
+		return 0;
 	pre_div = ns_to_pre_div(&rcg->p, ns);
 
 	if (rcg->mn.width) {
-		regmap_read(rcg->clkr.regmap, rcg->md_reg, &md);
+		if (regmap_read(rcg->clkr.regmap, rcg->md_reg, &md))
+			return 0;
 		m = md_to_m(mn, md);
 		n = ns_m_to_n(mn, ns, m);
 		/* MN counter mode is in hw.enable_reg sometimes */
-		if (rcg->clkr.enable_reg != rcg->ns_reg)
-			regmap_read(rcg->clkr.regmap, rcg->clkr.enable_reg, &mode);
+		if (rcg->clkr.enable_reg != rcg->ns_reg) {
+			if (regmap_read(rcg->clkr.regmap,
+					rcg->clkr.enable_reg, &mode))
+				return 0;
+		}
 		else
 			mode = ns;
 		mode = reg_to_mnctr_mode(mn, mode);
@@ -373,15 +393,18 @@ clk_dyn_rcg_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 	bool banked_p = !!rcg->p[1].pre_div_width;
 	bool banked_mn = !!rcg->mn[1].width;
 
-	regmap_read(rcg->clkr.regmap, rcg->bank_reg, &reg);
+	if (regmap_read(rcg->clkr.regmap, rcg->bank_reg, &reg))
+		return 0;
 	bank = reg_to_bank(rcg, reg);
 
-	regmap_read(rcg->clkr.regmap, rcg->ns_reg[bank], &ns);
+	if (regmap_read(rcg->clkr.regmap, rcg->ns_reg[bank], &ns))
+		return 0;
 	m = n = pre_div = mode = 0;
 
 	if (banked_mn) {
 		mn = &rcg->mn[bank];
-		regmap_read(rcg->clkr.regmap, rcg->md_reg[bank], &md);
+		if (regmap_read(rcg->clkr.regmap, rcg->md_reg[bank], &md))
+			return 0;
 		m = md_to_m(mn, md);
 		n = ns_m_to_n(mn, ns, m);
 		/* Two NS registers means mode control is in NS register */
@@ -420,6 +443,9 @@ static int _freq_tbl_determine_rate(struct clk_hw *hw, const struct freq_tbl *f,
 		rate = rate * f->pre_div;
 		if (f->n) {
 			u64 tmp = rate;
+
+			if (!f->m)
+				return -EINVAL;
 			tmp = tmp * f->n;
 			do_div(tmp, f->m);
 			rate = tmp;
@@ -451,7 +477,11 @@ static int clk_dyn_rcg_determine_rate(struct clk_hw *hw,
 	int bank;
 	struct src_sel *s;
 
-	regmap_read(rcg->clkr.regmap, rcg->bank_reg, &reg);
+	int ret;
+
+	ret = regmap_read(rcg->clkr.regmap, rcg->bank_reg, &reg);
+	if (ret)
+		return ret;
 	bank = reg_to_bank(rcg, reg);
 	s = &rcg->s[bank];
 
@@ -464,12 +494,22 @@ static int clk_rcg_bypass_determine_rate(struct clk_hw *hw,
 	struct clk_rcg *rcg = to_clk_rcg(hw);
 	const struct freq_tbl *f = rcg->freq_tbl;
 	struct clk_hw *p;
-	int index = qcom_find_src_index(hw, rcg->s.parent_map, f->src);
+	int index;
+	unsigned long rrate;
+
+	if (!f)
+		return -EINVAL;
+	index = qcom_find_src_index(hw, rcg->s.parent_map, f->src);
+	if (index < 0)
+		return index;
 
 	req->best_parent_hw = p = clk_hw_get_parent_by_index(hw, index);
 	if (!p)
 		return -EINVAL;
-	req->best_parent_rate = clk_hw_round_rate(p, req->rate);
+	rrate = clk_hw_round_rate(p, req->rate);
+	if (req->rate && !rrate)
+		return -EINVAL;
+	req->best_parent_rate = rrate;
 	req->rate = req->best_parent_rate;
 
 	return 0;
@@ -481,6 +521,7 @@ static int __clk_rcg_set_rate(struct clk_rcg *rcg, const struct freq_tbl *f)
 	struct mn *mn = &rcg->mn;
 	u32 mask = 0;
 	unsigned int reset_reg;
+	int ret;
 
 	if (rcg->mn.reset_in_cc)
 		reset_reg = rcg->clkr.enable_reg;
@@ -491,14 +532,21 @@ static int __clk_rcg_set_rate(struct clk_rcg *rcg, const struct freq_tbl *f)
 		mask = BIT(mn->mnctr_reset_bit);
 		regmap_update_bits(rcg->clkr.regmap, reset_reg, mask, mask);
 
-		regmap_read(rcg->clkr.regmap, rcg->md_reg, &md);
+		ret = regmap_read(rcg->clkr.regmap, rcg->md_reg, &md);
+		if (ret)
+			return ret;
 		md = mn_to_md(mn, f->m, f->n, md);
 		regmap_write(rcg->clkr.regmap, rcg->md_reg, md);
 
-		regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
+		ret = regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
+		if (ret)
+			return ret;
 		/* MN counter mode is in hw.enable_reg sometimes */
 		if (rcg->clkr.enable_reg != rcg->ns_reg) {
-			regmap_read(rcg->clkr.regmap, rcg->clkr.enable_reg, &ctl);
+			ret = regmap_read(rcg->clkr.regmap,
+					  rcg->clkr.enable_reg, &ctl);
+			if (ret)
+				return ret;
 			ctl = mn_to_reg(mn, f->m, f->n, ctl);
 			regmap_write(rcg->clkr.regmap, rcg->clkr.enable_reg, ctl);
 		} else {
@@ -506,10 +554,12 @@ static int __clk_rcg_set_rate(struct clk_rcg *rcg, const struct freq_tbl *f)
 		}
 		ns = mn_to_ns(mn, f->m, f->n, ns);
 	} else {
-		regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
+		ret = regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
+		if (ret)
+			return ret;
 	}
 
-	ns = pre_div_to_ns(&rcg->p, f->pre_div - 1, ns);
+	ns = pre_div_to_ns(&rcg->p, f->pre_div ? f->pre_div - 1 : 0, ns);
 	regmap_write(rcg->clkr.regmap, rcg->ns_reg, ns);
 
 	regmap_update_bits(rcg->clkr.regmap, reset_reg, mask, 0);
@@ -556,8 +606,15 @@ static int clk_rcg_bypass2_determine_rate(struct clk_hw *hw,
 {
 	struct clk_hw *p;
 
+	unsigned long rrate;
+
 	p = req->best_parent_hw;
-	req->best_parent_rate = clk_hw_round_rate(p, req->rate);
+	if (!p)
+		return -EINVAL;
+	rrate = clk_hw_round_rate(p, req->rate);
+	if (req->rate && !rrate)
+		return -EINVAL;
+	req->best_parent_rate = rrate;
 	req->rate = req->best_parent_rate;
 
 	return 0;
@@ -614,10 +671,17 @@ static int clk_rcg_pixel_determine_rate(struct clk_hw *hw,
 	const struct frac_entry *frac = pixel_table;
 	unsigned long request, src_rate;
 
+	if (!req->best_parent_hw)
+		return -EINVAL;
+
 	for (; frac->num; frac++) {
 		request = (req->rate * frac->den) / frac->num;
+		if (request < (unsigned long)delta)
+			continue;
 
 		src_rate = clk_hw_round_rate(req->best_parent_hw, request);
+		if (!src_rate)
+			continue;
 
 		if ((src_rate < (request - delta)) ||
 			(src_rate > (request + delta)))
@@ -661,6 +725,8 @@ static int clk_rcg_pixel_set_rate(struct clk_hw *hw, unsigned long rate,
 	/* let us find appropriate m/n values for this */
 	for (; frac->num; frac++) {
 		request = (rate * frac->den) / frac->num;
+		if (request < (unsigned long)delta)
+			continue;
 
 		if ((parent_rate < (request - delta)) ||
 			(parent_rate > (request + delta)))
@@ -689,7 +755,7 @@ static int clk_rcg_esc_determine_rate(struct clk_hw *hw,
 	int div;
 	unsigned long src_rate;
 
-	if (req->rate == 0)
+	if (req->rate == 0 || !req->best_parent_hw)
 		return -EINVAL;
 
 	src_rate = clk_hw_get_rate(req->best_parent_hw);
