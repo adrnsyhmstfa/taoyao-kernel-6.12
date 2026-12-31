@@ -297,6 +297,9 @@ int rmnet_map_flow_command(struct sk_buff *skb, struct rmnet_port *port,
 	struct rmnet_map_control_command *cmd;
 	unsigned char command_name;
 
+	if (skb->len < sizeof(struct rmnet_map_header) + sizeof(*cmd)) /* COS17_R3_RMNET_MAP_CMD_FIX */
+		return 1;
+
 	cmd = rmnet_map_get_cmd_start(skb);
 	command_name = cmd->command_name;
 
@@ -393,6 +396,7 @@ int rmnet_map_dl_ind_deregister(struct rmnet_port *port,
 	list_for_each_entry(tmp, &port->dl_list, list) {
 		if (tmp == dl_ind) {
 			list_del_rcu(&dl_ind->list);
+			synchronize_rcu();
 			goto done;
 		}
 	}
