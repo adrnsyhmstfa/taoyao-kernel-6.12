@@ -2777,7 +2777,7 @@ hdd_indicate_ese_bcn_report_ind(const struct hdd_adapter *adapter,
 	 */
 #define ESEBCNREPHEADER_LEN  (18)
 
-	if ((!adapter) || (!roam_info))
+	if (!adapter || !roam_info || !roam_info->pEseBcnReportRsp)
 		return;
 
 	/*
@@ -2814,20 +2814,27 @@ hdd_indicate_ese_bcn_report_ind(const struct hdd_adapter *adapter,
 
 			for (i = lastSent;
 			     i < roam_info->pEseBcnReportRsp->numBss; i++) {
-				len =
+				int entry_len =
 					bcnRepFieldSize + ieLenByte +
 					roam_info->pEseBcnReportRsp->
 					bcnRepBssInfo[i].ieLen;
-				if ((len + tot_bcn_ieLen) >
+				if (entry_len + tot_bcn_ieLen >
 				    (IW_CUSTOM_MAX - ESEBCNREPHEADER_LEN)) {
 					break;
 				}
-				tot_bcn_ieLen += len;
+				tot_bcn_ieLen += entry_len;
 				sendBss++;
 				hdd_debug("i(%d) sizeof bcnReportFields(%d) IeLength(%d) Length of Ie(%d) totLen(%d)",
 					 i, bcnRepFieldSize, 1,
 					 roam_info->pEseBcnReportRsp->
 					 bcnRepBssInfo[i].ieLen, tot_bcn_ieLen);
+			}
+
+			if (!sendBss) {
+				hdd_warn("ESE beacon report entry %u too large, skipping",
+					 lastSent);
+				lastSent++;
+				continue;
 			}
 
 			hdd_debug("Sending %d BSS Info", sendBss);
@@ -2836,13 +2843,18 @@ hdd_indicate_ese_bcn_report_ind(const struct hdd_adapter *adapter,
 				 roam_info->pEseBcnReportRsp->flag, sendBss,
 				 tot_bcn_ieLen);
 
-			nBytes = snprintf(pos, freeBytes, "CCXBCNREP=%d %d %d ",
-					  roam_info->pEseBcnReportRsp->
-					  measurementToken,
-					  roam_info->pEseBcnReportRsp->flag,
-					  sendBss);
+			nBytes = scnprintf(pos, freeBytes, "CCXBCNREP=%d %d %d ",
+					   roam_info->pEseBcnReportRsp->
+					   measurementToken,
+					   roam_info->pEseBcnReportRsp->flag,
+					   sendBss);
 			pos += nBytes;
 			freeBytes -= nBytes;
+
+			if (freeBytes < (int)(sizeof(tot_bcn_ieLen) + tot_bcn_ieLen)) {
+				hdd_err("ESE beacon report buffer overflow prevented");
+				break;
+			}
 
 			/* Copy total Beacon report data length */
 			qdf_mem_copy(pos, (char *)&tot_bcn_ieLen,
@@ -2943,11 +2955,13 @@ hdd_indicate_ese_bcn_report_ind(const struct hdd_adapter *adapter,
 				freeBytes -= sizeof(len);
 
 				/* copy IE from scan results */
-				qdf_mem_copy(pos,
-					     (char *)roam_info->
-					     pEseBcnReportRsp->bcnRepBssInfo[i +
+				if (len && roam_info->pEseBcnReportRsp->
+				    bcnRepBssInfo[i + lastSent].pBuf)
+					qdf_mem_copy(pos,
+						     (char *)roam_info->
+						     pEseBcnReportRsp->bcnRepBssInfo[i +
 									     lastSent].
-					     pBuf, len);
+						     pBuf, len);
 				pos += len;
 				freeBytes -= len;
 			}
