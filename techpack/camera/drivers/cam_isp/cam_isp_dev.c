@@ -46,9 +46,15 @@ static void cam_isp_subdev_handle_message(
 		uint32_t data)
 {
 	int i, rc = 0;
-	struct cam_node  *node = v4l2_get_subdevdata(sd);
+	struct cam_node  *node; /* COS17_R10_W3A_CAM_ISP_DEV_FIX */
 
-	CAM_DBG(CAM_ISP, "node name %s", node->name, data);
+	if (!sd)
+		return;
+	node = v4l2_get_subdevdata(sd);
+	if (!node)
+		return;
+
+	CAM_DBG(CAM_ISP, "node name %s data %u", node->name, data);
 	for (i = 0; i < node->ctx_size; i++) {
 		rc = cam_context_handle_message(&(node->ctx_list[i]), message_type, &data);
 		if (rc)
@@ -136,7 +142,12 @@ static int cam_isp_dev_component_bind(struct device *dev,
 
 	rc = of_property_read_string_index(pdev->dev.of_node, "arch-compat", 0,
 		(const char **)&compat_str);
+	if (rc || !compat_str) {
+		CAM_ERR(CAM_ISP, "Failed to read arch-compat rc=%d", rc);
+		return rc ? rc : -EINVAL;
+	}
 
+	mutex_init(&g_isp_dev.isp_mutex);
 	g_isp_dev.sd.internal_ops = &cam_isp_subdev_internal_ops;
 	g_isp_dev.sd.close_seq_prior = CAM_SD_CLOSE_HIGH_PRIORITY;
 	/* Initialize the v4l2 subdevice first. (create cam_node) */
@@ -199,7 +210,7 @@ static int cam_isp_dev_component_bind(struct device *dev,
 			g_isp_dev.isp_device_type);
 		if (rc) {
 			CAM_ERR(CAM_ISP, "ISP context init failed!");
-			goto kfree;
+			goto deinit_ctx;
 		}
 	}
 
@@ -208,18 +219,20 @@ static int cam_isp_dev_component_bind(struct device *dev,
 
 	if (rc) {
 		CAM_ERR(CAM_ISP, "ISP node init failed!");
-		goto kfree;
+		goto deinit_ctx;
 	}
 
 	cam_smmu_set_client_page_fault_handler(iommu_hdl,
 		cam_isp_dev_iommu_fault_handler, node);
 
-	mutex_init(&g_isp_dev.isp_mutex);
-
 	CAM_DBG(CAM_ISP, "Component bound successfully");
 
 	return 0;
 
+deinit_ctx:
+	for (--i; i >= 0; i--)
+		cam_isp_context_deinit(&g_isp_dev.ctx_isp[i]);
+	cam_isp_hw_mgr_deinit(compat_str);
 kfree:
 	kfree(g_isp_dev.ctx);
 	g_isp_dev.ctx = NULL;
@@ -243,13 +256,16 @@ static void cam_isp_dev_component_unbind(struct device *dev,
 	rc = of_property_read_string_index(pdev->dev.of_node, "arch-compat", 0,
 		(const char **)&compat_str);
 
-	cam_isp_hw_mgr_deinit(compat_str);
+	if (!rc && compat_str)
+		cam_isp_hw_mgr_deinit(compat_str);
 	/* clean up resources */
-	for (i = 0; i < g_isp_dev.max_context; i++) {
-		rc = cam_isp_context_deinit(&g_isp_dev.ctx_isp[i]);
-		if (rc)
-			CAM_ERR(CAM_ISP, "ISP context %d deinit failed",
-				 i);
+	if (g_isp_dev.ctx_isp) {
+		for (i = 0; i < g_isp_dev.max_context; i++) {
+			rc = cam_isp_context_deinit(&g_isp_dev.ctx_isp[i]);
+			if (rc)
+				CAM_ERR(CAM_ISP, "ISP context %d deinit failed",
+					i);
+		}
 	}
 
 	kfree(g_isp_dev.ctx);
