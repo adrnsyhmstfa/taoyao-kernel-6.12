@@ -97,9 +97,9 @@ bool wlan_is_egap_enabled(struct wlan_pdev_green_ap_ctx *green_ap_ctx)
 {
 	struct wlan_green_ap_egap_params *egap_params;
 
-	if (!green_ap_ctx) {
+	if (!green_ap_ctx) { /* COS17_R3_GREEN_AP_BOOL_FIX */
 		green_ap_err("green ap context passed is NULL");
-		return QDF_STATUS_E_INVAL;
+		return false;
 	}
 	egap_params = &green_ap_ctx->egap_params;
 
