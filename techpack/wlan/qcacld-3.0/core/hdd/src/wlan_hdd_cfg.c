@@ -1072,7 +1072,7 @@ void hdd_cfg_print_global_config(struct hdd_context *hdd_ctx)
 void hdd_get_pmkid_modes(struct hdd_context *hdd_ctx,
 			 struct pmkid_mode_bits *pmkid_modes)
 {
-	uint32_t cur_pmkid_modes;
+	uint32_t cur_pmkid_modes = 0;
 	QDF_STATUS status;
 
 	status = ucfg_mlme_get_pmkid_modes(hdd_ctx->psoc, &cur_pmkid_modes);
@@ -1235,6 +1235,7 @@ hdd_get_sap_rx_nss(struct wlan_hdd_link_info *link_info, uint8_t *rx_nss)
 			break;
 		default:
 			hdd_debug("Band %d Not 2G or 5G", operating_band);
+			*rx_nss = vdev_nss;
 			break;
 		}
 	} else {
@@ -1295,6 +1296,7 @@ hdd_get_sap_tx_nss(struct wlan_hdd_link_info *link_info, uint8_t *tx_nss)
 			break;
 		default:
 			hdd_debug("Band %d Not 2G or 5G", operating_band);
+			*tx_nss = vdev_nss;
 			break;
 		}
 	} else {
@@ -1481,10 +1483,10 @@ QDF_STATUS hdd_update_nss(struct wlan_hdd_link_info *link_info,
 	} else {
 		qdf_status =
 			ucfg_mlme_cfg_get_vht_tx_stbc(hdd_ctx->psoc, &bval);
-		if (!QDF_IS_STATUS_SUCCESS(qdf_status)) {
-			hdd_err("Failed to get vht_tx_stbc");
+		if (QDF_IS_STATUS_SUCCESS(qdf_status))
 			ht_cap_info.tx_stbc = bval;
-		}
+		else
+			hdd_err("Failed to get vht_tx_stbc");
 	}
 
 	qdf_status = ucfg_mlme_set_ht_cap_info(hdd_ctx->psoc, ht_cap_info);
@@ -2266,17 +2268,19 @@ int hdd_update_phymode(struct hdd_adapter *adapter, eCsrPhyMode phymode,
 
 	if (supported_band & BIT(REG_BAND_5G)) {
 		struct ieee80211_supported_band *ieee_band;
-		uint32_t channel_bonding_mode;
+		uint32_t channel_bonding_mode = 0;
 
 		ucfg_mlme_get_channel_bonding_5ghz(hdd_ctx->psoc,
 						   &channel_bonding_mode);
 		ieee_band = hdd_ctx->wiphy->bands[HDD_NL80211_BAND_5GHZ];
-		if (channel_bonding_mode)
-			ieee_band->ht_cap.cap |=
+		if (ieee_band) {
+			if (channel_bonding_mode)
+				ieee_band->ht_cap.cap |=
 					IEEE80211_HT_CAP_SUP_WIDTH_20_40;
-		else
-			ieee_band->ht_cap.cap &=
+			else
+				ieee_band->ht_cap.cap &=
 					~IEEE80211_HT_CAP_SUP_WIDTH_20_40;
+		}
 	}
 
 free:
