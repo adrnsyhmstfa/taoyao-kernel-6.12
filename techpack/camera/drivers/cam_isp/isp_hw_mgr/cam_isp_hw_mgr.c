@@ -12,7 +12,10 @@
 int cam_isp_hw_mgr_init(const char   *device_name_str,
 	struct cam_hw_mgr_intf *hw_mgr, int *iommu_hdl)
 {
-	int rc = 0;
+	int rc = 0; /* COS17_R10_W3A_CAM_ISP_HW_MGR_FIX */
+
+	if (!device_name_str || !hw_mgr || !iommu_hdl)
+		return -EINVAL;
 
 	if (strnstr(device_name_str, "ife", strlen(device_name_str)))
 		rc = cam_ife_hw_mgr_init(hw_mgr, iommu_hdl);
@@ -28,6 +31,9 @@ int cam_isp_hw_mgr_init(const char   *device_name_str,
 
 void cam_isp_hw_mgr_deinit(const char *device_name_str)
 {
+	if (!device_name_str)
+		return;
+
 	if (strnstr(device_name_str, "ife", strlen(device_name_str)))
 		cam_ife_hw_mgr_deinit();
 	else if (strnstr(device_name_str, "tfe", strlen(device_name_str)))
