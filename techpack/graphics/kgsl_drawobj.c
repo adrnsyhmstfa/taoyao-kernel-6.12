@@ -1026,7 +1026,7 @@ int kgsl_drawobj_add_timeline(struct kgsl_device_private *dev_priv,
 	if (ret)
 		return ret;
 
-	if (!cmd.count)
+	if (!cmd.count || cmd.count > 1024)
 		return -EINVAL;
 
 	timelineobj->timelines = kvcalloc(cmd.count,
@@ -1418,6 +1418,9 @@ int kgsl_drawobj_sync_add_syncpoints(struct kgsl_device *device,
 	if (count == 0)
 		return 0;
 
+	if (count < 0 || count > KGSL_MAX_SYNCPOINTS)
+		return -EINVAL;
+
 	syncobj->synclist = kcalloc(count,
 		sizeof(struct kgsl_drawobj_sync_event), GFP_KERNEL);
 
@@ -1599,7 +1602,7 @@ int kgsl_drawobj_sync_add_synclist(struct kgsl_device *device,
 
 	/* If creating a sync and the data is not there or wrong then error */
 	ret = _verify_input_list(count, ptr, size);
-	if (ret <= 0)
+	if (ret <= 0 || count > KGSL_MAX_SYNCPOINTS)
 		return -EINVAL;
 
 	syncobj->synclist = kcalloc(count,
