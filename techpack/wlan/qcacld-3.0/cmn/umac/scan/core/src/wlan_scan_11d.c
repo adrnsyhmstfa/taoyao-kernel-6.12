@@ -42,13 +42,13 @@ wlan_pdevid_get_cc_db(struct wlan_objmgr_psoc *psoc, uint8_t pdev_id)
 {
 	struct wlan_scan_obj *scan_obj;
 
-	if (pdev_id > WLAN_UMAC_MAX_PDEVS) {
+	if (pdev_id >= WLAN_UMAC_MAX_PDEVS) { /* COS17_R3_SCAN_11D_FIX */
 		scm_err("invalid pdev_id %d", pdev_id);
 		return NULL;
 	}
 
 	scan_obj = wlan_psoc_get_scan_obj(psoc);
-	if (!scan_obj)
+	if (!scan_obj || !scan_obj->cc_db)
 		return NULL;
 
 	return &scan_obj->cc_db[pdev_id];
@@ -267,6 +267,7 @@ QDF_STATUS scm_11d_cc_db_deinit(struct wlan_objmgr_psoc *psoc)
 	}
 
 	qdf_mem_free(scan_obj->cc_db);
+	scan_obj->cc_db = NULL;
 	return QDF_STATUS_SUCCESS;
 }
 
