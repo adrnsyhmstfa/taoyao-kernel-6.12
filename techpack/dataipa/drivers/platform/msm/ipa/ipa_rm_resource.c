@@ -384,7 +384,7 @@ int ipa_rm_resource_create(
 	int max_peers;
 	int result = 0;
 
-	if (!create_params) {
+	if (!create_params || !resource) { /* COS17_R4_IPA_RM_RESOURCE_FIX */
 		result = -EINVAL;
 		goto bail;
 	}
@@ -426,6 +426,7 @@ int ipa_rm_resource_create(
 
 peers_alloc_fail:
 	ipa_rm_resource_delete(*resource);
+	*resource = NULL;
 bail:
 	return result;
 }
@@ -1124,10 +1125,10 @@ int ipa_rm_resource_producer_print_stat(
 	int cnt = 0;
 	struct ipa_rm_resource *consumer;
 
-	if (!buf || size < 0)
+	if (!resource || !resource->peers_list || !buf || size < 0)
 		return -EINVAL;
 
-	nbytes = scnprintf(buf + cnt, size - cnt,
+	nbytes = scnprintf(buf + cnt, size - cnt, "%s",
 		ipa_rm_resource_str(resource->name));
 	cnt += nbytes;
 	nbytes = scnprintf(buf + cnt, size - cnt, "[%d, ", resource->max_bw);
@@ -1164,7 +1165,7 @@ int ipa_rm_resource_producer_print_stat(
 			i,
 			resource->peers_list);
 		if (consumer) {
-			nbytes = scnprintf(buf + cnt, size - cnt,
+			nbytes = scnprintf(buf + cnt, size - cnt, "%s",
 				ipa_rm_resource_str(consumer->name));
 			cnt += nbytes;
 			nbytes = scnprintf(buf + cnt, size - cnt, "[%d, ",
