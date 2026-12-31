@@ -1924,7 +1924,13 @@ void lim_ps_offload_handle_missed_beacon_ind(struct mac_context *mac,
 					     struct scheduler_msg *msg)
 {
 	struct missed_beacon_ind *missed_beacon_ind = msg->bodyptr;
-	struct pe_session *pe_session =
+	struct pe_session *pe_session;
+
+	if (!missed_beacon_ind) {
+		pe_err("missed_beacon_ind is NULL");
+		return;
+	}
+	pe_session =
 		pe_find_session_by_vdev_id(mac, missed_beacon_ind->bss_idx);
 
 	if (!pe_session) {
@@ -2546,7 +2552,8 @@ lim_copy_and_free_hlp_data_from_session(struct pe_session *session_ptr,
 					struct roam_offload_synch_ind
 					*roam_sync_ind_ptr)
 {
-	if (session_ptr->fils_info->hlp_data &&
+	if (session_ptr->fils_info &&
+	    session_ptr->fils_info->hlp_data &&
 	    session_ptr->fils_info->hlp_data_len) {
 		cds_copy_hlp_info(&session_ptr->fils_info->dst_mac,
 				  &session_ptr->fils_info->src_mac,
@@ -2606,7 +2613,7 @@ uint8_t *lim_process_rmf_disconnect_frame(struct mac_context *mac,
 		}
 
 		if (deauth_disassoc_frame_len <
-		    (sizeof(*mac_hdr) + hdr_len + mic_len)) {
+		    (sizeof(*mac_hdr) + hdr_len + mic_len + sizeof(uint16_t))) {
 			pe_err("Frame len less than expected %d",
 			       deauth_disassoc_frame_len);
 			*extracted_length = 0;
@@ -2641,6 +2648,14 @@ uint8_t *lim_process_rmf_disconnect_frame(struct mac_context *mac,
 
 	mmie_len = (mgmtcipherset & (1 << WLAN_CRYPTO_CIPHER_AES_CMAC) ?
 		    cds_get_mmie_size() : cds_get_gmac_mmie_size());
+
+	if (deauth_disassoc_frame_len <
+	    (sizeof(*mac_hdr) + sizeof(uint16_t) + mmie_len)) {
+		pe_err("Frame len less than expected %d",
+		       deauth_disassoc_frame_len);
+		*extracted_length = 0;
+		return NULL;
+	}
 
 	efrm = orig_ptr + deauth_disassoc_frame_len;
 	if (!mac->pmf_offload &&
@@ -2739,14 +2754,15 @@ static void
 lim_fill_fils_ft(struct pe_session *src_session,
 		 struct pe_session *dst_session)
 {
-      if (src_session->fils_info &&
-          src_session->fils_info->fils_ft_len) {
-              dst_session->fils_info->fils_ft_len =
-                      src_session->fils_info->fils_ft_len;
-              qdf_mem_copy(dst_session->fils_info->fils_ft,
-                           src_session->fils_info->fils_ft,
-                           src_session->fils_info->fils_ft_len);
-      }
+	if (src_session->fils_info && dst_session->fils_info &&
+	    src_session->fils_info->fils_ft_len) {
+		uint8_t ft_len = QDF_MIN((size_t)src_session->fils_info->fils_ft_len,
+					 sizeof(dst_session->fils_info->fils_ft));
+
+		dst_session->fils_info->fils_ft_len = ft_len;
+		qdf_mem_copy(dst_session->fils_info->fils_ft,
+			     src_session->fils_info->fils_ft, ft_len);
+	}
 }
 #else
 static inline void
@@ -2827,6 +2843,9 @@ lim_check_ft_initial_im_association(struct roam_offload_synch_ind *roam_synch,
 {
 	tpSirMacMgmtHdr hdr;
 	uint8_t *assoc_req_ptr;
+
+	if (roam_synch->reassoc_req_length < sizeof(tSirMacMgmtHdr))
+		return;
 
 	assoc_req_ptr = (uint8_t *) roam_synch + roam_synch->reassoc_req_offset;
 	hdr = (tpSirMacMgmtHdr) assoc_req_ptr;
@@ -3241,7 +3260,7 @@ pe_roam_synch_callback(struct mac_context *mac_ctx,
 					 &ft_session_ptr->dph.dphHashTable);
 	if (!curr_sta_ds) {
 		pe_err("LFR3:failed to add hash entry for "QDF_MAC_ADDR_FMT,
-		       QDF_MAC_ADDR_REF(add_bss_params->staContext.staMac));
+		       QDF_MAC_ADDR_REF(roam_sync_ind_ptr->bssid.bytes));
 		ft_session_ptr->bRoamSynchInProgress = false;
 		qdf_mem_free(bss_desc);
 		goto roam_sync_fail;
