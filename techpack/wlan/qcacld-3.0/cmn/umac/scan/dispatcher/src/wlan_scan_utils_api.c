@@ -1422,8 +1422,8 @@ util_scan_parse_vendor_ie(struct scan_cache_entry *scan_params,
 		scan_params->ie_list.mbo_oce = (uint8_t *)ie;
 	} else if (is_extender_oui((uint8_t *)ie)) {
 		scan_params->ie_list.extender = (uint8_t *)ie;
-	} else if (is_adaptive_11r_oui((uint8_t *)ie)) {
-		if ((ie->ie_len < OUI_LENGTH) ||
+	} else if (is_adaptive_11r_oui((uint8_t *)ie)) { /* COS17_R3_SCAN_UTILS_IE_FIX */
+		if ((ie->ie_len <= OUI_LENGTH) ||
 		    (ie->ie_len > MAX_ADAPTIVE_11R_IE_LEN))
 			return QDF_STATUS_E_INVAL;
 
@@ -2860,6 +2860,8 @@ static void util_gen_new_bssid(uint8_t *bssid, uint8_t max_bssid,
 	for (i = 0; i < QDF_MAC_ADDR_SIZE; i++)
 		new_bssid_addr[i] = bssid[i];
 
+	if (!max_bssid || max_bssid > 8)
+		return;
 	lsb_n = new_bssid_addr[5] & ((1 << max_bssid) - 1);
 
 	new_bssid_addr[5] &= ~((1 << max_bssid) - 1);
@@ -2904,7 +2906,7 @@ static void util_parse_noninheritance_list(uint8_t *extn_elem,
 					   uint8_t **extn_elem_list,
 					   struct non_inheritance_ie *ninh)
 {
-	int8_t extn_rem_len = 0;
+	int16_t extn_rem_len = 0;
 
 	if (extn_elem[ELEM_ID_LIST_LEN_POS] < extn_elem[TAG_LEN_POS]) {
 		/*
@@ -3600,8 +3602,9 @@ static QDF_STATUS util_scan_parse_mbssid(struct wlan_objmgr_pdev *pdev,
 		 * The max_bssid_indicator field is mandatory, therefore the
 		 * length of the MBSSID element should atleast be 1.
 		 */
-		if (!mbssid_elem[TAG_LEN_POS]) {
-			scm_debug_rl("MBSSID IE is of length zero");
+		if (!mbssid_elem[TAG_LEN_POS] ||
+		    mbssid_elem[MBSSID_INDICATOR_POS] > 8) {
+			scm_debug_rl("MBSSID IE invalid len/indicator");
 			break;
 		}
 
@@ -4175,9 +4178,9 @@ util_scan_parse_beacon_frame(struct wlan_objmgr_pdev *pdev,
 					      (uint8_t *)&bcn->ie, ie_len);
 		if (mbssid_ie) {
 			/* some APs announce the MBSSID ie_len as 1 */
-			if (mbssid_ie[TAG_LEN_POS] < 1) {
-				scm_debug("MBSSID IE length is wrong %d",
-					  mbssid_ie[TAG_LEN_POS]);
+			if (mbssid_ie[TAG_LEN_POS] < 1 || mbssid_ie[2] > 8) {
+				scm_debug("MBSSID IE length/indicator wrong %d/%u",
+					  mbssid_ie[TAG_LEN_POS], mbssid_ie[2]);
 				return status;
 			}
 			qdf_mem_copy(&mbssid_info.trans_bssid,
