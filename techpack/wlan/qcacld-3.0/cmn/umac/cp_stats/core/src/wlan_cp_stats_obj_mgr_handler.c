@@ -262,7 +262,8 @@ wlan_cp_stats_psoc_obj_create_handler(struct wlan_objmgr_psoc *psoc, void *arg)
 		csc->cp_stats_ctx_deinit = wlan_cp_stats_ctx_deinit_ol;
 	}
 
-	if (QDF_STATUS_SUCCESS != csc->cp_stats_ctx_init(csc)) {
+	if (!csc->cp_stats_ctx_init || /* COS17_R3_CP_STATS_INIT_NULL_FIX */
+	    QDF_STATUS_SUCCESS != csc->cp_stats_ctx_init(csc)) {
 		cp_stats_err("Failed to init global ctx call back handlers");
 		goto wlan_cp_stats_psoc_obj_create_handler_return;
 	}
