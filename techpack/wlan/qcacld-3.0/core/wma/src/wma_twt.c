@@ -127,7 +127,8 @@ static
 int wma_twt_en_complete_event_handler(void *handle,
 				      uint8_t *event, uint32_t len)
 {
-	struct wmi_twt_enable_complete_event_param param;
+	/* COS17_R7_W4_WMA_TWT_FIX */
+	struct wmi_twt_enable_complete_event_param param = {0};
 	tp_wma_handle wma_handle = handle;
 	wmi_unified_t wmi_handle;
 	struct mac_context *mac = cds_get_context(QDF_MODULE_ID_PE);
@@ -149,6 +150,8 @@ int wma_twt_en_complete_event_handler(void *handle,
 								event,
 								&param);
 	wma_debug("TWT: Received TWT enable comp event, status:%d", status);
+	if (QDF_IS_STATUS_ERROR(status))
+		return -EINVAL;
 
 	if (mac->sme.twt_enable_cb)
 		mac->sme.twt_enable_cb(mac->hdd_handle, &param);
@@ -364,6 +367,10 @@ int wma_twt_del_dialog_complete_event_handler(void *handle,
 	status = wmi_extract_twt_del_dialog_comp_event(wmi_handle, event,
 						       param);
 	wma_debug("TWT: Extract TWT del dlg comp event, status:%d", status);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(param);
+		return -EINVAL;
+	}
 
 	sme_msg.type = eWNI_SME_TWT_DEL_DIALOG_EVENT;
 	sme_msg.bodyptr = param;
@@ -371,8 +378,10 @@ int wma_twt_del_dialog_complete_event_handler(void *handle,
 	status = scheduler_post_message(QDF_MODULE_ID_WMA,
 					QDF_MODULE_ID_SME,
 					QDF_MODULE_ID_SME, &sme_msg);
-	if (QDF_IS_STATUS_ERROR(status))
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(param);
 		return -EINVAL;
+	}
 
 	return status;
 }
@@ -450,6 +459,10 @@ int wma_twt_pause_dialog_complete_event_handler(void *handle, uint8_t *event,
 									      event,
 									      param);
 	wma_debug("TWT: Extract pause dialog comp event status:%d", status);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(param);
+		return -EINVAL;
+	}
 
 	sme_msg.type = eWNI_SME_TWT_PAUSE_DIALOG_EVENT;
 	sme_msg.bodyptr = param;
@@ -457,8 +470,10 @@ int wma_twt_pause_dialog_complete_event_handler(void *handle, uint8_t *event,
 	status = scheduler_post_message(QDF_MODULE_ID_WMA,
 					QDF_MODULE_ID_SME,
 					QDF_MODULE_ID_SME, &sme_msg);
-	if (QDF_IS_STATUS_ERROR(status))
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(param);
 		return -EINVAL;
+	}
 
 	return status;
 }
@@ -504,6 +519,10 @@ int wma_twt_nudge_dialog_complete_event_handler(void *handle, uint8_t *event,
 						      wmi_handle, event, param);
 
 	wma_debug("TWT: Extract nudge dialog comp event status:%d", status);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(param);
+		return -EINVAL;
+	}
 
 	sme_msg.type = eWNI_SME_TWT_NUDGE_DIALOG_EVENT;
 	sme_msg.bodyptr = param;
@@ -511,8 +530,10 @@ int wma_twt_nudge_dialog_complete_event_handler(void *handle, uint8_t *event,
 	status = scheduler_post_message(QDF_MODULE_ID_WMA,
 					QDF_MODULE_ID_SME,
 					QDF_MODULE_ID_SME, &sme_msg);
-	if (QDF_IS_STATUS_ERROR(status))
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(param);
 		return -EINVAL;
+	}
 
 	return status;
 }
@@ -571,6 +592,10 @@ int wma_twt_notify_event_handler(void *handle, uint8_t *event, uint32_t len)
 								   event,
 								   param);
 	wma_debug("Extract Notify event status:%d", status);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(param);
+		return -EINVAL;
+	}
 
 	sme_msg.type = eWNI_SME_TWT_NOTIFY_EVENT;
 	sme_msg.bodyptr = param;
@@ -578,8 +603,10 @@ int wma_twt_notify_event_handler(void *handle, uint8_t *event, uint32_t len)
 	status = scheduler_post_message(QDF_MODULE_ID_WMA,
 					QDF_MODULE_ID_SME,
 					QDF_MODULE_ID_SME, &sme_msg);
-	if (QDF_IS_STATUS_ERROR(status))
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(param);
 		return -EINVAL;
+	}
 
 	return 0;
 }
@@ -623,6 +650,10 @@ int wma_twt_resume_dialog_complete_event_handler(void *handle, uint8_t *event,
 									       event,
 									       param);
 	wma_debug("TWT: Extract resume dialog comp event status:%d", status);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(param);
+		return -EINVAL;
+	}
 
 	sme_msg.type = eWNI_SME_TWT_RESUME_DIALOG_EVENT;
 	sme_msg.bodyptr = param;
@@ -630,8 +661,10 @@ int wma_twt_resume_dialog_complete_event_handler(void *handle, uint8_t *event,
 	status = scheduler_post_message(QDF_MODULE_ID_WMA,
 					QDF_MODULE_ID_SME,
 					QDF_MODULE_ID_SME, &sme_msg);
-	if (QDF_IS_STATUS_ERROR(status))
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(param);
 		return -EINVAL;
+	}
 
 	return status;
 }
