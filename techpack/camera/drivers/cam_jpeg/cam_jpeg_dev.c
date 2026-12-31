@@ -118,6 +118,8 @@ static int cam_jpeg_dev_component_bind(struct device *dev,
 	int iommu_hdl = -1;
 	struct platform_device *pdev = to_platform_device(dev);
 
+	mutex_init(&g_jpeg_dev.jpeg_mutex); /* COS17_R10_W4_CAM_JPEG_DEV_FIX */
+	g_jpeg_dev.open_cnt = 0;
 	g_jpeg_dev.sd.internal_ops = &cam_jpeg_subdev_internal_ops;
 	g_jpeg_dev.sd.close_seq_prior = CAM_SD_CLOSE_MEDIUM_PRIORITY;
 	rc = cam_subdev_probe(&g_jpeg_dev.sd, pdev, CAM_JPEG_DEV_NAME,
@@ -157,8 +159,6 @@ static int cam_jpeg_dev_component_bind(struct device *dev,
 	cam_smmu_set_client_page_fault_handler(iommu_hdl,
 		cam_jpeg_dev_iommu_fault_handler, node);
 
-	mutex_init(&g_jpeg_dev.jpeg_mutex);
-
 	CAM_DBG(CAM_JPEG, "Component bound successfully");
 
 	return rc;
@@ -171,6 +171,7 @@ unregister:
 	if (cam_subdev_remove(&g_jpeg_dev.sd))
 		CAM_ERR(CAM_JPEG, "remove fail %d", rc);
 err:
+	mutex_destroy(&g_jpeg_dev.jpeg_mutex);
 	return rc;
 }
 
@@ -180,16 +181,18 @@ static void cam_jpeg_dev_component_unbind(struct device *dev,
 	int rc;
 	int i;
 
-	for (i = 0; i < CAM_CTX_MAX; i++) {
+	rc = cam_subdev_remove(&g_jpeg_dev.sd);
+	if (rc)
+		CAM_ERR(CAM_JPEG, "Unregister failed %d", rc);
+
+	for (i = 0; i < CAM_JPEG_CTX_MAX; i++) {
 		rc = cam_jpeg_context_deinit(&g_jpeg_dev.ctx_jpeg[i]);
 		if (rc)
 			CAM_ERR(CAM_JPEG, "JPEG context %d deinit failed %d",
 				i, rc);
 	}
 
-	rc = cam_subdev_remove(&g_jpeg_dev.sd);
-	if (rc)
-		CAM_ERR(CAM_JPEG, "Unregister failed %d", rc);
+	mutex_destroy(&g_jpeg_dev.jpeg_mutex);
 }
 
 const static struct component_ops cam_jpeg_dev_component_ops = {
