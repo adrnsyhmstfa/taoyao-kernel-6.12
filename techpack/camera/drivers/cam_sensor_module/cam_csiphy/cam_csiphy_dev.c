@@ -264,7 +264,7 @@ static int cam_csiphy_component_bind(struct device *dev,
 	rc = cam_register_subdev(&(new_csiphy_dev->v4l2_dev_str));
 	if (rc < 0) {
 		CAM_ERR(CAM_CSIPHY, "cam_register_subdev Failed rc: %d", rc);
-		goto csiphy_no_resource;
+		goto csiphy_soc_release;
 	}
 
 	platform_set_drvdata(pdev, &(new_csiphy_dev->v4l2_dev_str.sd));
