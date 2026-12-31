@@ -245,7 +245,8 @@ int cam_jpeg_dma_reset_hw(void *data,
 	struct cam_hw_soc_info *soc_info = NULL;
 	struct cam_jpeg_dma_device_hw_info *hw_info = NULL;
 	void __iomem *mem_base;
-	unsigned long rem_jiffies;
+	unsigned long rem_jiffies; /* COS17_R10_W4_JPEG_DMA_CORE_FIX */
+	unsigned long flags;
 
 	if (!jpeg_dma_dev) {
 		CAM_ERR(CAM_JPEG, "Invalid args");
@@ -285,7 +286,11 @@ int cam_jpeg_dma_reset_hw(void *data,
 		CAM_JPEG_DMA_RESET_TIMEOUT);
 	if (!rem_jiffies) {
 		CAM_ERR(CAM_JPEG, "dma error Reset Timeout");
+		spin_lock_irqsave(&jpeg_dma_dev->hw_lock, flags);
 		core_info->core_state = CAM_JPEG_DMA_CORE_NOT_READY;
+		spin_unlock_irqrestore(&jpeg_dma_dev->hw_lock, flags);
+		mutex_unlock(&core_info->core_mutex);
+		return -ETIMEDOUT;
 	}
 
 	mutex_unlock(&core_info->core_mutex);
@@ -335,6 +340,7 @@ int cam_jpeg_dma_stop_hw(void *data,
 	struct cam_jpeg_dma_device_hw_info *hw_info = NULL;
 	void __iomem *mem_base;
 	unsigned long rem_jiffies;
+	unsigned long flags;
 
 	if (!jpeg_dma_dev) {
 		CAM_ERR(CAM_JPEG, "Invalid args");
@@ -366,7 +372,11 @@ int cam_jpeg_dma_stop_hw(void *data,
 		CAM_JPEG_DMA_RESET_TIMEOUT);
 	if (!rem_jiffies) {
 		CAM_ERR(CAM_JPEG, "error Reset Timeout");
+		spin_lock_irqsave(&jpeg_dma_dev->hw_lock, flags);
 		core_info->core_state = CAM_JPEG_DMA_CORE_NOT_READY;
+		spin_unlock_irqrestore(&jpeg_dma_dev->hw_lock, flags);
+		mutex_unlock(&core_info->core_mutex);
+		return -ETIMEDOUT;
 	}
 
 	mutex_unlock(&core_info->core_mutex);
@@ -388,6 +398,10 @@ int cam_jpeg_dma_dump_camnoc_misr_val(struct cam_jpeg_dma_device_hw_info *hw_inf
 
 	dma_mem_base = soc_info->reg_map[0].mem_base;
 	camnoc_mem_base = soc_info->reg_map[1].mem_base;
+	if (!camnoc_mem_base) {
+		CAM_ERR(CAM_JPEG, "Invalid camnoc base address");
+		return -EINVAL;
+	}
 	pmisr_args = (struct cam_jpeg_misr_dump_args *)cmd_args;
 	if (!pmisr_args) {
 		CAM_ERR(CAM_JPEG, "Invalid command argument");
@@ -396,6 +410,9 @@ int cam_jpeg_dma_dump_camnoc_misr_val(struct cam_jpeg_dma_device_hw_info *hw_inf
 	val = cam_io_r_mb(dma_mem_base + hw_info->reg_offset.core_cfg);
 	index = (val >> hw_info->int_status.scale_enable_shift) &
 		hw_info->int_status.scale_enable;
+	if (index >= CAM_JPEG_CAMNOC_MISR_VAL_ROW ||
+		hw_info->camnoc_misr_sigdata > CAM_JPEG_CAMNOC_MISR_VAL_COL)
+		return -EINVAL;
 	CAM_DBG(CAM_JPEG, "index %d", index);
 
 	for (i = 0; i < hw_info->camnoc_misr_sigdata; i++) {
@@ -461,6 +478,10 @@ int cam_jpeg_dma_dump_hw_misr_val(struct cam_jpeg_dma_device_hw_info *hw_info,
 	val = cam_io_r_mb(dma_mem_base + hw_info->reg_offset.core_cfg);
 	index = (val >> hw_info->int_status.scale_enable_shift) &
 		hw_info->int_status.scale_enable;
+	if (index >= CAM_JPEG_CAMNOC_MISR_VAL_ROW ||
+		hw_info->max_misr_rd > CAM_JPEG_CAMNOC_MISR_VAL_COL ||
+		hw_info->max_misr_wr > CAM_JPEG_CAMNOC_MISR_VAL_COL)
+		return -EINVAL;
 	CAM_DBG(CAM_JPEG, "index %d", index);
 
 	/* After the session is complete, read back the MISR values.
@@ -626,11 +647,13 @@ int cam_jpeg_dma_process_cmd(void *device_priv, uint32_t cmd_type,
 	case CAM_JPEG_CMD_SET_IRQ_CB:
 	{
 		struct cam_jpeg_set_irq_cb *irq_cb = cmd_args;
+		unsigned long flags;
 
 		if (!cmd_args) {
 			CAM_ERR(CAM_JPEG, "cmd args NULL");
 			return -EINVAL;
 		}
+		spin_lock_irqsave(&jpeg_dma_dev->hw_lock, flags);
 		if (irq_cb->b_set_cb) {
 			core_info->irq_cb.jpeg_hw_mgr_cb =
 				irq_cb->jpeg_hw_mgr_cb;
@@ -639,6 +662,7 @@ int cam_jpeg_dma_process_cmd(void *device_priv, uint32_t cmd_type,
 			core_info->irq_cb.jpeg_hw_mgr_cb = NULL;
 			core_info->irq_cb.data = NULL;
 		}
+		spin_unlock_irqrestore(&jpeg_dma_dev->hw_lock, flags);
 		rc = 0;
 		break;
 	}
