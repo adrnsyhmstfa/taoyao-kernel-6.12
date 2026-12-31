@@ -128,9 +128,14 @@ bail:
 int ipa_rm_dep_graph_remove(struct ipa_rm_dep_graph *graph,
 		enum ipa_rm_resource_name resource_name)
 {
+	int resource_index; /* COS17_R4_IPA_RM_DEP_GRAPH_FIX */
+
 	if (!graph)
 		return -EINVAL;
-	graph->resource_table[resource_name] = NULL;
+	resource_index = ipa_rm_dep_get_index(resource_name);
+	if (resource_index == IPA_RM_INDEX_INVALID)
+		return -EINVAL;
+	graph->resource_table[resource_index] = NULL;
 
 	return 0;
 }
