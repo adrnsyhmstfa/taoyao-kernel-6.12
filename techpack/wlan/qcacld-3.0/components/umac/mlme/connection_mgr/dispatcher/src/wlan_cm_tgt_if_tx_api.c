@@ -93,11 +93,12 @@ wlan_cm_roam_send_set_vdev_pcl(struct wlan_objmgr_psoc *psoc,
 		return status;
 	}
 
+	/* COS17_R7_W6_CM_TGT_TX_API_FIX */
 	pdev = wlan_vdev_get_pdev(vdev);
 	if (!pdev) {
 		mlme_err("pdev object is NULL");
 		status = QDF_STATUS_E_FAILURE;
-		return status;
+		goto end;
 	}
 
 	roam_tx_ops = wlan_cm_roam_get_tx_ops_from_vdev(vdev);
@@ -354,7 +355,6 @@ wlan_cm_tgt_send_roam_scan_offload_rssi_params(
 	if (!roam_tx_ops || !roam_tx_ops->send_roam_scan_offload_rssi_params) {
 		mlme_err("vdev %d send_roam_scan_offload_rssi_params is NULL",
 			 vdev_id);
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
 		return QDF_STATUS_E_INVAL;
 	}
 
