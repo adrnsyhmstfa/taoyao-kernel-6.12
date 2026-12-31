@@ -11018,6 +11018,7 @@ int ipa3_alloc_counter_id(struct ipa_ioc_flt_rt_counter_alloc *header)
 {
 	int i, unused_cnt, unused_max, unused_start_id;
 	struct ipa_ioc_flt_rt_counter_alloc *counter;
+	bool hw_marked = false, sw_marked = false;
 
 	counter = kmem_cache_zalloc(ipa3_ctx->fnr_stats_cache, GFP_KERNEL);
 	if (!counter) {
@@ -11145,6 +11146,7 @@ mark_hw_cnt:
 	for (i = 0; i < counter->hw_counter.num_counters; i++)
 		ipa3_ctx->flt_rt_counters.used_hw[unused_start_id + i - 1]
 			= true;
+	hw_marked = true;
 mark_sw_cnt:
 	/* add sw counters, set used to 1 */
 	if (counter->sw_counter.num_counters == 0)
@@ -11162,6 +11164,7 @@ mark_sw_cnt:
 	for (i = 0; i < counter->sw_counter.num_counters; i++)
 		ipa3_ctx->flt_rt_counters.used_sw[unused_start_id + i - 1]
 			= true;
+	sw_marked = true;
 done:
 	/* get a handle from idr for dealloc */
 	counter->hdl = __ipa3_alloc_counter_hdl(counter);
