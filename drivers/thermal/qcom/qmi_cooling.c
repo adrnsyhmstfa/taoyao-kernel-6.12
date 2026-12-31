@@ -156,8 +156,11 @@ static int qmi_tmd_send_state_request(struct qmi_cooling_device *qmi_cdev,
 	int ret = 0;
 	struct tmd_set_mitigation_level_req_msg_v01 req;
 	struct tmd_set_mitigation_level_resp_msg_v01 tmd_resp;
-	struct qmi_tmd_instance *tmd = qmi_cdev->tmd;
+	struct qmi_tmd_instance *tmd = qmi_cdev->tmd; /* COS17_R12_W2_QMI_COOLING_FIX */
 	struct qmi_txn txn;
+
+	if (!tmd)
+		return -ENODEV;
 
 	memset(&req, 0, sizeof(req));
 	memset(&tmd_resp, 0, sizeof(tmd_resp));
@@ -194,9 +197,9 @@ static int qmi_tmd_send_state_request(struct qmi_cooling_device *qmi_cdev,
 		goto qmi_send_exit;
 	}
 	if (tmd_resp.resp.result != QMI_RESULT_SUCCESS_V01) {
-		ret = tmd_resp.resp.result;
-		pr_err("qmi set state:%d NOT success for %s ret:%d\n",
-			state, qmi_cdev->cdev_name, ret);
+		pr_err("qmi set state:%d NOT success for %s res:%d\n",
+			state, qmi_cdev->cdev_name, tmd_resp.resp.result);
+		ret = -EREMOTEIO;
 		goto qmi_send_exit;
 	}
 	ret = 0;
@@ -252,9 +255,12 @@ static int qmi_register_cooling_device(struct qmi_cooling_device *qmi_cdev)
 					qmi_cdev,
 					&qmi_device_ops);
 	if (IS_ERR(qmi_cdev->cdev)) {
-		pr_err("Cooling register failed for %s, ret:%ld\n",
-			qmi_cdev->cdev_name, PTR_ERR(qmi_cdev->cdev));
-		return PTR_ERR(qmi_cdev->cdev);
+		int err = PTR_ERR(qmi_cdev->cdev);
+
+		pr_err("Cooling register failed for %s, ret:%d\n",
+			qmi_cdev->cdev_name, err);
+		qmi_cdev->cdev = NULL;
+		return err;
 	}
 	pr_debug("Cooling register success for %s\n", qmi_cdev->cdev_name);
 
@@ -300,14 +306,16 @@ static int verify_devices_and_register(struct qmi_tmd_instance *tmd)
 		goto reg_exit;
 	}
 	if (tmd_resp->resp.result != QMI_RESULT_SUCCESS_V01) {
-		ret = tmd_resp->resp.result;
-		pr_err("Get device list NOT success for inst_id:0x%x ret:%d\n",
-			tmd->inst_id, ret);
+		pr_err("Get device list NOT success for inst_id:0x%x res:%d\n",
+			tmd->inst_id, tmd_resp->resp.result);
+		ret = -EREMOTEIO;
 		goto reg_exit;
 	}
 	mutex_unlock(&tmd->mutex);
 
-	for (i = 0; i < tmd_resp->mitigation_device_list_len; i++) {
+	for (i = 0; tmd_resp->mitigation_device_list_valid &&
+	     i < min_t(u32, tmd_resp->mitigation_device_list_len,
+		       QMI_TMD_MITIGATION_DEV_LIST_MAX_V01); i++) {
 		struct qmi_cooling_device *qmi_cdev = NULL;
 
 		list_for_each_entry(qmi_cdev, &tmd->tmd_cdev_list,
