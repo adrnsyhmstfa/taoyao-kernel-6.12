@@ -742,7 +742,7 @@ static int32_t hdd_add_he_oper_info(struct sk_buff *skb,
 	} else {
 		hdd_nofl_debug("STA HE operation:");
 		qdf_trace_hex_dump(QDF_MODULE_ID_HDD, QDF_TRACE_LEVEL_DEBUG,
-				   (uint8_t *)&conn_info->he_operation,
+				   (uint8_t *)conn_info->he_operation,
 				   conn_info->he_oper_len);
 	}
 
@@ -1818,6 +1818,11 @@ __hdd_cfg80211_get_station_cmd(struct wiphy *wiphy,
 			goto out;
 		}
 
+		if (nla_len(tb[STATION_REMOTE]) != QDF_MAC_ADDR_SIZE) {
+			hdd_err("invalid STATION_REMOTE length");
+			status = -EINVAL;
+			goto out;
+		}
 		nla_memcpy(mac_addr.bytes, tb[STATION_REMOTE],
 			   QDF_MAC_ADDR_SIZE);
 
@@ -2423,7 +2428,7 @@ static int hdd_get_connected_station_info_ex(struct hdd_context *hdd_ctx,
 {
 	struct sk_buff *skb = NULL;
 	uint32_t nl_buf_len, guard_interval;
-	bool sap_get_peer_info;
+	bool sap_get_peer_info = false;
 	struct nl80211_sta_flag_update sta_flags = {0};
 	const uint8_t *mac_addr;
 	QDF_STATUS status;
@@ -2755,8 +2760,10 @@ __hdd_cfg80211_get_sta_info_cmd(struct wiphy *wiphy,
 		break;
 	case QDF_SAP_MODE:
 	case QDF_P2P_GO_MODE:
-		if (!tb[QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MAC]) {
-			hdd_err_rl("MAC address is not present");
+		if (!tb[QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MAC] ||
+		    nla_len(tb[QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MAC]) !=
+		    QDF_MAC_ADDR_SIZE) {
+			hdd_err_rl("MAC address is not present or invalid");
 			status = -EINVAL;
 			goto out;
 		}
