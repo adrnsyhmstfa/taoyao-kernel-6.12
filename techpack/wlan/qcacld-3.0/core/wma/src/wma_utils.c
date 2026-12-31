@@ -1088,13 +1088,18 @@ int wma_stats_ext_event_handler(void *handle, uint8_t *event_buf,
 	}
 
 	stats_ext_info = param_buf->fixed_param;
+	if (!stats_ext_info) {
+		wma_err("Invalid stats ext fixed param");
+		return -EINVAL;
+	}
 
 	alloc_len = sizeof(tSirStatsExtEvent);
 	alloc_len += stats_ext_info->data_len;
 
 	if (stats_ext_info->data_len > (WMI_SVC_MSG_MAX_SIZE -
 	    WMI_TLV_HDR_SIZE - sizeof(*stats_ext_info)) ||
-	    stats_ext_info->data_len > param_buf->num_data) {
+	    stats_ext_info->data_len > param_buf->num_data ||
+	    (stats_ext_info->data_len && !param_buf->data)) {
 		wma_err("Excess data_len:%d, num_data:%d",
 			stats_ext_info->data_len, param_buf->num_data);
 		return -EINVAL;
@@ -1153,6 +1158,10 @@ int wma_profile_data_report_event_handler(void *handle, uint8_t *event_buf,
 	}
 
 	profile_ctx = param_buf->profile_ctx;
+	if (!profile_ctx) {
+		wma_err("Invalid profile_ctx in event buf");
+		return -EINVAL;
+	}
 	entries = profile_ctx->bin_count;
 	if (entries > param_buf->num_profile_data) {
 		wma_err("FW bin count %d more than data %d in TLV hdr",
@@ -1553,7 +1562,7 @@ wma_fill_tx_stats(struct sir_wifi_ll_ext_stats *ll_stats,
 		wmi_tx_stats *wmi_tx_stats;
 
 		for (j = 0; j < ll_stats->peer_num; j++) {
-			peer_stats += j;
+			peer_stats = &ll_stats->peer_stats[j];
 			if (peer_stats->peer_id == WIFI_INVALID_PEER_ID ||
 			    peer_stats->peer_id == peer_id)
 				break;
@@ -1792,7 +1801,9 @@ static int wma_ll_stats_evt_handler(void *handle, u_int8_t *event,
 	}
 	wmi_cca_stats = param_buf->chan_cca_stats;
 	wmi_peer_signal = param_buf->peer_signal_stats;
-	if (fixed_param->num_peer_signal_stats >
+	if (fixed_param->num_chan_cca_stats >
+		param_buf->num_chan_cca_stats ||
+		fixed_param->num_peer_signal_stats >
 		param_buf->num_peer_signal_stats ||
 		fixed_param->num_peer_ac_tx_stats >
 		param_buf->num_peer_ac_tx_stats ||
@@ -1916,6 +1927,7 @@ static int wma_ll_stats_evt_handler(void *handle, u_int8_t *event,
 			wma_err("Invalid length of CCA");
 		}
 		cca_stats++;
+		wmi_cca_stats++;
 	}
 
 	result += i * sizeof(struct sir_wifi_chan_cca_stats);
@@ -2045,8 +2057,8 @@ static int wma_unified_link_peer_stats_event_handler(void *handle,
 	peer_stats = param_tlvs->peer_stats;
 	rate_stats = param_tlvs->peer_rate_stats;
 
-	if (!fixed_param || !peer_stats ||
-	    (peer_stats->num_rates && !rate_stats)) {
+	if (!fixed_param || !dp_soc ||
+	    (fixed_param->num_peers && !peer_stats)) {
 		wma_err("Invalid param_tlvs for Peer Stats");
 		return -EINVAL;
 	}
@@ -2069,7 +2081,8 @@ static int wma_unified_link_peer_stats_event_handler(void *handle,
 				break;
 			} else {
 				total_num_rates += temp_peer_stats->num_rates;
-				if (total_num_rates >
+				if ((total_num_rates && !rate_stats) ||
+				    total_num_rates >
 				    WMI_SVC_MSG_MAX_SIZE /
 				    sizeof(wmi_rate_stats) || total_num_rates >
 				    param_tlvs->num_peer_rate_stats) {
@@ -2085,8 +2098,8 @@ static int wma_unified_link_peer_stats_event_handler(void *handle,
 
 	if (excess_data ||
 	    (buf_len > WMI_SVC_MSG_MAX_SIZE - sizeof(*fixed_param))) {
-		wma_err("excess wmi buffer: rates:%d, peers:%d",
-			peer_stats->num_rates, fixed_param->num_peers);
+		wma_err("excess wmi buffer: rates:%u, peers:%u",
+			total_num_rates, fixed_param->num_peers);
 		return -EINVAL;
 	}
 
@@ -2305,6 +2318,11 @@ static int __wma_unified_radio_tx_power_level_stats_event_handler(
 	rs_results = (struct wifi_radio_stats *) &link_stats_results->results[0] +
 							 fixed_param->radio_id;
 	tx_power_level_values = (uint8_t *) param_tlvs->tx_time_per_power_level;
+	if (fixed_param->num_tx_power_levels && !tx_power_level_values) {
+		wma_err("NULL tx_time_per_power_level with count %u",
+			fixed_param->num_tx_power_levels);
+		return -EINVAL;
+	}
 
 	if (rs_results->total_num_tx_power_levels &&
 	    fixed_param->total_num_tx_power_levels >
@@ -2829,6 +2847,10 @@ static int wma_peer_ps_evt_handler(void *handle, u_int8_t *event,
 	wma_debug("Posting Peer Stats PS event to HDD");
 
 	param_buf = (WMI_PEER_STA_PS_STATECHG_EVENTID_param_tlvs *)event;
+	if (!param_buf || !param_buf->fixed_param) {
+		wma_err("Invalid peer ps statechg event");
+		return -EINVAL;
+	}
 	fixed_param = param_buf->fixed_param;
 
 	result_len = sizeof(tSirLLStatsResults) +
@@ -2940,8 +2962,8 @@ QDF_STATUS wma_process_ll_stats_clear_req(tp_wma_handle wma,
 	int ret;
 	struct wlan_objmgr_vdev *vdev;
 
-	if (!clearReq || !wma) {
-		wma_err("input pointer is NULL");
+	if (!clearReq || !wma || clearReq->staId >= wma->max_bssid) {
+		wma_err("input pointer is NULL or invalid staId");
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -3506,8 +3528,8 @@ int wma_link_status_event_handler(void *handle, uint8_t *cmd_param_info,
 						param_buf->fixed_param;
 	ht_info = (wmi_vdev_rate_ht_info *) param_buf->ht_info;
 
-	if (!ht_info) {
-		wma_err("Invalid ht_info");
+	if (!event || !ht_info) {
+		wma_err("Invalid event or ht_info");
 		return -EINVAL;
 	}
 
@@ -3657,6 +3679,10 @@ int wma_link_speed_event_handler(void *handle, uint8_t *cmd_param_info,
 		return -EINVAL;
 	}
 	event = param_buf->fixed_param;
+	if (!event) {
+		wma_err("Invalid linkspeed fixed param");
+		return -EINVAL;
+	}
 	qdf_status = wma_send_link_speed(event->est_linkspeed_kbps);
 	if (!QDF_IS_STATUS_SUCCESS(qdf_status))
 		return -EINVAL;
@@ -3686,8 +3712,8 @@ int wma_unified_debug_print_event_handler(void *handle, uint8_t *datap,
 	}
 	data = param_buf->data;
 	datalen = param_buf->num_data;
-	if (datalen > WMI_SVC_MSG_MAX_SIZE) {
-		wma_err("Received data len %d exceeds max value %d",
+	if (!datalen || datalen > WMI_SVC_MSG_MAX_SIZE) {
+		wma_err("Received invalid data len %d (max %d)",
 			datalen, WMI_SVC_MSG_MAX_SIZE);
 		return QDF_STATUS_E_FAILURE;
 	}
@@ -4566,6 +4592,10 @@ int wma_chip_power_save_failure_detected_handler(void *handle,
 		return -EINVAL;
 	}
 	event = param_buf->fixed_param;
+	if (!event) {
+		wma_err("Invalid pwr_save_fail_params fixed param");
+		return -EINVAL;
+	}
 	pwr_save_fail_params.failure_reason_code =
 				event->power_save_failure_reason_code;
 	pwr_save_fail_params.wake_lock_bitmap[0] =
@@ -4592,7 +4622,7 @@ int wma_roam_scan_stats_event_handler(void *handle, uint8_t *event,
 	struct wma_txrx_node *iface = NULL;
 	struct wmi_roam_scan_stats_res *res = NULL;
 	int ret = 0;
-	uint32_t vdev_id;
+	uint32_t vdev_id = WLAN_INVALID_VDEV_ID;
 	QDF_STATUS status;
 
 	wma_handle = handle;
@@ -4606,6 +4636,19 @@ int wma_roam_scan_stats_event_handler(void *handle, uint8_t *event,
 	status = wmi_extract_roam_scan_stats_res_evt(wmi_handle, event,
 						     &vdev_id,
 						     &res);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		if (vdev_id < wma_handle->max_bssid &&
+		    wma_handle->interfaces[vdev_id].roam_scan_stats_req) {
+			qdf_mem_free(
+				wma_handle->interfaces[vdev_id].
+				roam_scan_stats_req);
+			wma_handle->interfaces[vdev_id].
+				roam_scan_stats_req = NULL;
+		}
+		wma_err("Failed to extract roam scan stats evt: %d", status);
+		ret = -EINVAL;
+		goto free_res;
+	}
 
 	/* vdev_id can be invalid though status is success, hence validate */
 	if (vdev_id >= wma_handle->max_bssid) {
@@ -4660,6 +4703,10 @@ QDF_STATUS wma_get_roam_scan_stats(WMA_HANDLE handle,
 	struct sir_roam_scan_stats *node_req = NULL;
 
 	wma_debug("Enter");
+	if (!wma_handle || !req || req->vdev_id >= wma_handle->max_bssid) {
+		wma_err("Invalid wma_handle/req/vdev_id");
+		return QDF_STATUS_E_INVAL;
+	}
 	iface = &wma_handle->interfaces[req->vdev_id];
 	/* command is in progress */
 	if (iface->roam_scan_stats_req) {
@@ -5317,8 +5364,13 @@ int wma_cold_boot_cal_event_handler(void *wma_ctx, uint8_t *event_buff,
 	}
 
 	event = param_buf->fixed_param;
+	if (!event) {
+		wma_err("Invalid Cold Boot Cal fixed param");
+		return -EINVAL;
+	}
 	if ((event->data_len > param_buf->num_data) ||
-	    (param_buf->num_data > HOST_LOG_MAX_COLD_BOOT_CAL_DATA_SIZE)) {
+	    (param_buf->num_data > HOST_LOG_MAX_COLD_BOOT_CAL_DATA_SIZE) ||
+	    (event->data_len && !param_buf->data)) {
 		wma_err("Excess data_len:%d, num_data:%d", event->data_len,
 			param_buf->num_data);
 		return -EINVAL;
@@ -5455,7 +5507,8 @@ int wma_oem_event_handler(void *wma_ctx, uint8_t *event_buff, uint32_t len)
 		return -EINVAL;
 	}
 
-	if (event->data_len > param_buf->num_data) {
+	if (event->data_len > param_buf->num_data ||
+	    (event->data_len && !param_buf->data)) {
 		wma_err("Invalid data len %d num_data %d", event->data_len,
 			param_buf->num_data);
 		return -EINVAL;
