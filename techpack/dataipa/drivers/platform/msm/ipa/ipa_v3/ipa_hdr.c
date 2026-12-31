@@ -84,6 +84,8 @@ static int ipa3_hdr_proc_ctx_to_hw_format(struct ipa_mem_buffer *mem,
 	list_for_each_entry(entry,
 			&ipa3_ctx->hdr_proc_ctx_tbl.head_proc_ctx_entry_list,
 			link) {
+		if (!entry->offset_entry) /* COS17_R4_IPA_HDR_FIX */
+			continue;
 		IPADBG_LOW("processing type %d ofst=%d\n",
 			entry->type, entry->offset_entry->offset);
 
@@ -991,7 +993,8 @@ int __ipa3_del_hdr(u32 hdr_hdl, bool by_user)
 	}
 
 	if (by_user) {
-		if (!strcmp(entry->name, IPA_LAN_RX_HDR_NAME)) {
+		if (!strcmp(entry->name, IPA_LAN_RX_HDR_NAME) &&
+		    entry->offset_entry) {
 			IPADBG("Trying to delete hdr %s offset=%u\n",
 				entry->name, entry->offset_entry->offset);
 			if (!entry->offset_entry->offset) {
@@ -1642,8 +1645,8 @@ static struct ipa3_hdr_entry *__ipa_find_hdr(const char *name)
 	struct ipa3_hdr_entry *entry;
 	enum hdr_tbl_storage hdr_tbl_loc;
 
-	if (strnlen(name, IPA_RESOURCE_NAME_MAX) == IPA_RESOURCE_NAME_MAX) {
-		IPAERR_RL("Header name too long: %s\n", name);
+	if (!name || strnlen(name, IPA_RESOURCE_NAME_MAX) == IPA_RESOURCE_NAME_MAX) {
+		IPAERR_RL("Header name invalid or too long\n");
 		return NULL;
 	}
 	for (hdr_tbl_loc = HDR_TBL_LCL; hdr_tbl_loc < HDR_TBLS_TOTAL; hdr_tbl_loc++) {
