@@ -48,12 +48,16 @@ static int clk_get_voltage(struct clk_hw *hw, unsigned long rate, int n)
 	int level, corner;
 
 	/* Use the first regulator in the vdd class for the OPP table. */
-	vdd = rclk->vdd_data.vdd_class;
+	vdd = rclk->vdd_data.vdd_class; /* COS17_R12_W3_OPP_FIX */
+	if (!vdd || !vdd->vdd_uv)
+		return -EINVAL;
 	if (vdd->num_regulators > 1) {
+		if (n < 0 || n >= vdd->num_levels)
+			return -EINVAL;
 		corner = vdd->vdd_uv[vdd->num_regulators * n];
 	} else {
 		level = clk_find_vdd_level(hw, vdd_data, rate);
-		if (level < 0) {
+		if (level < 0 || level >= vdd->num_levels) {
 			pr_err("Could not find vdd level\n");
 			return -EINVAL;
 		}
@@ -96,8 +100,9 @@ void clk_hw_populate_clock_opp_table(struct device_node *np, struct clk_hw *hw)
 	struct clk_regmap *rclk = to_clk_regmap(hw);
 	struct clk_vdd_class_data *vdd_data;
 	char clk_handle_name[MAX_LEN_OPP_HANDLE];
-	int n, len, count, uv, ret;
+	int n, len, count, uv = 0, ret;
 	unsigned long rate = 0, rrate;
+	long rrate_l;
 
 	if (!rclk->vdd_data.vdd_class || !rclk->vdd_data.num_rate_max)
 		return;
@@ -117,9 +122,11 @@ void clk_hw_populate_clock_opp_table(struct device_node *np, struct clk_hw *hw)
 	}
 
 	if (of_find_property(np, clk_handle_name, &len)) {
-		count = len/sizeof(u32);
+		count = len / sizeof(u32);
+		if (count <= 0)
+			return;
 
-		device_list = kmalloc_array(count, sizeof(struct device *),
+		device_list = kcalloc(count, sizeof(struct device *),
 							GFP_KERNEL);
 		if (!device_list)
 			return;
@@ -139,8 +146,8 @@ void clk_hw_populate_clock_opp_table(struct device_node *np, struct clk_hw *hw)
 	vdd_data = &rclk->vdd_data;
 
 	for (n = 0; n < vdd_data->num_rate_max; n++) {
-		rrate = clk_hw_round_rate(hw, rate + 1);
-		if (!rrate) {
+		rrate_l = clk_hw_round_rate(hw, rate + 1);
+		if (rrate_l <= 0) {
 			/*
 			 * If the parent is not ready before this clock,
 			 * most likely the round rate would fail.
@@ -149,9 +156,10 @@ void clk_hw_populate_clock_opp_table(struct device_node *np, struct clk_hw *hw)
 					clk_hw_get_name(hw));
 			goto err_derive_device_list;
 		}
+		rrate = (unsigned long)rrate_l;
 
 		pr_debug("Rate %lu , uv %d, rrate %lu\n", rate + 1, uv,
-				clk_hw_round_rate(hw, rate + 1));
+				rrate);
 
 		/*
 		 * If clk_hw_round_rate gives the same value on consecutive
@@ -173,6 +181,8 @@ void clk_hw_populate_clock_opp_table(struct device_node *np, struct clk_hw *hw)
 	}
 
 err_derive_device_list:
+	for (n = 0; n < count; n++)
+		put_device(device_list[n]);
 	kfree(device_list);
 }
 EXPORT_SYMBOL(clk_hw_populate_clock_opp_table);
