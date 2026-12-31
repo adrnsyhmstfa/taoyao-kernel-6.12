@@ -99,6 +99,8 @@ static struct cam_axi_vote *cam_sfe_top_delay_bw_reduction(
 	for (i = 0; i < CAM_SFE_DELAY_BW_REDUCTION_NUM_FRAMES; i++) {
 		total_bw = 0;
 		curr_l_vote = &top_priv->last_vote[i];
+		if (curr_l_vote->num_paths > CAM_CPAS_MAX_PATHS_PER_CLIENT)
+			return NULL; /* COS17_R10_W3A_CAM_SFE_TOP_FIX */
 		for (j = 0; j < curr_l_vote->num_paths; j++) {
 			if (total_bw >
 				(U64_MAX -
@@ -143,9 +145,10 @@ int cam_sfe_top_set_axi_bw_vote(struct cam_sfe_soc_private *soc_private,
 	for (i = 0; i < top_priv->num_in_ports; i++) {
 		if (top_priv->axi_vote_control[i] ==
 			CAM_SFE_BW_CONTROL_INCLUDE) {
-			if (num_paths +
-				top_priv->req_axi_vote[i].num_paths >
-				CAM_CPAS_MAX_PATHS_PER_CLIENT) {
+			if (top_priv->req_axi_vote[i].num_paths >
+				CAM_CPAS_MAX_PATHS_PER_CLIENT ||
+				num_paths > (CAM_CPAS_MAX_PATHS_PER_CLIENT -
+				top_priv->req_axi_vote[i].num_paths)) {
 				CAM_ERR(CAM_PERF,
 					"Required paths(%d) more than max(%d)",
 					num_paths +
@@ -274,7 +277,12 @@ int cam_sfe_top_bw_update(struct cam_sfe_soc_private *soc_private,
 	int                                   rc = 0;
 	int                                   i;
 
+	if (!cmd_args || arg_size != sizeof(struct cam_sfe_bw_update_args))
+		return -EINVAL;
+
 	bw_update = (struct cam_sfe_bw_update_args *)cmd_args;
+	if (bw_update->sfe_vote.num_paths > CAM_CPAS_MAX_PATHS_PER_CLIENT)
+		return -EINVAL;
 	res = bw_update->node_res;
 
 	if (!res || !res->hw_intf || !res->hw_intf->hw_priv)
@@ -324,10 +332,13 @@ int cam_sfe_top_bw_control(struct cam_sfe_soc_private *soc_private,
 	int                                   rc = 0;
 	int                                   i;
 
+	if (!cmd_args || arg_size != sizeof(struct cam_sfe_bw_control_args))
+		return -EINVAL;
+
 	bw_ctrl = (struct cam_sfe_bw_control_args *)cmd_args;
 	res = bw_ctrl->node_res;
 
-	if (!res || !res->hw_intf->hw_priv)
+	if (!res || !res->hw_intf || !res->hw_intf->hw_priv)
 		return -EINVAL;
 
 	hw_info = res->hw_intf->hw_priv;
@@ -466,8 +477,13 @@ static int cam_sfe_top_get_base(
 		return -EINVAL;
 	}
 
+	if (!cdm_util_ops->cdm_required_size_changebase ||
+		!cdm_util_ops->cdm_write_changebase ||
+		!cdm_args->cmd.cmd_buf_addr)
+		return -EINVAL;
+
 	size = cdm_util_ops->cdm_required_size_changebase();
-	if ((size * 4) > cdm_args->cmd.size) {
+	if (size > (cdm_args->cmd.size / 4)) {
 		CAM_ERR(CAM_SFE, "buf size: %d is not sufficient, expected: %d",
 			cdm_args->cmd.size, size);
 		return -EINVAL;
@@ -517,7 +533,7 @@ static int cam_sfe_top_clock_update(
 
 	res = clk_update->node_res;
 
-	if (!res || !res->hw_intf->hw_priv) {
+	if (!res || !res->hw_intf || !res->hw_intf->hw_priv) {
 		CAM_ERR(CAM_PERF, "Invalid inputs");
 		return -EINVAL;
 	}
@@ -554,9 +570,12 @@ static int cam_sfe_top_clock_update(
 
 static int cam_sfe_set_top_debug(
 	struct cam_sfe_top_priv *top_priv,
-	void *cmd_args)
+	void *cmd_args, uint32_t arg_size)
 {
 	uint32_t *sfe_debug;
+
+	if (!cmd_args || arg_size != sizeof(uint32_t))
+		return -EINVAL;
 
 	sfe_debug = (uint32_t *)cmd_args;
 	top_priv->sfe_debug_cfg = *sfe_debug;
@@ -579,6 +598,8 @@ int cam_sfe_top_process_cmd(void *priv, uint32_t cmd_type,
 
 	top_priv = (struct cam_sfe_top_priv *) priv;
 	soc_info = top_priv->common_data.soc_info;
+	if (!soc_info)
+		return -EINVAL;
 	soc_private = soc_info->soc_private;
 
 	if (!soc_private) {
@@ -606,7 +627,7 @@ int cam_sfe_top_process_cmd(void *priv, uint32_t cmd_type,
 			arg_size);
 		break;
 	case CAM_ISP_HW_CMD_SET_SFE_DEBUG_CFG:
-		rc = cam_sfe_set_top_debug(top_priv, cmd_args);
+		rc = cam_sfe_set_top_debug(top_priv, cmd_args, arg_size);
 		break;
 	default:
 		CAM_ERR(CAM_SFE, "Invalid cmd type: %d", cmd_type);
@@ -626,7 +647,8 @@ int cam_sfe_top_reserve(void *device_priv,
 	struct cam_sfe_path_data                *path_data;
 	int rc = -EINVAL, i;
 
-	if (!device_priv || !reserve_args) {
+	if (!device_priv || !reserve_args ||
+		arg_size != sizeof(struct cam_sfe_acquire_args)) {
 		CAM_ERR(CAM_SFE,
 			"Error invalid input arguments");
 		return rc;
@@ -673,13 +695,16 @@ int cam_sfe_top_release(void *device_priv,
 	struct cam_sfe_top_priv            *top_priv;
 	struct cam_isp_resource_node       *in_res;
 
-	if (!device_priv || !release_args) {
+	if (!device_priv || !release_args ||
+		arg_size != sizeof(struct cam_isp_resource_node)) {
 		CAM_ERR(CAM_SFE, "Invalid input arguments");
 		return -EINVAL;
 	}
 
 	top_priv = (struct cam_sfe_top_priv   *)device_priv;
 	in_res = (struct cam_isp_resource_node *)release_args;
+	if (!in_res->hw_intf)
+		return -EINVAL;
 
 	CAM_DBG(CAM_SFE,
 		"Release for SFE [%u] resource id: %u in state: %d",
@@ -794,9 +819,15 @@ static int cam_sfe_top_handle_err_irq_top_half(
 	struct cam_sfe_path_data           *path_data;
 	struct cam_sfe_top_irq_evt_payload *evt_payload;
 
+	if (!th_payload || !th_payload->handler_priv ||
+		th_payload->num_registers > CAM_SFE_IRQ_REGISTERS_MAX)
+		return -EINVAL;
+
 	res = th_payload->handler_priv;
 	path_data = res->res_priv;
-	top_priv = path_data->priv;
+	if (!path_data || !path_data->top_priv || !path_data->path_reg_data)
+		return -EINVAL;
+	top_priv = path_data->top_priv;
 
 	CAM_DBG(CAM_SFE, "Top error IRQ Received");
 
@@ -842,8 +873,14 @@ static int cam_sfe_top_handle_irq_top_half(uint32_t evt_id,
 	struct cam_sfe_path_data            *path_data;
 	struct cam_sfe_top_irq_evt_payload  *evt_payload;
 
+	if (!th_payload || !th_payload->handler_priv ||
+		th_payload->num_registers > CAM_SFE_IRQ_REGISTERS_MAX)
+		return -EINVAL;
+
 	res = th_payload->handler_priv;
 	path_data = res->res_priv;
+	if (!path_data || !path_data->top_priv)
+		return -EINVAL;
 	top_priv = path_data->top_priv;
 
 	rc  = cam_sfe_top_get_evt_payload(top_priv, &evt_payload);
@@ -1025,6 +1062,12 @@ int cam_sfe_top_start(
 		if (path_data->sof_eof_handle < 1) {
 			CAM_ERR(CAM_SFE, "Failed to subscribe SOF/EOF IRQ");
 			path_data->sof_eof_handle = 0;
+			if (path_data->error_irq_handle > 0) {
+				cam_irq_controller_unsubscribe_irq(
+					top_priv->common_data.sfe_irq_controller,
+					path_data->error_irq_handle);
+				path_data->error_irq_handle = 0;
+			}
 			return -EFAULT;
 		}
 	}
@@ -1071,12 +1114,14 @@ int cam_sfe_top_stop(
 		cam_irq_controller_unsubscribe_irq(
 			top_priv->common_data.sfe_irq_controller,
 			path_data->error_irq_handle);
+		path_data->error_irq_handle = 0;
 	}
 
 	if (path_data->sof_eof_handle > 0) {
 		cam_irq_controller_unsubscribe_irq(
 			top_priv->common_data.sfe_irq_controller,
 			path_data->sof_eof_handle);
+		path_data->sof_eof_handle = 0;
 	}
 
 	return 0;
@@ -1096,6 +1141,14 @@ int cam_sfe_top_init(
 	struct cam_sfe_top                *sfe_top;
 	struct cam_sfe_top_hw_info        *sfe_top_hw_info =
 		(struct cam_sfe_top_hw_info *)top_hw_info;
+
+	if (!sfe_top_ptr)
+		return -EINVAL;
+
+	if (!soc_info || !hw_intf || !top_hw_info) {
+		rc = -EINVAL;
+		goto end;
+	}
 
 	sfe_top = kzalloc(sizeof(struct cam_sfe_top), GFP_KERNEL);
 	if (!sfe_top) {
@@ -1274,7 +1327,8 @@ int cam_sfe_top_deinit(
 
 	CAM_DBG(CAM_SFE,
 		"Deinit SFE [%u] top with hw_version 0x%x",
-		top_priv->common_data.hw_intf->hw_idx,
+		top_priv->common_data.hw_intf ?
+			top_priv->common_data.hw_intf->hw_idx : 0,
 		hw_version);
 
 	spin_lock_irqsave(&top_priv->spin_lock, flags);
