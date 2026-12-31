@@ -52,8 +52,8 @@ static int cam_vfe_get_dt_properties(struct cam_hw_soc_info *soc_info)
 		return rc;
 	}
 
-	vfe_soc_private->is_ife_lite = false;
-	if (strnstr(soc_info->compatible, "lite",
+	vfe_soc_private->is_ife_lite = false; /* COS17_R10_W3B_CAM_VFE_SOC_FIX */
+	if (soc_info->compatible && strnstr(soc_info->compatible, "lite",
 		strlen(soc_info->compatible)) != NULL) {
 		vfe_soc_private->is_ife_lite = true;
 		goto pid;
@@ -70,7 +70,7 @@ static int cam_vfe_get_dt_properties(struct cam_hw_soc_info *soc_info)
 	if (num_ubwc_cfg < 0 || num_ubwc_cfg > UBWC_STATIC_CONFIG_MAX) {
 		CAM_ERR(CAM_ISP, "wrong num_ubwc_cfg: %d",
 			num_ubwc_cfg);
-		rc = num_ubwc_cfg;
+		rc = -EINVAL;
 		goto pid;
 	}
 
@@ -191,6 +191,9 @@ int cam_vfe_init_soc_resources(struct cam_hw_soc_info *soc_info,
 release_soc:
 	cam_soc_util_release_platform_resource(soc_info);
 free_soc_private:
+	if (soc_private->dsp_clk_index != -1 && soc_private->dsp_clk)
+		cam_soc_util_clk_put(&soc_private->dsp_clk);
+	soc_info->soc_private = NULL;
 	kfree(soc_private);
 
 	return rc;
@@ -246,11 +249,16 @@ int cam_vfe_enable_soc_resources(struct cam_hw_soc_info *soc_info)
 		goto end;
 	}
 	soc_private = soc_info->soc_private;
+	if (!soc_private) {
+		CAM_ERR(CAM_ISP, "Error! soc_private NULL");
+		rc = -ENODEV;
+		goto end;
+	}
 
 	ahb_vote.type       = CAM_VOTE_ABSOLUTE;
 	ahb_vote.vote.level = CAM_LOWSVS_VOTE;
 	axi_vote.num_paths = 1;
-	if (strnstr(soc_info->compatible, "lite",
+	if (soc_info->compatible && strnstr(soc_info->compatible, "lite",
 		strlen(soc_info->compatible))) {
 		axi_vote.axi_path[0].path_data_type =
 			CAM_AXI_PATH_DATA_IFE_RDI1;
@@ -353,26 +361,28 @@ end:
 
 int cam_vfe_disable_soc_resources(struct cam_hw_soc_info *soc_info)
 {
-	int rc = 0;
+	int rc = 0, stop_rc = 0;
 	struct cam_vfe_soc_private       *soc_private;
 
 	if (!soc_info) {
 		CAM_ERR(CAM_ISP, "Error! Invalid params");
-		rc = -EINVAL;
-		return rc;
+		return -EINVAL;
 	}
 	soc_private = soc_info->soc_private;
-
-	rc = cam_soc_util_disable_platform_resource(soc_info, true, true);
-	if (rc) {
-		CAM_ERR(CAM_ISP, "Disable platform failed rc=%d", rc);
-		return rc;
+	if (!soc_private) {
+		CAM_ERR(CAM_ISP, "Error! soc_private NULL");
+		return -ENODEV;
 	}
 
-	rc = cam_cpas_stop(soc_private->cpas_handle);
-	if (rc) {
-		CAM_ERR(CAM_ISP, "Error! CPAS stop failed rc=%d", rc);
-		return rc;
+	rc = cam_soc_util_disable_platform_resource(soc_info, true, true);
+	if (rc)
+		CAM_ERR(CAM_ISP, "Disable platform failed rc=%d", rc);
+
+	stop_rc = cam_cpas_stop(soc_private->cpas_handle);
+	if (stop_rc) {
+		CAM_ERR(CAM_ISP, "Error! CPAS stop failed rc=%d", stop_rc);
+		if (!rc)
+			rc = stop_rc;
 	}
 
 	return rc;
