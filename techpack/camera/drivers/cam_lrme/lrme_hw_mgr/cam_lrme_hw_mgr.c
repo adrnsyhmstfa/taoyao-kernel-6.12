@@ -272,6 +272,8 @@ static int cam_lrme_mgr_util_prepare_hw_update_entries(
 		return -EINVAL;
 	}
 
+	if (kmd_buf_info->used_bytes > kmd_buf_info->size) /* COS17_R10_W4_CAM_LRME_HW_MGR_FIX */
+		return -EINVAL;
 	kmd_buf_addr = (uint32_t *)((uint8_t *)kmd_buf_info->cpu_addr +
 		kmd_buf_info->used_bytes);
 	kmd_buf_max_size = kmd_buf_info->size - kmd_buf_info->used_bytes;
@@ -405,7 +407,7 @@ static int cam_lrme_mgr_util_submit_req(void *priv, void *data)
 	int rc;
 	int req_prio = 0;
 
-	if (!priv) {
+	if (!priv || !data) {
 		CAM_ERR(CAM_LRME, "worker doesn't have private data");
 		return -EINVAL;
 	}
@@ -413,6 +415,8 @@ static int cam_lrme_mgr_util_submit_req(void *priv, void *data)
 	hw_mgr = (struct cam_lrme_hw_mgr *)priv;
 	work_data = (struct cam_lrme_mgr_work_data *)data;
 	hw_device = work_data->hw_device;
+	if (!hw_device)
+		return -EINVAL;
 
 	rc = cam_lrme_mgr_util_get_frame_req(
 		&hw_device->frame_pending_list_high, &frame_req,
@@ -574,7 +578,7 @@ static int cam_lrme_mgr_cb(void *data,
 		struct cam_hw_done_event_data buf_data;
 
 		buf_data.request_id = frame_req->req_id;
-		buf_data.evt_param = (cb_args->cb_type & CAM_LRME_CB_ERROR) ?
+		buf_data.evt_param = (evt_id == CAM_CTX_EVT_ID_ERROR) ?
 			CAM_SYNC_LRME_EVENT_CB_ERROR :
 			CAM_SYNC_COMMON_EVENT_SUCCESS;
 		CAM_DBG(CAM_LRME, "frame req %llu, evt_id %d",
@@ -603,6 +607,8 @@ static int cam_lrme_mgr_get_caps(void *hw_mgr_priv, void *hw_get_caps_args)
 	struct cam_lrme_hw_mgr *hw_mgr = hw_mgr_priv;
 	struct cam_query_cap_cmd *args = hw_get_caps_args;
 
+	if (!hw_mgr_priv || !hw_get_caps_args)
+		return -EINVAL;
 	if (sizeof(struct cam_lrme_query_cap_cmd) != args->size) {
 		CAM_ERR(CAM_LRME,
 			"sizeof(struct cam_query_cap_cmd) = %zu, args->size = %d",
@@ -693,6 +699,8 @@ static int cam_lrme_mgr_hw_dump(void *hw_mgr_priv, void *hw_dump_args)
 	uint32_t device_index;
 	struct cam_lrme_hw_dump_args lrme_dump_args;
 
+	if (!hw_mgr_priv || !hw_dump_args)
+		return -EINVAL;
 	device_index = CAM_LRME_DECODE_DEVICE_INDEX(dump_args->ctxt_to_hw_map);
 	if (device_index >= hw_mgr->device_count) {
 		CAM_ERR(CAM_LRME, "Invalid device index %d", device_index);
@@ -859,12 +867,15 @@ static int cam_lrme_mgr_hw_start(void *hw_mgr_priv, void *hw_start_args)
 	if (hw_device->hw_intf.hw_ops.start) {
 		rc = hw_device->hw_intf.hw_ops.start(
 			hw_device->hw_intf.hw_priv, NULL, 0);
+		if (rc)
+			return rc;
 	} else {
 		CAM_ERR(CAM_LRME, "Invalid start function");
 		return -EINVAL;
 	}
 
-	rc = hw_device->hw_intf.hw_ops.process_cmd(
+	if (hw_device->hw_intf.hw_ops.process_cmd)
+		rc = hw_device->hw_intf.hw_ops.process_cmd(
 			hw_device->hw_intf.hw_priv,
 			CAM_LRME_HW_CMD_DUMP_REGISTER,
 			&g_lrme_hw_mgr.debugfs_entry.dump_register,
@@ -1078,9 +1089,13 @@ static int cam_lrme_mgr_create_debugfs_entry(void)
 	struct dentry *dbgfileptr = NULL;
 
 	dbgfileptr = debugfs_create_dir("camera_lrme", NULL);
-	if (!dbgfileptr) {
-		CAM_ERR(CAM_ISP,"DebugFS could not create directory!");
-		rc = -ENOENT;
+	if (IS_ERR_OR_NULL(dbgfileptr)) {
+		if (PTR_ERR(dbgfileptr) == -ENODEV) {
+			CAM_WARN(CAM_LRME, "DebugFS not enabled in kernel!");
+		} else {
+			CAM_ERR(CAM_LRME, "DebugFS could not create directory!");
+			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
+		}
 		goto err;
 	}
 	/* Store parent inode for cleanup in caller */
@@ -1109,6 +1124,9 @@ int cam_lrme_mgr_register_device(
 	char buf[128];
 	int i, rc;
 
+	if (!lrme_hw_intf || !device_iommu || !cdm_iommu ||
+		lrme_hw_intf->hw_idx >= CAM_LRME_HW_MAX)
+		return -EINVAL;
 	hw_device = &g_lrme_hw_mgr.hw_device[lrme_hw_intf->hw_idx];
 
 	g_lrme_hw_mgr.device_iommu = *device_iommu;
@@ -1164,6 +1182,7 @@ int cam_lrme_mgr_register_device(
 			CAM_ERR(CAM_LRME, "Get caps failed");
 	} else {
 		CAM_ERR(CAM_LRME, "No get_hw_caps function");
+		rc = -EINVAL;
 		goto destroy_workqueue;
 	}
 	g_lrme_hw_mgr.lrme_caps.dev_caps[lrme_hw_intf->hw_idx] =
