@@ -56,6 +56,11 @@ static int cam_lrme_hw_dev_util_cdm_acquire(struct cam_lrme_core *lrme_core,
 	cdm_acquire.id = CAM_CDM_VIRTUAL;
 	cdm_acquire.base_array_cnt = lrme_hw->soc_info.num_reg_map;
 	cdm_acquire.priority = CAM_CDM_BL_FIFO_0;
+	if (lrme_hw->soc_info.num_reg_map > /* COS17_R10_W4_CAM_LRME_HW_DEV_FIX */
+		ARRAY_SIZE(cdm_acquire.base_array)) {
+		rc = -EINVAL;
+		goto error;
+	}
 	for (i = 0; i < lrme_hw->soc_info.num_reg_map; i++)
 		cdm_acquire.base_array[i] = &lrme_hw->soc_info.reg_map[i];
 
@@ -230,7 +235,6 @@ release_cdm:
 deinit_platform_res:
 	if (cam_lrme_soc_deinit_resources(&lrme_hw->soc_info))
 		CAM_ERR(CAM_LRME, "Failed in soc deinit");
-	mutex_destroy(&lrme_hw->hw_mutex);
 destroy_workqueue:
 	cam_req_mgr_workq_destroy(&lrme_core->work);
 free_memory:
@@ -261,12 +265,13 @@ static void cam_lrme_hw_dev_component_unbind(struct device *dev,
 		goto deinit_platform_res;
 	}
 
-	cam_smmu_destroy_handle(lrme_core->device_iommu.non_secure);
-	cam_cdm_release(lrme_core->hw_cdm_info->cdm_handle);
 	cam_lrme_mgr_deregister_device(lrme_core->hw_idx);
-
-	kfree(lrme_core->hw_cdm_info->cdm_cmd);
-	kfree(lrme_core->hw_cdm_info);
+	cam_smmu_destroy_handle(lrme_core->device_iommu.non_secure);
+	if (lrme_core->hw_cdm_info) {
+		cam_cdm_release(lrme_core->hw_cdm_info->cdm_handle);
+		kfree(lrme_core->hw_cdm_info->cdm_cmd);
+		kfree(lrme_core->hw_cdm_info);
+	}
 	kfree(lrme_core);
 
 deinit_platform_res:
@@ -274,6 +279,7 @@ deinit_platform_res:
 	if (rc)
 		CAM_ERR(CAM_LRME, "Error in LRME soc deinit, rc=%d", rc);
 
+	platform_set_drvdata(pdev, NULL);
 	mutex_destroy(&lrme_hw->hw_mutex);
 	kfree(lrme_hw);
 }
