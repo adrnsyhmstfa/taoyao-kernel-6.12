@@ -27,12 +27,20 @@
 #include <wlan_interop_issues_ap_api.h>
 #include <wlan_interop_issues_ap_tgt_api.h>
 
+/* COS17_R7_W6_INTEROP_AP_TGT_FIX */
 static QDF_STATUS wlan_interop_issues_ap_flush_cbk(struct scheduler_msg *msg)
 {
-	if (msg->bodyptr) {
-		qdf_mem_free(msg->bodyptr);
-		msg->bodyptr = NULL;
-	}
+	struct wlan_interop_issues_ap_event *data;
+
+	if (!msg || !msg->bodyptr)
+		return QDF_STATUS_E_INVAL;
+
+	data = msg->bodyptr;
+	if (data->psoc)
+		wlan_objmgr_psoc_release_ref(data->psoc,
+					     WLAN_INTEROP_ISSUES_AP_ID);
+	qdf_mem_free(msg->bodyptr);
+	msg->bodyptr = NULL;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -42,6 +50,9 @@ static QDF_STATUS wlan_interop_issues_ap_info_cbk(struct scheduler_msg *msg)
 	struct wlan_interop_issues_ap_event *data;
 	struct wlan_interop_issues_ap_callbacks *cbs;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	if (!msg || !msg->bodyptr)
+		return QDF_STATUS_E_INVAL;
 
 	data = msg->bodyptr;
 	data->pdev = wlan_objmgr_get_pdev_by_id(data->psoc,
@@ -59,6 +70,9 @@ static QDF_STATUS wlan_interop_issues_ap_info_cbk(struct scheduler_msg *msg)
 
 	wlan_objmgr_pdev_release_ref(data->pdev, WLAN_INTEROP_ISSUES_AP_ID);
 err:
+	if (data->psoc)
+		wlan_objmgr_psoc_release_ref(data->psoc,
+					     WLAN_INTEROP_ISSUES_AP_ID);
 	qdf_mem_free(data);
 	msg->bodyptr = NULL;
 	return status;
@@ -71,11 +85,21 @@ QDF_STATUS tgt_interop_issues_ap_info_callback(struct wlan_objmgr_psoc *psoc,
 	QDF_STATUS status;
 	struct wlan_interop_issues_ap_event *data;
 
+	if (!psoc || !rap)
+		return QDF_STATUS_E_INVAL;
+
+	status = wlan_objmgr_psoc_try_get_ref(psoc, WLAN_INTEROP_ISSUES_AP_ID);
+	if (QDF_IS_STATUS_ERROR(status))
+		return status;
+
 	data = qdf_mem_malloc(sizeof(*data));
-	if (!data)
+	if (!data) {
+		wlan_objmgr_psoc_release_ref(psoc, WLAN_INTEROP_ISSUES_AP_ID);
 		return QDF_STATUS_E_NOMEM;
+	}
 
 	qdf_mem_copy(data, rap, sizeof(*data));
+	data->psoc = psoc;
 
 	msg.bodyptr = data;
 	msg.callback = wlan_interop_issues_ap_info_cbk;
@@ -86,6 +110,7 @@ QDF_STATUS tgt_interop_issues_ap_info_callback(struct wlan_objmgr_psoc *psoc,
 					QDF_MODULE_ID_TARGET_IF, &msg);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		interop_issues_ap_err("scheduler msg posting failed");
+		wlan_objmgr_psoc_release_ref(psoc, WLAN_INTEROP_ISSUES_AP_ID);
 		qdf_mem_free(msg.bodyptr);
 		msg.bodyptr = NULL;
 	}
