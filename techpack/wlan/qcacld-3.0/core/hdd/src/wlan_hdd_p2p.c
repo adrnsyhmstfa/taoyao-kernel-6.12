@@ -904,7 +904,6 @@ struct wireless_dev *__wlan_hdd_add_virtual_intf(struct wiphy *wiphy,
 	enum QDF_OPMODE mode;
 	QDF_STATUS status;
 	struct wlan_objmgr_vdev *vdev;
-	uint8_t *device_address = NULL;
 	int ret;
 	struct hdd_adapter_create_param create_params = {0};
 	uint8_t *device_address = NULL;
