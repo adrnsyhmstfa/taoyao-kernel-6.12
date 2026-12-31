@@ -165,8 +165,9 @@ qmi_rmnet_clean_flow_list(struct qos_info *qos)
 		kfree(itm);
 	}
 
-	list_for_each_entry_safe(bearer, br_tmp, &qos->bearer_head, list) {
+	list_for_each_entry_safe(bearer, br_tmp, &qos->bearer_head, list) { /* COS17_R3_QMI_RMNET_FIX */
 		list_del(&bearer->list);
+		del_timer_sync(&bearer->watchdog);
 		kfree(bearer);
 	}
 
@@ -423,12 +424,11 @@ static int __qmi_rmnet_rebind_flow(struct net_device *dev,
 {
 	struct rmnet_bearer_map *bearer;
 
-	__qmi_rmnet_bearer_put(dev, qos_info, itm->bearer, false);
-
 	bearer = __qmi_rmnet_bearer_get(qos_info, new_map->bearer_id);
 	if (!bearer)
 		return -ENOMEM;
 
+	__qmi_rmnet_bearer_put(dev, qos_info, itm->bearer, false);
 	qmi_rmnet_update_flow_map(itm, new_map);
 	itm->bearer = bearer;
 
@@ -499,6 +499,8 @@ again:
 	/* Create or update bearer map */
 	bearer = __qmi_rmnet_bearer_get(qos_info, new_map.bearer_id);
 	if (!bearer) {
+		list_del(&itm->list);
+		kfree(itm);
 		rc = -ENOMEM;
 		goto done;
 	}
@@ -702,6 +704,7 @@ __qmi_rmnet_delete_client(void *port, struct qmi_info *qmi, int idx)
 
 	if (!qmi_rmnet_has_client(qmi) && !qmi_rmnet_has_pending(qmi)) {
 		rmnet_reset_qmi_pt(port);
+		synchronize_rcu();
 		kfree(qmi);
 		return 0;
 	}
@@ -775,6 +778,7 @@ int qmi_rmnet_change_link(struct net_device *dev, void *port, void *tcm_pt,
 			    !qmi_rmnet_has_client(qmi) &&
 			    !qmi_rmnet_has_pending(qmi)) {
 				rmnet_reset_qmi_pt(port);
+				synchronize_rcu();
 				kfree(qmi);
 			}
 
