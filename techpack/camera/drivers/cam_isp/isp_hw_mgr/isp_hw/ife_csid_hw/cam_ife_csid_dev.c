@@ -18,7 +18,7 @@
 static struct cam_hw_intf *cam_ife_csid_hw_list[CAM_IFE_CSID_HW_NUM_MAX] = {
 	0, 0, 0, 0};
 
-static char csid_dev_name[8];
+/* COS17_R10_W3A_CAM_IFE_CSID_DEV_FIX */
 
 static int cam_ife_csid_component_bind(struct device *dev,
 	struct device *master_dev, void *data)
@@ -105,10 +105,14 @@ static int cam_ife_csid_component_bind(struct device *dev,
 		csid_hw_intf->hw_idx);
 
 
-	if (csid_hw_intf->hw_idx < CAM_IFE_CSID_HW_NUM_MAX)
+	if (csid_hw_intf->hw_idx < CAM_IFE_CSID_HW_NUM_MAX) {
 		cam_ife_csid_hw_list[csid_hw_intf->hw_idx] = csid_hw_intf;
-	else
+	} else {
+		platform_set_drvdata(pdev, NULL);
+		cam_ife_csid_hw_deinit(csid_dev);
+		rc = -EINVAL;
 		goto free_dev;
+	}
 
 	return 0;
 
@@ -131,11 +135,15 @@ static void cam_ife_csid_component_unbind(struct device *dev,
 	struct platform_device *pdev = to_platform_device(dev);
 
 	csid_dev = (struct cam_ife_csid_hw *)platform_get_drvdata(pdev);
+	if (!csid_dev)
+		return;
 	csid_hw_intf = csid_dev->hw_intf;
 	csid_hw_info = csid_dev->hw_info;
+	if (csid_hw_intf && csid_hw_intf->hw_idx < CAM_IFE_CSID_HW_NUM_MAX)
+		cam_ife_csid_hw_list[csid_hw_intf->hw_idx] = NULL;
 
 	CAM_DBG(CAM_ISP, "CSID:%d component unbind",
-		csid_dev->hw_intf->hw_idx);
+		csid_hw_intf ? csid_hw_intf->hw_idx : -1);
 
 	cam_ife_csid_hw_deinit(csid_dev);
 
@@ -178,6 +186,9 @@ int cam_ife_csid_hw_init(struct cam_hw_intf **ife_csid_hw,
 	uint32_t hw_idx)
 {
 	int rc = 0;
+
+	if (!ife_csid_hw || hw_idx >= CAM_IFE_CSID_HW_NUM_MAX)
+		return -EINVAL;
 
 	if (cam_ife_csid_hw_list[hw_idx]) {
 		*ife_csid_hw = cam_ife_csid_hw_list[hw_idx];
