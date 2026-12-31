@@ -451,7 +451,7 @@ void wifi_pos_set_current_dwell_time_min(struct wlan_objmgr_psoc *psoc,
 	}
 
 	qdf_spin_lock_bh(&wifi_pos_psoc->wifi_pos_lock);
-	wifi_pos_psoc->current_dwell_time_max = val;
+	wifi_pos_psoc->current_dwell_time_min = val; /* COS17_R3_WIFI_POS_DWELL_MIN_FIX */
 	qdf_spin_unlock_bh(&wifi_pos_psoc->wifi_pos_lock);
 }
 
