@@ -41,8 +41,14 @@ void pmo_set_wow_event_bitmap(WOW_WAKE_EVENT_TYPE event,
 			PMO_WOW_MAX_EVENT_BM_LEN);
 		return;
 	}
+	/* COS17_R7_W5_PMO_WOW_FIX */
 	pmo_get_event_bitmap_idx(event, wow_bitmap_size, &bit_idx, &idx);
-	bitmask[idx] |= 1 << bit_idx;
+	if (idx >= wow_bitmap_size || bit_idx >= 32) {
+		pmo_err("Invalid wow bitmap idx %u bit_idx %u (size %u)",
+			idx, bit_idx, wow_bitmap_size);
+		return;
+	}
+	bitmask[idx] |= 1U << bit_idx;
 }
 
 QDF_STATUS pmo_core_del_wow_pattern(struct wlan_objmgr_vdev *vdev)
@@ -81,6 +87,11 @@ QDF_STATUS pmo_core_add_wow_user_pattern(struct wlan_objmgr_vdev *vdev,
 	uint8_t bit_to_check, pos;
 	uint8_t new_mask[PMO_WOWL_BCAST_PATTERN_MAX_SIZE];
 	struct pmo_vdev_priv_obj *vdev_ctx;
+
+	if (!ptrn || ptrn->pattern_size > PMO_WOWL_BCAST_PATTERN_MAX_SIZE) {
+		pmo_err("Invalid wow user pattern");
+		return QDF_STATUS_E_INVAL;
+	}
 
 	status = pmo_vdev_get_ref(vdev);
 	if (QDF_IS_STATUS_ERROR(status))
