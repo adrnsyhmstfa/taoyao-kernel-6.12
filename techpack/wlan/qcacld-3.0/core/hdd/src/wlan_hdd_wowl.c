@@ -42,6 +42,17 @@ static bool g_hdd_wowl_ptrns_debugfs[WLAN_UMAC_PSOC_MAX_VDEVS][WOWL_MAX_PTRNS_AL
 
 static uint8_t g_hdd_wowl_ptrns_count;
 
+static bool hdd_wowl_parse_hex_byte(const char *s, uint8_t *out)
+{
+	int hi = hex_to_bin(s[0]);
+	int lo = hex_to_bin(s[1]);
+
+	if (hi < 0 || lo < 0)
+		return false;
+	*out = (uint8_t)((hi << 4) | lo);
+	return true;
+}
+
 static inline int find_ptrn_len(const char *ptrn)
 {
 	int len = 0;
