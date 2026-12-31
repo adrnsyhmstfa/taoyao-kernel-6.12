@@ -650,8 +650,9 @@ int rndis_ipa_init(struct ipa_usb_init_params *params)
 	}
 	RNDIS_IPA_DEBUG("Device Ethernet address set %pM\n", net->dev_addr);
 
-	if (ipa_is_vlan_mode(IPA_VLAN_IF_RNDIS,
-		&rndis_ipa_ctx->is_vlan_mode)) {
+	result = ipa_is_vlan_mode(IPA_VLAN_IF_RNDIS, /* COS17_R4_RNDIS_IPA_FIX */
+		&rndis_ipa_ctx->is_vlan_mode);
+	if (result) {
 		RNDIS_IPA_ERROR_RL("couldn't acquire vlan mode, is ipa ready?\n");
 		goto fail_get_vlan_mode;
 	}
@@ -903,7 +904,8 @@ int rndis_ipa_pipe_connect_notify(
 	if (next_state == RNDIS_IPA_INVALID) {
 		spin_unlock_irqrestore(&rndis_ipa_ctx->state_lock, flags);
 		RNDIS_IPA_ERROR_RL("use init()/disconnect() before connect()\n");
-		return -EPERM;
+		result = -EPERM;
+		goto fail;
 	}
 	rndis_ipa_ctx->state = next_state;
 	spin_unlock_irqrestore(&rndis_ipa_ctx->state_lock, flags);
@@ -1023,7 +1025,7 @@ static netdev_tx_t rndis_ipa_start_xmit(struct sk_buff *skb,
 
 	if (unlikely(netif_queue_stopped(net))) {
 		RNDIS_IPA_ERROR_RL("interface queue is stopped\n");
-		goto out;
+		goto fail_pm_activate;
 	}
 
 	if (unlikely(rndis_ipa_ctx->tx_dump_enable))
@@ -1145,7 +1147,7 @@ static void rndis_ipa_tx_complete_notify(
 
 	ret = 0;
 	NULL_CHECK_RETVAL(private);
-	if (ret)
+	if (ret || !skb)
 		return;
 
 	trace_rndis_status_rcvd(skb->protocol);
@@ -1251,7 +1253,11 @@ static void rndis_ipa_packet_receive_notify(
 {
 	struct sk_buff *skb = (struct sk_buff *)data;
 	struct rndis_ipa_dev *rndis_ipa_ctx = private;
-	unsigned int packet_len = skb->len;
+	unsigned int packet_len;
+
+	if (unlikely(!skb))
+		return;
+	packet_len = skb->len;
 
 	RNDIS_IPA_DEBUG
 		("packet Rx, len=%d\n",
@@ -1282,8 +1288,15 @@ static void rndis_ipa_packet_receive_notify(
 		return;
 	}
 
-	if (!rndis_ipa_ctx->deaggregation_enable)
+	if (!rndis_ipa_ctx->deaggregation_enable) {
+		if (unlikely(skb->len < sizeof(struct rndis_pkt_hdr))) {
+			RNDIS_IPA_ERROR_RL("short RX skb len %u\n", skb->len);
+			rndis_ipa_ctx->rx_dropped++;
+			dev_kfree_skb_any(skb);
+			return;
+		}
 		skb_pull(skb, sizeof(struct rndis_pkt_hdr));
+	}
 
 	skb->dev = rndis_ipa_ctx->net;
 	skb->protocol = eth_type_trans(skb, rndis_ipa_ctx->net);
@@ -1537,12 +1550,10 @@ void rndis_ipa_cleanup(void *private)
 	spin_lock_irqsave(&rndis_ipa_ctx->state_lock, flags);
 	next_state = rndis_ipa_next_state(rndis_ipa_ctx->state,
 					  RNDIS_IPA_CLEANUP);
-	if (next_state == RNDIS_IPA_INVALID) {
-		spin_unlock_irqrestore(&rndis_ipa_ctx->state_lock, flags);
+	if (next_state == RNDIS_IPA_INVALID)
 		RNDIS_IPA_ERROR_RL("use disconnect()before clean()\n");
-		return;
-	}
-	rndis_ipa_ctx->state = next_state;
+	else
+		rndis_ipa_ctx->state = next_state;
 	spin_unlock_irqrestore(&rndis_ipa_ctx->state_lock, flags);
 	free_netdev(rndis_ipa_ctx->net);
 	pr_info("RNDIS_IPA NetDev was cleaned\n");
@@ -2037,7 +2048,8 @@ static struct sk_buff *rndis_encapsulate_skb(struct sk_buff *skb,
 
 		if (!new_skb) {
 			RNDIS_IPA_ERROR_RL("no memory for skb expand\n");
-			return skb;
+			dev_kfree_skb_any(skb);
+			return NULL;
 		}
 		RNDIS_IPA_DEBUG("skb expanded. old %pK new %pK\n",
 			skb, new_skb);
@@ -2173,7 +2185,8 @@ static int rndis_ipa_ep_registers_cfg(
 	RNDIS_IPA_DEBUG("IPA<-USB end-point configured\n");
 
 	ipa_to_usb_ep_cfg.aggr.aggr_byte_limit =
-		(max_xfer_size_bytes_to_host - mtu) / 1024;
+		(max_xfer_size_bytes_to_host > mtu) ?
+		(max_xfer_size_bytes_to_host - mtu) / 1024 : 0;
 
 	if (ipa_to_usb_ep_cfg.aggr.aggr_byte_limit == 0) {
 		ipa_to_usb_ep_cfg.aggr.aggr_time_limit = 0;
@@ -2364,7 +2377,8 @@ static void rndis_ipa_debugfs_init(struct rndis_ipa_dev *rndis_ipa_ctx)
 		return;
 
 	rndis_ipa_ctx->directory = debugfs_create_dir(DEBUGFS_DIR_NAME, NULL);
-	if (!rndis_ipa_ctx->directory) {
+	if (IS_ERR_OR_NULL(rndis_ipa_ctx->directory)) {
+		rndis_ipa_ctx->directory = NULL;
 		RNDIS_IPA_ERROR("could not create debugfs directory entry\n");
 		goto fail_directory;
 	}
@@ -2415,9 +2429,9 @@ static void rndis_ipa_debugfs_init(struct rndis_ipa_dev *rndis_ipa_ctx)
 	aggr_directory = debugfs_create_dir
 		(DEBUGFS_AGGR_DIR_NAME,
 		rndis_ipa_ctx->directory);
-	if (!aggr_directory) {
+	if (IS_ERR_OR_NULL(aggr_directory)) {
 		RNDIS_IPA_ERROR("could not create debugfs aggr entry\n");
-		goto fail_directory;
+		goto fail_file;
 	}
 
 	file = debugfs_create_file
@@ -2522,11 +2536,11 @@ static ssize_t rndis_ipa_debugfs_aggr_write
 	struct rndis_ipa_dev *rndis_ipa_ctx = NULL;
 	int result;
 
-	if (file == NULL)
+	if (file == NULL || file->private_data == NULL)
 		return -EFAULT;
 	rndis_ipa_ctx = file->private_data;
 
-	result = ipa3_cfg_ep(rndis_ipa_ctx->usb_to_ipa_hdl, &ipa_to_usb_ep_cfg);
+	result = ipa3_cfg_ep(rndis_ipa_ctx->ipa_to_usb_hdl, &ipa_to_usb_ep_cfg);
 	if (result) {
 		pr_err("failed to re-configure USB to IPA point\n");
 		return result;
