@@ -108,8 +108,12 @@ struct cam_irq_controller {
 
 int cam_irq_controller_deinit(void **irq_controller)
 {
-	struct cam_irq_controller *controller = *irq_controller;
+	struct cam_irq_controller *controller; /* COS17_R10_W3A_CAM_IRQ_CTRL_FIX */
 	struct cam_irq_evt_handler *evt_handler = NULL;
+
+	if (!irq_controller || !*irq_controller)
+		return -EINVAL;
+	controller = *irq_controller;
 
 	while (!list_empty(&controller->evt_handler_list_head)) {
 		evt_handler = list_first_entry(
@@ -137,10 +141,13 @@ int cam_irq_controller_init(const char       *name,
 	struct cam_irq_controller *controller = NULL;
 	int i, rc = 0;
 
+	if (!irq_controller)
+		return -EINVAL;
+
 	*irq_controller = NULL;
 
-	if (!register_info->num_registers || !register_info->irq_reg_set ||
-		!name || !mem_base) {
+	if (!register_info || !register_info->num_registers ||
+		!register_info->irq_reg_set || !name || !mem_base) {
 		CAM_ERR(CAM_IRQ_CTRL, "Invalid parameters");
 		rc = -EINVAL;
 		return rc;
@@ -152,7 +159,7 @@ int cam_irq_controller_init(const char       *name,
 		return -ENOMEM;
 	}
 
-	controller->irq_register_arr = kzalloc(register_info->num_registers *
+	controller->irq_register_arr = kcalloc(register_info->num_registers,
 		sizeof(struct cam_irq_register_obj), GFP_KERNEL);
 	if (!controller->irq_register_arr) {
 		CAM_DBG(CAM_IRQ_CTRL, "Failed to allocate IRQ register Arr");
@@ -160,7 +167,7 @@ int cam_irq_controller_init(const char       *name,
 		goto reg_alloc_error;
 	}
 
-	controller->irq_status_arr = kzalloc(register_info->num_registers *
+	controller->irq_status_arr = kcalloc(register_info->num_registers,
 		sizeof(uint32_t), GFP_KERNEL);
 	if (!controller->irq_status_arr) {
 		CAM_DBG(CAM_IRQ_CTRL, "Failed to allocate IRQ status Arr");
@@ -169,7 +176,7 @@ int cam_irq_controller_init(const char       *name,
 	}
 
 	controller->th_payload.evt_status_arr =
-		kzalloc(register_info->num_registers * sizeof(uint32_t),
+		kcalloc(register_info->num_registers, sizeof(uint32_t),
 		GFP_KERNEL);
 	if (!controller->th_payload.evt_status_arr) {
 		CAM_DBG(CAM_IRQ_CTRL,
@@ -294,8 +301,8 @@ int cam_irq_controller_subscribe_irq(void *irq_controller,
 		return -ENOMEM;
 	}
 
-	evt_handler->evt_bit_mask_arr = kzalloc(sizeof(uint32_t) *
-		controller->num_registers, GFP_KERNEL);
+	evt_handler->evt_bit_mask_arr = kcalloc(controller->num_registers,
+		sizeof(uint32_t), GFP_KERNEL);
 	if (!evt_handler->evt_bit_mask_arr) {
 		CAM_DBG(CAM_IRQ_CTRL, "Error allocating hlist_node");
 		rc = -ENOMEM;
@@ -313,18 +320,17 @@ int cam_irq_controller_subscribe_irq(void *irq_controller,
 	evt_handler->top_half_handler         = top_half_handler;
 	evt_handler->bottom_half_handler      = bottom_half_handler;
 	evt_handler->bottom_half              = bottom_half;
-	evt_handler->index                    = controller->hdl_idx++;
-
 	if (irq_bh_api)
 		evt_handler->irq_bh_api       = *irq_bh_api;
-
-	/* Avoid rollover to negative values */
-	if (controller->hdl_idx > 0x3FFFFFFF)
-		controller->hdl_idx = 1;
 
 	need_lock = !in_irq();
 	if (need_lock)
 		spin_lock_irqsave(&controller->lock, flags);
+	rc = controller->hdl_idx++;
+	evt_handler->index = rc;
+	/* Avoid rollover to negative values */
+	if (controller->hdl_idx > 0x3FFFFFFF)
+		controller->hdl_idx = 1;
 	for (i = 0; i < controller->num_registers; i++) {
 		controller->irq_register_arr[i].top_half_enable_mask[priority]
 			|= evt_bit_mask_arr[i];
@@ -348,7 +354,7 @@ int cam_irq_controller_subscribe_irq(void *irq_controller,
 	if (need_lock)
 		spin_unlock_irqrestore(&controller->lock, flags);
 
-	return evt_handler->index;
+	return rc;
 
 free_evt_handler:
 	kfree(evt_handler);
@@ -499,6 +505,9 @@ int cam_irq_controller_unsubscribe_irq(void *irq_controller,
 	int                         rc = -EINVAL;
 	bool                        need_lock;
 
+	if (!controller)
+		return rc;
+
 	need_lock = !in_irq();
 	if (need_lock)
 		spin_lock_irqsave(&controller->lock, flags);
@@ -587,6 +596,7 @@ static void cam_irq_controller_th_processing(
 	bool                            is_irq_match;
 	int                             rc = -EINVAL;
 	int                             i;
+	struct cam_irq_evt_handler     *evt_handler_temp = NULL;
 	void                           *bh_cmd = NULL;
 	struct cam_irq_bh_api          *irq_bh_api = NULL;
 
@@ -595,7 +605,9 @@ static void cam_irq_controller_th_processing(
 	if (list_empty(th_list_head))
 		return;
 
-	list_for_each_entry(evt_handler, th_list_head, th_list_node) {
+	list_for_each_entry_safe(evt_handler, evt_handler_temp,
+		th_list_head, th_list_node) {
+		rc = 0;
 		is_irq_match = cam_irq_controller_match_bit_mask(controller,
 			evt_handler);
 
