@@ -45,8 +45,9 @@ target_if_tdls_event_handler(ol_scn_t scn, uint8_t *data, uint32_t datalen)
 {
 	struct wlan_objmgr_psoc *psoc;
 	struct wmi_unified *wmi_handle;
+	/* COS17_R7_W5_TARGET_IF_TDLS_FIX */
 	struct wlan_lmac_if_tdls_rx_ops *tdls_rx_ops;
-	struct tdls_event_info info;
+	struct tdls_event_info info = {0};
 	QDF_STATUS status;
 
 	if (!scn || !data) {
@@ -89,6 +90,11 @@ target_if_tdls_update_fw_state(struct wlan_objmgr_psoc *psoc,
 	QDF_STATUS status;
 	enum wmi_tdls_state tdls_state;
 	struct wmi_unified *wmi_handle;
+
+	if (!param) {
+		target_if_err("param is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
 
 	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
 	if (!wmi_handle) {
@@ -164,6 +170,11 @@ QDF_STATUS
 target_if_tdls_register_tx_ops(struct wlan_lmac_if_tx_ops *tx_ops)
 {
 	struct wlan_lmac_if_tdls_tx_ops *tdls_txops;
+
+	if (!tx_ops) {
+		target_if_err("tx_ops is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
 
 	tdls_txops = &tx_ops->tdls_tx_ops;
 
