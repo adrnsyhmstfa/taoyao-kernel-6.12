@@ -421,10 +421,11 @@ QDF_STATUS lim_init_mlm(struct mac_context *mac)
 	lim_init_pre_auth_list(mac);
 
 	/* Create timers used by LIM */
+	/* COS17_R7_W3_LIM_UTILS_FIX */
 	retVal = lim_create_timers(mac);
 	if (retVal != TX_SUCCESS) {
 		pe_err("lim_create_timers Failed");
-		return QDF_STATUS_SUCCESS;
+		return QDF_STATUS_E_FAILURE;
 	}
 
 	mac->lim.gLimTimersCreated = 1;
@@ -4457,7 +4458,7 @@ tSirNwType lim_get_nw_type(struct mac_context *mac, uint32_t chan_freq, uint32_t
 
 uint32_t lim_get_channel_from_beacon(struct mac_context *mac, tpSchBeaconStruct pBeacon)
 {
-	uint8_t chan_freq = 0;
+	uint32_t chan_freq = 0;
 
 	if (pBeacon->he_op.oper_info_6g_present)
 		chan_freq = wlan_reg_chan_band_to_freq(mac->pdev,
@@ -6412,7 +6413,8 @@ QDF_STATUS lim_send_ext_cap_ie(struct mac_context *mac_ctx,
 
 	if (merge && extra_extcap && extra_extcap->num_bytes > 0) {
 		if (extra_extcap->num_bytes > ext_cap_data.num_bytes)
-			num_bytes = extra_extcap->num_bytes;
+			num_bytes = QDF_MIN((size_t)extra_extcap->num_bytes,
+					    sizeof(ext_cap_data.bytes));
 		lim_merge_extcap_struct(&ext_cap_data, extra_extcap, true);
 	}
 
@@ -10294,8 +10296,8 @@ bool lim_check_if_vendor_oui_match(struct mac_context *mac_ctx,
 	uint8_t *ptr = ie;
 	uint8_t elem_id;
 
-	if (!ie || 0 == ie_len) {
-		pe_err("IE Null or ie len zero %d", ie_len);
+	if (!ie || !oui || ie_len < (uint16_t)oui_len + 2) {
+		pe_err("IE/OUI Null or ie_len %d < %d", ie_len, oui_len + 2);
 		return false;
 	}
 
