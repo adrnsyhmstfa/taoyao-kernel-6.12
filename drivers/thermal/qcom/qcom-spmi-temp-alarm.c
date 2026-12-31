@@ -243,16 +243,13 @@ static int qpnp_tm_update_critical_trip_temp(struct qpnp_tm_chip *chip,
 {
 	long stage2_threshold_min;
 	long stage2_threshold_max;
-	bool disable_s2_shutdown = false;
-	bool require_s2_shutdown = false;
+	bool disable_stage2_shutdown = false;
 	u8 reg;
 
 	if (!chip->temp_map)
 		return -EINVAL;
 	stage2_threshold_min = (*chip->temp_map)[THRESH_MIN][1];
-	long stage2_threshold_max = (*chip->temp_map)[THRESH_MAX][1];
-	bool disable_stage2_shutdown = false;
-	u8 reg;
+	stage2_threshold_max = (*chip->temp_map)[THRESH_MAX][1];
 
 	WARN_ON(!mutex_is_locked(&chip->lock));
 
