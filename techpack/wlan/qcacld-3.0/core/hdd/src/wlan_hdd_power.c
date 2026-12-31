@@ -2264,8 +2264,9 @@ QDF_STATUS hdd_wlan_re_init(void)
 	struct hdd_context *hdd_ctx = NULL;
 	struct hdd_adapter *adapter;
 	int ret;
+	/* COS17_R7_W1_HDD_POWER_FIX */
 	bool bug_on_reinit_failure = CFG_BUG_ON_REINIT_FAILURE_DEFAULT;
-	bool value;
+	bool value = false;
 
 	hdd_prevent_suspend(WIFI_POWER_EVENT_WAKELOCK_DRIVER_REINIT);
 
@@ -3236,8 +3237,8 @@ static int __wlan_hdd_cfg80211_set_txpower(struct wiphy *wiphy,
 		return -EINVAL;
 	}
 
-	if (!wdev) {
-		hdd_err("wdev is null, set tx power failed");
+	if (!wdev || !wdev->netdev) {
+		hdd_err("wdev or netdev is null, set tx power failed");
 		return -EIO;
 	}
 
@@ -3401,6 +3402,9 @@ static void hdd_get_ani_level_cb(struct wmi_host_ani_level_event *ani,
 
 	/* propagate response back to requesting thread */
 	priv = osif_request_priv(request);
+	if (!ani || !min_recv_freqs)
+		goto complete;
+
 	priv->ani = qdf_mem_malloc(min_recv_freqs *
 				   sizeof(struct wmi_host_ani_level_event));
 	if (!priv->ani)
@@ -3475,9 +3479,13 @@ QDF_STATUS wlan_hdd_get_ani_level(struct hdd_adapter *adapter,
 	}
 
 	priv = osif_request_priv(request);
+	if (!priv->ani || !priv->num_freq) {
+		status = QDF_STATUS_E_FAILURE;
+		goto complete;
+	}
 
 	qdf_mem_copy(ani, priv->ani, sizeof(struct wmi_host_ani_level_event) *
-		     priv->num_freq);
+		     QDF_MIN(priv->num_freq, num_freqs));
 
 complete:
 	/*
