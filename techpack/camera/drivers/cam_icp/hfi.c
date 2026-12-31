@@ -88,18 +88,22 @@ static void hfi_queue_dump(uint32_t *dwords, int count)
 			rows * 4, dwords[0], dwords[1], dwords[2]);
 }
 
-void cam_hfi_queue_dump(void)
+void cam_hfi_queue_dump(void) /* COS17_R10_W4_HFI_FIX */
 {
-	struct hfi_mem_info *hfi_mem = &g_hfi->map;
+	struct hfi_mem_info *hfi_mem;
 	struct hfi_qtbl *qtbl;
 	struct hfi_q_hdr *q_hdr;
 	uint32_t *dwords;
 	int num_dwords;
 
-	if (!hfi_mem) {
+	mutex_lock(&hfi_cmd_q_mutex);
+	mutex_lock(&hfi_msg_q_mutex);
+	if (!g_hfi || !g_hfi->map.qtbl.kva ||
+		!g_hfi->map.cmd_q.kva || !g_hfi->map.msg_q.kva) {
 		CAM_ERR(CAM_HFI, "hfi mem info NULL... unable to dump queues");
-		return;
+		goto out;
 	}
+	hfi_mem = &g_hfi->map;
 
 	qtbl = (struct hfi_qtbl *)hfi_mem->qtbl.kva;
 	CAM_DBG(CAM_HFI,
@@ -134,11 +138,15 @@ void cam_hfi_queue_dump(void)
 	num_dwords = ICP_MSG_Q_SIZE_IN_BYTES >> BYTE_WORD_SHIFT;
 
 	hfi_queue_dump(dwords, num_dwords);
+out:
+	mutex_unlock(&hfi_msg_q_mutex);
+	mutex_unlock(&hfi_cmd_q_mutex);
 }
 
 int hfi_write_cmd(void *cmd_ptr)
 {
-	uint32_t size_in_words, empty_space, new_write_idx, read_idx, temp;
+	uint32_t size_in_words, empty_space, new_write_idx, read_idx;
+	uint32_t write_idx, q_size, max_q_words, temp;
 	uint32_t *write_q, *write_ptr;
 	struct hfi_qtbl *q_tbl;
 	struct hfi_q_hdr *q;
@@ -165,21 +173,31 @@ int hfi_write_cmd(void *cmd_ptr)
 	}
 
 	q_tbl = (struct hfi_qtbl *)g_hfi->map.qtbl.kva;
+	write_q = (uint32_t *)g_hfi->map.cmd_q.kva;
+	if (!q_tbl || !write_q) {
+		rc = -ENODEV;
+		goto err;
+	}
 	q = &q_tbl->q_hdr[Q_CMD];
 
-	write_q = (uint32_t *)g_hfi->map.cmd_q.kva;
-
 	size_in_words = (*(uint32_t *)cmd_ptr) >> BYTE_WORD_SHIFT;
-	if (!size_in_words) {
-		CAM_DBG(CAM_HFI, "failed");
-		rc = -EINVAL;
+	max_q_words = ICP_CMD_Q_SIZE_IN_BYTES >> BYTE_WORD_SHIFT;
+	q_size = READ_ONCE(q->qhdr_q_size);
+	read_idx = READ_ONCE(q->qhdr_read_idx);
+	write_idx = q->qhdr_write_idx;
+	if (!size_in_words || size_in_words >= max_q_words ||
+		!q_size || q_size > max_q_words ||
+		read_idx >= q_size || write_idx >= q_size) {
+		CAM_ERR(CAM_HFI,
+			"invalid cmd q state: sz=%u q_size=%u r=%u w=%u",
+			size_in_words, q_size, read_idx, write_idx);
+		rc = -EIO;
 		goto err;
 	}
 
-	read_idx = q->qhdr_read_idx;
-	empty_space = (q->qhdr_write_idx >= read_idx) ?
-		(q->qhdr_q_size - (q->qhdr_write_idx - read_idx)) :
-		(read_idx - q->qhdr_write_idx);
+	empty_space = (write_idx >= read_idx) ?
+		(q_size - (write_idx - read_idx)) :
+		(read_idx - write_idx);
 	if (empty_space <= size_in_words) {
 		CAM_ERR(CAM_HFI, "failed: empty space %u, size_in_words %u",
 			empty_space, size_in_words);
@@ -187,14 +205,14 @@ int hfi_write_cmd(void *cmd_ptr)
 		goto err;
 	}
 
-	new_write_idx = q->qhdr_write_idx + size_in_words;
-	write_ptr = (uint32_t *)(write_q + q->qhdr_write_idx);
+	new_write_idx = write_idx + size_in_words;
+	write_ptr = (uint32_t *)(write_q + write_idx);
 
-	if (new_write_idx < q->qhdr_q_size) {
+	if (new_write_idx < q_size) {
 		memcpy(write_ptr, (uint8_t *)cmd_ptr,
 			size_in_words << BYTE_WORD_SHIFT);
 	} else {
-		new_write_idx -= q->qhdr_q_size;
+		new_write_idx -= q_size;
 		temp = (size_in_words - new_write_idx) << BYTE_WORD_SHIFT;
 		memcpy(write_ptr, (uint8_t *)cmd_ptr, temp);
 		memcpy(write_q, (uint8_t *)cmd_ptr + temp,
@@ -225,12 +243,13 @@ int hfi_read_message(uint32_t *pmsg, uint8_t q_id,
 {
 	struct hfi_qtbl *q_tbl_ptr;
 	struct hfi_q_hdr *q;
-	uint32_t new_read_idx, size_in_words, word_diff, temp;
-	uint32_t *read_q, *read_ptr, *write_ptr;
+	uint32_t new_read_idx, size_in_words, temp;
+	uint32_t q_size, read_idx, write_idx, max_q_words;
+	uint32_t *read_q, *read_ptr;
 	uint32_t size_upper_bound = 0;
 	int rc = 0;
 
-	if (!pmsg) {
+	if (!pmsg || !words_read) {
 		CAM_ERR(CAM_HFI, "Invalid msg");
 		return -EINVAL;
 	}
@@ -256,53 +275,65 @@ int hfi_read_message(uint32_t *pmsg, uint8_t q_id,
 	}
 
 	q_tbl_ptr = (struct hfi_qtbl *)g_hfi->map.qtbl.kva;
+	if (!q_tbl_ptr) {
+		rc = -ENODEV;
+		goto err;
+	}
 	q = &q_tbl_ptr->q_hdr[q_id];
 
-	if (q->qhdr_read_idx == q->qhdr_write_idx) {
-		CAM_DBG(CAM_HFI, "Q not ready, state:%u, r idx:%u, w idx:%u",
-			g_hfi->hfi_state, q->qhdr_read_idx, q->qhdr_write_idx);
+	if (q_id == Q_MSG) {
+		read_q = (uint32_t *)g_hfi->map.msg_q.kva;
+		max_q_words = ICP_MSG_Q_SIZE_IN_BYTES >> BYTE_WORD_SHIFT;
+		size_upper_bound = ICP_HFI_MAX_PKT_SIZE_MSGQ_IN_WORDS;
+	} else {
+		read_q = (uint32_t *)g_hfi->map.dbg_q.kva;
+		max_q_words = ICP_DBG_Q_SIZE_IN_BYTES >> BYTE_WORD_SHIFT;
+		size_upper_bound = ICP_HFI_MAX_PKT_SIZE_IN_WORDS;
+	}
+	if (!read_q) {
+		rc = -ENODEV;
+		goto err;
+	}
+
+	q_size = READ_ONCE(q->qhdr_q_size);
+	read_idx = q->qhdr_read_idx;
+	write_idx = READ_ONCE(q->qhdr_write_idx);
+	if (!q_size || q_size > max_q_words ||
+		read_idx >= q_size || write_idx >= q_size) {
+		CAM_ERR(CAM_HFI,
+			"invalid q%u hdr: q_size=%u r=%u w=%u",
+			q_id, q_size, read_idx, write_idx);
 		rc = -EIO;
 		goto err;
 	}
 
-	if (q_id == Q_MSG) {
-		read_q = (uint32_t *)g_hfi->map.msg_q.kva;
-		size_upper_bound = ICP_HFI_MAX_PKT_SIZE_MSGQ_IN_WORDS;
-	} else {
-		read_q = (uint32_t *)g_hfi->map.dbg_q.kva;
-		size_upper_bound = ICP_HFI_MAX_PKT_SIZE_IN_WORDS;
+	if (read_idx == write_idx) {
+		CAM_DBG(CAM_HFI, "Q not ready, state:%u, r idx:%u, w idx:%u",
+			g_hfi->hfi_state, read_idx, write_idx);
+		rc = -EIO;
+		goto err;
 	}
 
-	read_ptr = (uint32_t *)(read_q + q->qhdr_read_idx);
-	write_ptr = (uint32_t *)(read_q + q->qhdr_write_idx);
-
-	if (write_ptr > read_ptr)
-		size_in_words = write_ptr - read_ptr;
-	else {
-		word_diff = read_ptr - write_ptr;
-		if (q_id == Q_MSG)
-			size_in_words = (ICP_MSG_Q_SIZE_IN_BYTES >>
-			BYTE_WORD_SHIFT) - word_diff;
-		else
-			size_in_words = (ICP_DBG_Q_SIZE_IN_BYTES >>
-			BYTE_WORD_SHIFT) - word_diff;
-	}
+	size_in_words = (write_idx > read_idx) ?
+		(write_idx - read_idx) :
+		(q_size - (read_idx - write_idx));
 
 	if ((size_in_words == 0) ||
 		(size_in_words > size_upper_bound)) {
 		CAM_ERR(CAM_HFI, "invalid HFI message packet size - 0x%08x",
 			size_in_words << BYTE_WORD_SHIFT);
-		q->qhdr_read_idx = q->qhdr_write_idx;
+		q->qhdr_read_idx = write_idx;
 		rc = -EIO;
 		goto err;
 	}
 
-	new_read_idx = q->qhdr_read_idx + size_in_words;
+	read_ptr = (uint32_t *)(read_q + read_idx);
+	new_read_idx = read_idx + size_in_words;
 
-	if (new_read_idx < q->qhdr_q_size) {
+	if (new_read_idx < q_size) {
 		memcpy(pmsg, read_ptr, size_in_words << BYTE_WORD_SHIFT);
 	} else {
-		new_read_idx -= q->qhdr_q_size;
+		new_read_idx -= q_size;
 		temp = (size_in_words - new_read_idx) << BYTE_WORD_SHIFT;
 		memcpy(pmsg, read_ptr, temp);
 		memcpy((uint8_t *)pmsg + temp, read_q,
@@ -605,7 +636,13 @@ int cam_hfi_resume(struct hfi_mem_info *hfi_mem)
 {
 	int rc = 0;
 	uint32_t fw_version, status = 0;
-	void __iomem *icp_base = hfi_iface_addr(g_hfi);
+	void __iomem *icp_base;
+
+	if (!g_hfi || !hfi_mem) {
+		CAM_ERR(CAM_HFI, "invalid HFI state or mem info");
+		return -EINVAL;
+	}
+	icp_base = hfi_iface_addr(g_hfi);
 
 	if (!icp_base) {
 		CAM_ERR(CAM_HFI, "invalid HFI interface address");
@@ -669,7 +706,10 @@ int cam_hfi_init(struct hfi_mem_info *hfi_mem, const struct hfi_ops *hfi_ops,
 	struct sfr_buf *sfr_buffer;
 	void __iomem *icp_base;
 
-	if (!hfi_mem || !hfi_ops || !priv) {
+	if (!hfi_mem || !hfi_ops || !priv ||
+		!hfi_mem->qtbl.kva || !hfi_mem->sfr_buf.kva ||
+		!hfi_mem->cmd_q.kva || !hfi_mem->msg_q.kva ||
+		!hfi_mem->dbg_q.kva) {
 		CAM_ERR(CAM_HFI,
 			"invalid arg: hfi_mem=%pK hfi_ops=%pK priv=%pK",
 			hfi_mem, hfi_ops, priv);
@@ -690,7 +730,7 @@ int cam_hfi_init(struct hfi_mem_info *hfi_mem, const struct hfi_ops *hfi_ops,
 	if (g_hfi->hfi_state != HFI_DEINIT) {
 		CAM_ERR(CAM_HFI, "hfi_init: invalid state");
 		rc = -EINVAL;
-		goto regions_fail;
+		goto alloc_fail;
 	}
 
 	memcpy(&g_hfi->map, hfi_mem, sizeof(g_hfi->map));
@@ -854,7 +894,7 @@ int cam_hfi_init(struct hfi_mem_info *hfi_mem, const struct hfi_ops *hfi_ops,
 	fw_version = cam_io_r(icp_base + HFI_REG_FW_VERSION);
 
 	while (retry_cnt < HFI_MAX_POLL_TRY) {
-		readw_poll_timeout((icp_base + HFI_REG_ICP_HOST_INIT_RESPONSE),
+		readl_poll_timeout((icp_base + HFI_REG_ICP_HOST_INIT_RESPONSE),
 			       status, status == ICP_INIT_RESP_SUCCESS,
 			       HFI_POLL_DELAY_US, HFI_POLL_TIMEOUT_US);
 		CAM_DBG(CAM_HFI, "1: status = %u rc = %d", status, rc);
@@ -867,6 +907,7 @@ int cam_hfi_init(struct hfi_mem_info *hfi_mem, const struct hfi_ops *hfi_ops,
 			CAM_ERR(CAM_HFI,
 				"ICP Init Failed. status %u fw version :[%x]",
 				status, fw_version);
+			rc = -EIO;
 			goto regions_fail;
 		}
 		retry_cnt++;
@@ -877,6 +918,7 @@ int cam_hfi_init(struct hfi_mem_info *hfi_mem, const struct hfi_ops *hfi_ops,
 		CAM_ERR(CAM_HFI,
 			"Reached Max retries. status = %u fw version : [%x]",
 				status, fw_version);
+		rc = -ETIMEDOUT;
 		goto regions_fail;
 	}
 
@@ -888,16 +930,16 @@ int cam_hfi_init(struct hfi_mem_info *hfi_mem, const struct hfi_ops *hfi_ops,
 
 	hfi_irq_enable(g_hfi);
 
-	mutex_unlock(&hfi_cmd_q_mutex);
 	mutex_unlock(&hfi_msg_q_mutex);
+	mutex_unlock(&hfi_cmd_q_mutex);
 
 	return rc;
 regions_fail:
 	kfree(g_hfi);
 	g_hfi = NULL;
 alloc_fail:
-	mutex_unlock(&hfi_cmd_q_mutex);
 	mutex_unlock(&hfi_msg_q_mutex);
+	mutex_unlock(&hfi_cmd_q_mutex);
 	return rc;
 }
 
@@ -918,6 +960,6 @@ void cam_hfi_deinit(void)
 	g_hfi = NULL;
 
 err:
-	mutex_unlock(&hfi_cmd_q_mutex);
 	mutex_unlock(&hfi_msg_q_mutex);
+	mutex_unlock(&hfi_cmd_q_mutex);
 }
