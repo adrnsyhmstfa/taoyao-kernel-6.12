@@ -373,6 +373,12 @@ static void qcom_glink_channel_release(struct kref *ref)
 	idr_destroy(&channel->riids);
 	spin_unlock_irqrestore(&channel->intent_lock, flags);
 
+	/* COS17_R12_W6_GLINK_NATIVE_FIX */
+	if (channel->buf) {
+		kfree(channel->buf->data);
+		kfree(channel->buf);
+		channel->buf = NULL;
+	}
 	kfree(channel->name);
 	kfree(channel);
 }
@@ -469,9 +475,13 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 			 const void *hdr, size_t hlen,
 			 const void *data, size_t dlen, bool wait)
 {
-	unsigned int tlen = hlen + dlen;
+	size_t tlen;
 	unsigned long flags;
 	int ret = 0;
+
+	if (dlen > SIZE_MAX - hlen)
+		return -EINVAL;
+	tlen = hlen + dlen;
 
 	/* Reject packets that are too big */
 	if (tlen >= glink->tx_pipe->length)
@@ -599,10 +609,15 @@ static int qcom_glink_send_open_req(struct qcom_glink *glink,
 		struct glink_msg msg;
 		u8 name[GLINK_NAME_SIZE];
 	} __packed req;
-	int name_len = strlen(channel->name) + 1;
-	int req_len = ALIGN(sizeof(req.msg) + name_len, 8);
+	int name_len;
+	int req_len;
 	int ret;
 	unsigned long flags;
+
+	memset(&req, 0, sizeof(req));
+	name_len = min_t(size_t, strlen(channel->name) + 1,
+			 GLINK_NAME_SIZE);
+	req_len = ALIGN(sizeof(req.msg) + name_len, 8);
 
 	kref_get(&channel->refcount);
 
@@ -1287,7 +1302,8 @@ static int qcom_glink_rx_data(struct qcom_glink *glink, size_t avail, unsigned i
 	chunk_size = le32_to_cpu(hdr.chunk_size);
 	left_size = le32_to_cpu(hdr.left_size);
 
-	if (avail < sizeof(hdr) + chunk_size) {
+	if ((size_t)chunk_size > SIZE_MAX - sizeof(hdr) ||
+	    avail < sizeof(hdr) + (size_t)chunk_size) {
 		dev_dbg(glink->dev, "Payload not yet in fifo\n");
 		return -EAGAIN;
 	}
@@ -1311,7 +1327,14 @@ static int qcom_glink_rx_data(struct qcom_glink *glink, size_t avail, unsigned i
 				return -ENOMEM;
 			}
 
-			intent->data = kmalloc(chunk_size + left_size,
+			if (chunk_size > KMALLOC_MAX_SIZE ||
+			    left_size > KMALLOC_MAX_SIZE - chunk_size) {
+				kfree(intent);
+				qcom_glink_channel_ref_put(channel);
+				return -EINVAL;
+			}
+
+			intent->data = kmalloc((size_t)chunk_size + left_size,
 					       GFP_ATOMIC);
 			if (!intent->data) {
 				kfree(intent);
@@ -1320,7 +1343,7 @@ static int qcom_glink_rx_data(struct qcom_glink *glink, size_t avail, unsigned i
 			}
 
 			intent->id = 0xbabababa;
-			intent->size = chunk_size + left_size;
+			intent->size = (size_t)chunk_size + left_size;
 			intent->offset = 0;
 
 			channel->buf = intent;
@@ -1343,7 +1366,8 @@ static int qcom_glink_rx_data(struct qcom_glink *glink, size_t avail, unsigned i
 		}
 	}
 
-	if (intent->size - intent->offset < chunk_size) {
+	if (intent->offset > intent->size ||
+	    intent->size - intent->offset < chunk_size) {
 		dev_err(glink->dev, "Insufficient space in intent\n");
 
 		/* The packet header lied, drop payload */
@@ -2219,6 +2243,7 @@ static void qcom_glink_rpdev_release(struct device *dev)
 {
 	struct rpmsg_device *rpdev = to_rpmsg_device(dev);
 
+	of_node_put(rpdev->dev.of_node);
 	kfree(rpdev->driver_override);
 	kfree(rpdev);
 }
@@ -2296,6 +2321,8 @@ static int qcom_glink_rx_open(struct qcom_glink *glink, unsigned int rcid,
 		channel->rpdev = rpdev;
 	}
 	CH_INFO(channel, "\n");
+	if (!create_device)
+		kref_put(&channel->refcount, qcom_glink_channel_release);
 
 	return 0;
 
@@ -2307,9 +2334,8 @@ rcid_remove:
 	spin_unlock_irqrestore(&glink->idr_lock, flags);
 free_channel:
 	CH_INFO(channel, "free_channel\n");
-	/* Release the reference, iff we took it */
-	if (create_device)
-		kref_put(&channel->refcount, qcom_glink_channel_release);
+	/* Release the reference we took */
+	kref_put(&channel->refcount, qcom_glink_channel_release);
 
 	return ret;
 }
