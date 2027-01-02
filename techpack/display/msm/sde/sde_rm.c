@@ -1084,8 +1084,10 @@ int sde_rm_init(struct sde_rm *rm)
 	for (i = 0; i < cat->mixer_count; i++) {
 		struct sde_lm_cfg *lm = &cat->mixer[i];
 
+		/* COS17_R8_W2B_SDE_RM_FIX */
 		if (lm->pingpong == PINGPONG_MAX) {
 			SDE_ERROR("mixer %d without pingpong\n", lm->id);
+			rc = -EINVAL;
 			goto fail;
 		}
 
@@ -1443,6 +1445,11 @@ static int _sde_rm_reserve_lms(
 		SDE_DEBUG("invalid number of lm: %d\n", reqs->topology->num_lm);
 		return 0;
 	}
+	if (reqs->topology->num_lm > MAX_BLOCKS) {
+		SDE_ERROR("too many lms requested: %d\n",
+				reqs->topology->num_lm);
+		return -EINVAL;
+	}
 
 	if (RM_RQ_DCWB(reqs))
 		conn_lm_mask = reqs->conn_lm_mask;
@@ -1582,6 +1589,10 @@ static int _sde_rm_reserve_ctls(
 	if (!top->num_ctl) {
 		SDE_DEBUG("invalid number of ctl: %d\n", top->num_ctl);
 		return 0;
+	}
+	if (top->num_ctl > MAX_BLOCKS) {
+		SDE_ERROR("too many ctls requested: %d\n", top->num_ctl);
+		return -EINVAL;
 	}
 
 	memset(&ctls, 0, sizeof(ctls));
@@ -1999,8 +2010,8 @@ static int _sde_rm_reserve_qdss(
 	}
 
 	if (!iter.hw && sde_kms->catalog->qdss_count) {
-		SDE_DEBUG("couldn't reserve qdss for type %d id %d\n",
-						SDE_HW_BLK_QDSS, iter.blk->id);
+		SDE_DEBUG("couldn't reserve qdss for type %d\n",
+						SDE_HW_BLK_QDSS);
 		return -ENAVAIL;
 	}
 
@@ -2811,7 +2822,7 @@ int sde_rm_update_topology(struct sde_rm *rm,
 	struct msm_display_topology top;
 	enum sde_rm_topology_name top_name = SDE_RM_TOPOLOGY_NONE;
 
-	if (!conn_state)
+	if (!rm || !conn_state || !conn_state->connector)
 		return -EINVAL;
 
 	if (topology) {
@@ -2850,7 +2861,8 @@ bool sde_rm_topology_is_group(struct sde_rm *rm,
 
 	cstate = to_sde_crtc_state(state);
 
-	for (i = 0; i < cstate->num_connectors; i++) {
+	for (i = 0; i < cstate->num_connectors &&
+			i < ARRAY_SIZE(cstate->connectors); i++) {
 		conn = cstate->connectors[i];
 		if (!conn) {
 			SDE_DEBUG("invalid connector\n");
@@ -3025,7 +3037,8 @@ static void _sde_rm_commit_rsvp(struct sde_rm *rm, struct sde_rm_rsvp *rsvp,
 	/* Swap next rsvp to be the active */
 	for (type = 0; type < SDE_HW_BLK_MAX; type++) {
 		list_for_each_entry(blk, &rm->hw_blks[type], list) {
-			if (blk->rsvp_nxt && conn_state->best_encoder->base.id
+			if (blk->rsvp_nxt && conn_state->best_encoder &&
+					conn_state->best_encoder->base.id
 					 == blk->rsvp_nxt->enc_id) {
 				blk->rsvp = blk->rsvp_nxt;
 				blk->rsvp_nxt = NULL;
