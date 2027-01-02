@@ -19,8 +19,10 @@
 #include <linux/spinlock.h>
 #include <linux/version.h>
 #include <linux/compat.h>
+#include <linux/jump_label.h>
+#include <linux/random.h>
 
-#define NOMOUNT_BASE_VERSION "23"
+#define NOMOUNT_BASE_VERSION "24"
 #ifdef NOMOUNT_COMMIT_COUNT
     #define NOMOUNT_VERSION ""NOMOUNT_BASE_VERSION" ("NOMOUNT_COMMIT_COUNT")"
 #else
@@ -45,6 +47,9 @@
 #define nm_err(fmt, ...)  pr_debug("NoMount: [ERROR] " fmt, ##__VA_ARGS__)
 
 #define NM_LEAF_HT_BITS 10
+static u32 nm_name_salt __read_mostly;
+static bool nm_block_isolated_uids;
+static DEFINE_STATIC_KEY_FALSE(nm_uid_check_key);
 static struct nm_uid_array __rcu *nm_uids = NULL;
 static DEFINE_HASHTABLE(nm_leaves_ht, NM_LEAF_HT_BITS);
 static DEFINE_MUTEX(nm_mutex);
@@ -104,6 +109,7 @@ struct nm_child_array {
     struct rcu_head rcu;
     int count;
     u16 bucket_slots;
+    u64 bloom[2];
     u32 starts[] __aligned(4);
 };
 
@@ -256,6 +262,26 @@ static __always_inline bool nm_uid_bloom_test(struct nm_uid_array *arr, uid_t ui
     return !!(arr->bloom_mask[(uid >> 6) & (NM_UID_BLOOM_WORDS - 1)] & (1ULL << (uid & 63)));
 }
 
+static __always_inline bool nm_uid_check_live(void)
+{
+    return static_branch_unlikely(&nm_uid_check_key);
+}
+
+static inline void nm_uid_check_arm(void)
+{
+    if (!nm_uid_check_live()) static_branch_enable(&nm_uid_check_key);
+}
+
+static inline bool nm_uid_gate_needed(void)
+{
+    return READ_ONCE(nm_block_isolated_uids) || rcu_access_pointer(nm_uids);
+}
+
+static inline void nm_uid_check_disarm(void)
+{
+    if (nm_uid_check_live() && !nm_uid_gate_needed()) static_branch_disable(&nm_uid_check_key);
+}
+
 static inline int nm_uid_add(uid_t target)
 {
     struct nm_uid_array *old, *new_arr;
@@ -278,6 +304,7 @@ static inline int nm_uid_add(uid_t target)
     new_arr->uids[count] = target;
     nm_uid_bloom_set(new_arr, target);
     rcu_assign_pointer(nm_uids, new_arr);
+    nm_uid_check_arm();
     if (old) kfree_rcu(old, rcu);
     return 0;
 }
@@ -302,6 +329,7 @@ static inline int nm_uid_del(uid_t target)
     }
 
     rcu_assign_pointer(nm_uids, new_arr);
+    if (!new_arr) nm_uid_check_disarm();
     kfree_rcu(old, rcu);
     return 0;
 }
@@ -335,6 +363,14 @@ struct nm_payload {
     u32 data_size;
     char buffer[4068];
 } __attribute__((packed));
+
+struct nm_key_payload {
+    u64 user_addr;
+    u32 total_size;
+    u32 flags;
+} __attribute__((packed));
+
+#define NM_MAX_PAYLOAD (1024U * 1024U)
 
 struct nm_rule_hdr {
     u32 flags;
@@ -412,6 +448,7 @@ struct nm_del_hdr {
 
 static inline void nm_sync_inode_times(struct inode *v_inode, struct inode *r_inode)
 {
+    if (unlikely(!r_inode)) return;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
     v_inode->i_atime_sec = r_inode->i_atime_sec;
     v_inode->i_atime_nsec = r_inode->i_atime_nsec;
@@ -434,7 +471,7 @@ static inline int nm_call_iterate(struct file *file, struct dir_context *ctx, co
 {
     if (fop->iterate_shared)
         return fop->iterate_shared(file, ctx);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+#if defined(NM_HAS_ITERATE)
     else if (fop->iterate)
         return fop->iterate(file, ctx);
 #endif
@@ -456,7 +493,7 @@ static inline struct nm_dir_ops *nm_get_nm_fop(const struct file_operations *fop
     if (unlikely(!fop)) return NULL;
     if (fop->iterate_shared == nm_hijacked_iterate_dir)
         return container_of(fop, struct nm_dir_ops, fake_fop);
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+#if defined(NM_HAS_ITERATE)
     if (fop->iterate == nm_hijacked_iterate_dir)
         return container_of(fop, struct nm_dir_ops, fake_fop);
 #endif
@@ -503,6 +540,29 @@ static inline int nm_call_orig_revalidate(const struct dentry_operations *dops, 
 
 static inline bool nm_inode_is_virtual(struct inode *inode) {
     return inode->i_op == &nm_file_iops || inode->i_op == &nm_dir_iops;
+}
+
+static inline void nm_child_bloom_set(struct nm_child_array *arr, u32 hash)
+{
+    arr->bloom[0] |= 1ULL << (hash & 63);
+    arr->bloom[1] |= 1ULL << ((hash >> 6) & 63);
+}
+
+static inline bool nm_child_bloom_maybe(const struct nm_child_array *arr, u32 hash)
+{
+    if (!arr || !arr->count || arr->count > 128)
+        return true;
+    return ((arr->bloom[0] >> (hash & 63)) & 1ULL) && ((arr->bloom[1] >> ((hash >> 6) & 63)) & 1ULL);
+}
+
+static inline bool nm_is_immutable_fs(struct super_block *sb)
+{
+    unsigned long m = sb->s_magic;
+    return m == SQUASHFS_MAGIC
+#if defined(EROFS_SUPER_MAGIC_V1) && BITS_PER_LONG == 64
+        || m == EROFS_SUPER_MAGIC_V1
+#endif
+        ;
 }
 
 static bool nm_is_pseudo_fs(struct super_block *sb)
