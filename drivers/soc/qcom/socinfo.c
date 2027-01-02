@@ -2094,8 +2094,11 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
 
 	socinfo_populate_sysfs(qs);
 	qs->soc_dev = soc_device_register(&qs->attr);
-	if (IS_ERR(qs->soc_dev))
+	if (IS_ERR(qs->soc_dev)) {
+		qsocinfo = NULL;
+		sku = NULL;
 		return PTR_ERR(qs->soc_dev);
+	}
 
 	socinfo_debugfs_init(qs, info, item_size);
 
