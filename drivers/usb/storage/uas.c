@@ -982,6 +982,12 @@ static int uas_configure_endpoints(struct uas_dev_info *devinfo)
 						    3, MAX_CMNDS, GFP_NOIO);
 		if (devinfo->qdepth < 0)
 			return devinfo->qdepth;
+		if (devinfo->qdepth < 3) { /* COS17_R5_USB_UAS_FIX */
+			if (devinfo->qdepth > 0)
+				usb_free_streams(devinfo->intf, eps + 1, 3,
+						 GFP_NOIO);
+			return -ENODEV;
+		}
 		devinfo->use_streams = 1;
 	}
 
@@ -1277,7 +1283,7 @@ static int __init uas_init(void)
 	rv = usb_register(&uas_driver);
 	if (rv) {
 		destroy_workqueue(workqueue);
-		return -ENOMEM;
+		return rv;
 	}
 
 	return 0;
