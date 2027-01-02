@@ -943,14 +943,14 @@ static void tcpm_debugfs_exit(struct tcpm_port *port)
 {
 	int i;
 
+	debugfs_remove(port->dentry); /* COS17_R5_TCPM_FIX */
+
 	mutex_lock(&port->logbuffer_lock);
 	for (i = 0; i < LOG_BUFFER_ENTRIES; i++) {
 		kfree(port->logbuffer[i]);
 		port->logbuffer[i] = NULL;
 	}
 	mutex_unlock(&port->logbuffer_lock);
-
-	debugfs_remove(port->dentry);
 }
 
 #else
@@ -4525,6 +4525,9 @@ static int tcpm_pd_build_request(struct tcpm_port *port, u32 *rdo)
 		return -EINVAL;
 	}
 
+	if (!mv)
+		return -EINVAL;
+
 	/* Select maximum available current within the sink pdo's limit */
 	if (type == PDO_TYPE_BATT) {
 		mw = min_power(pdo, matching_snk_pdo);
@@ -4614,6 +4617,11 @@ static int tcpm_pd_build_pps_request(struct tcpm_port *port, u32 *rdo)
 	max_ma = port->pps_data.req_max_curr;
 	out_mv = port->pps_data.req_out_volt;
 	op_ma = port->pps_data.req_op_curr;
+
+	if (!out_mv || !max_ma) {
+		tcpm_log(port, "Invalid PPS APDO parameters!");
+		return -EINVAL;
+	}
 
 	flags = RDO_USB_COMM | RDO_NO_SUSPEND;
 
