@@ -644,6 +644,8 @@ static void _sde_connector_install_dither_property(struct drm_device *dev,
 	}
 
 	catalog = sde_kms->catalog;
+	if (!catalog || !catalog->pingpong_count || !catalog->pingpong[0].sblk)
+		return;
 	version = SDE_COLOR_PROCESS_MAJOR(
 			catalog->pingpong[0].sblk->dither.version);
 	snprintf(prop_name, ARRAY_SIZE(prop_name), "%s%d",
@@ -672,7 +674,7 @@ int sde_connector_get_dither_cfg(struct drm_connector *conn,
 	bool is_dirty;
 	u32 *p = (u32 *)cfg;
 
-	if (!conn || !state || !p) {
+	if (!conn || !state || !p || !len) {
 		SDE_ERROR("invalid arguments\n");
 		return -EINVAL;
 	}
@@ -2371,7 +2373,8 @@ int sde_connector_roi_v1_check_roi(struct drm_connector_state *conn_state)
 	if (!mode_info.roi_caps.enabled)
 		return 0;
 
-	if (c_state->rois.num_rects > mode_info.roi_caps.num_roi) {
+	if (c_state->rois.num_rects > mode_info.roi_caps.num_roi ||
+			c_state->rois.num_rects > SDE_MAX_ROI_V1) {
 		SDE_ERROR_CONN(c_conn, "too many rects specified: %d > %d\n",
 				c_state->rois.num_rects,
 				mode_info.roi_caps.num_roi);
@@ -2396,7 +2399,8 @@ int sde_connector_roi_v1_check_roi(struct drm_connector_state *conn_state)
 			return -EINVAL;
 		}
 
-		if (w < align->min_width || w % align->width_pix_align) {
+		if (w < align->min_width ||
+				(align->width_pix_align && w % align->width_pix_align)) {
 			SDE_ERROR_CONN(c_conn,
 					"invalid conn roi width %d min %d align %d\n",
 					w, align->min_width,
@@ -2404,7 +2408,8 @@ int sde_connector_roi_v1_check_roi(struct drm_connector_state *conn_state)
 			return -EINVAL;
 		}
 
-		if (h < align->min_height || h % align->height_pix_align) {
+		if (h < align->min_height ||
+				(align->height_pix_align && h % align->height_pix_align)) {
 			SDE_ERROR_CONN(c_conn,
 					"invalid conn roi height %d min %d align %d\n",
 					h, align->min_height,
@@ -2412,14 +2417,14 @@ int sde_connector_roi_v1_check_roi(struct drm_connector_state *conn_state)
 			return -EINVAL;
 		}
 
-		if (roi_conn->x1 % align->xstart_pix_align) {
+		if (align->xstart_pix_align && roi_conn->x1 % align->xstart_pix_align) {
 			SDE_ERROR_CONN(c_conn,
 					"invalid conn roi x1 %d align %d\n",
 					roi_conn->x1, align->xstart_pix_align);
 			return -EINVAL;
 		}
 
-		if (roi_conn->y1 % align->ystart_pix_align) {
+		if (align->ystart_pix_align && roi_conn->y1 % align->ystart_pix_align) {
 			SDE_ERROR_CONN(c_conn,
 					"invalid conn roi y1 %d align %d\n",
 					roi_conn->y1, align->ystart_pix_align);
@@ -2991,7 +2996,7 @@ static int sde_connector_atomic_get_property(struct drm_connector *connector,
 	struct sde_connector_state *c_state;
 	int idx, rc = -EINVAL;
 
-	if (!connector || !state) {
+	if (!connector || !state || !property || !val) {
 		SDE_ERROR("invalid argument(s), conn %pK, state %pK\n",
 				connector, state);
 		return -EINVAL;
@@ -3429,6 +3434,9 @@ static ssize_t _sde_debugfs_conn_cmd_tx_write(struct file *file,
 		return -EINVAL;
 	}
 
+	if (!count || count > PAGE_SIZE)
+		return -EINVAL;
+
 	input = kzalloc(count + 1, GFP_KERNEL);
 	if (!input)
 		return -ENOMEM;
@@ -3530,7 +3538,9 @@ static ssize_t _sde_debugfs_conn_cmd_rx_read(struct file *file,
 	}
 
 	c_conn = to_sde_connector(connector);
+	mutex_lock(&c_conn->lock);
 	if (c_conn->rx_len <= 0 || c_conn->rx_len > MAX_CMD_RECEIVE_SIZE) {
+		mutex_unlock(&c_conn->lock);
 		SDE_ERROR("no valid data from panel\n");
 		return -EINVAL;
 	}
@@ -3543,11 +3553,12 @@ static ssize_t _sde_debugfs_conn_cmd_rx_read(struct file *file,
 	 */
 	left_size = c_conn->rx_len * 5 + 1;
 	strs = kzalloc(left_size, GFP_KERNEL);
-	if (!strs)
+	if (!strs) {
+		mutex_unlock(&c_conn->lock);
 		return -ENOMEM;
+	}
 	strs_temp = strs;
 
-	mutex_lock(&c_conn->lock);
 	for (i = 0; i < c_conn->rx_len; i++) {
 		n = scnprintf(strs_temp, left_size, "0x%.2x ",
 			     c_conn->cmd_rx_buf[i]);
@@ -3562,6 +3573,8 @@ static ssize_t _sde_debugfs_conn_cmd_rx_read(struct file *file,
 		blen = -EFAULT;
 		goto err;
 	}
+	if (blen > count)
+		blen = count;
 
 	if (copy_to_user(buf, strs, blen)) {
 		SDE_ERROR("copy to user buffer failed\n");
@@ -3588,7 +3601,7 @@ static ssize_t _sde_debugfs_conn_cmd_rx_write(struct file *file,
 	int rc = 0, strtoint = 0;
 	u32 buf_size = 0;
 
-	if (*ppos || !connector) {
+	if (*ppos || !connector || !count || count > PAGE_SIZE) {
 		SDE_ERROR("invalid argument(s), conn %d\n", connector != NULL);
 		return -EINVAL;
 	}
@@ -3600,8 +3613,10 @@ static ssize_t _sde_debugfs_conn_cmd_rx_write(struct file *file,
 		return -EINVAL;
 	}
 
+	mutex_lock(&c_conn->lock);
 	memset(c_conn->cmd_rx_buf, 0x0, MAX_CMD_RECEIVE_SIZE);
 	c_conn->rx_len = 0;
+	mutex_unlock(&c_conn->lock);
 
 	input = kzalloc(count + 1, GFP_KERNEL);
 	if (!input)
@@ -3909,7 +3924,7 @@ static const struct file_operations custom_wd_te_fops = {
 static int sde_connector_init_debugfs(struct drm_connector *connector)
 {
 	struct sde_connector *sde_connector;
-	struct msm_display_info info;
+	struct msm_display_info info = { 0 };
 	struct sde_kms *sde_kms;
 
 	if (!connector || !connector->debugfs_entry) {
@@ -4268,7 +4283,9 @@ int sde_connector_esd_status(struct drm_connector *conn)
 
 	/* protect this call with ESD status check call */
 	mutex_lock(&sde_conn->lock);
-	if (atomic_read(&(display->panel->esd_recovery_pending))) {
+	if (sde_conn->connector_type == DRM_MODE_CONNECTOR_DSI &&
+			display && display->panel &&
+			atomic_read(&(display->panel->esd_recovery_pending))) {
 		SDE_ERROR("ESD recovery already pending\n");
 		mutex_unlock(&sde_conn->lock);
 		return -ETIMEDOUT;
@@ -4321,7 +4338,8 @@ static void sde_connector_check_status_work(struct work_struct *work)
 		u32 interval;
 
 		SDE_DEBUG("esd check status success conn_id: %d enc_id: %d\n",
-				conn->base.base.id, conn->encoder->base.id);
+				conn->base.base.id,
+				conn->encoder ? (int)conn->encoder->base.id : -1);
 
 		/* If debugfs property is not set then take default value */
 		interval = conn->esd_status_interval ?
@@ -4908,6 +4926,8 @@ static ssize_t twm_enable_show(struct device *device,
 	struct sde_connector *sde_conn;
 
 	conn = dev_get_drvdata(device);
+	if (!conn)
+		return -EINVAL;
 	sde_conn = to_sde_connector(conn);
 
 	SDE_DEBUG("TWM: %s\n", sde_conn->twm_en ? "ENABLED" : "DISABLED");
@@ -5221,7 +5241,7 @@ struct drm_connector *sde_connector_init(struct drm_device *dev,
 		rc = c_conn->ops.post_init(&c_conn->base, display);
 		if (rc) {
 			SDE_ERROR("post-init failed, %d\n", rc);
-			goto error_cleanup_fence;
+			goto error_destroy_property;
 		}
 	}
 
@@ -5236,7 +5256,7 @@ struct drm_connector *sde_connector_init(struct drm_device *dev,
 	rc = _sde_connector_install_properties(dev, sde_kms, c_conn,
 		connector_type, display, &display_info);
 	if (rc)
-		goto error_cleanup_fence;
+		goto error_destroy_property;
 
 	if (connector_type == DRM_MODE_CONNECTOR_DSI &&
 			test_bit(SDE_FEATURE_DEMURA, sde_kms->catalog->features)) {
@@ -5292,8 +5312,14 @@ error_destroy_property:
 		drm_property_blob_put(c_conn->blob_mode_info);
 	if (c_conn->blob_ext_hdr)
 		drm_property_blob_put(c_conn->blob_ext_hdr);
+	if (c_conn->blob_panel_id)
+		drm_property_blob_put(c_conn->blob_panel_id);
 
 	msm_property_destroy(&c_conn->property_info);
+	if (c_conn->cdev)
+		backlight_cdev_unregister(c_conn->cdev);
+	if (c_conn->bl_device)
+		backlight_device_unregister(c_conn->bl_device);
 error_cleanup_fence:
 	mutex_destroy(&c_conn->lock);
 	sde_fence_deinit(c_conn->retire_fence);
