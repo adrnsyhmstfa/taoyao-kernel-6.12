@@ -1457,14 +1457,14 @@ afunc_set_alt(struct usb_function *fn, unsigned intf, unsigned alt)
 		return 0;
 	}
 
-	if (intf == uac2->as_out_intf) {
+	if (uac2->g_audio.out_ep && intf == uac2->as_out_intf) {
 		uac2->as_out_alt = alt;
 
 		if (alt)
 			ret = u_audio_start_capture(&uac2->g_audio);
 		else
 			u_audio_stop_capture(&uac2->g_audio);
-	} else if (intf == uac2->as_in_intf) {
+	} else if (uac2->g_audio.in_ep && intf == uac2->as_in_intf) {
 		uac2->as_in_alt = alt;
 
 		if (alt)
@@ -1487,9 +1487,9 @@ afunc_get_alt(struct usb_function *fn, unsigned intf)
 
 	if (intf == uac2->ac_intf)
 		return uac2->ac_alt;
-	else if (intf == uac2->as_out_intf)
+	else if (uac2->g_audio.out_ep && intf == uac2->as_out_intf)
 		return uac2->as_out_alt;
-	else if (intf == uac2->as_in_intf)
+	else if (uac2->g_audio.in_ep && intf == uac2->as_in_intf)
 		return uac2->as_in_alt;
 	else
 		dev_err(&agdev->gadget->dev,
