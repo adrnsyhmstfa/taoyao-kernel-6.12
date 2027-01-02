@@ -283,7 +283,12 @@ static void dsi_pll_calc_dec_frac(struct dsi_pll_5nm *pll,
 	else
 		divider = fref * 2;
 
+	if (!divider)
+		return;
+
 	multiplier = 1 << config->frac_bits;
+	if (!multiplier)
+		return;
 	dec_multiple = div_u64(pll_freq * multiplier, divider);
 	div_u64_rem(dec_multiple, multiplier, &frac);
 
@@ -326,9 +331,16 @@ static void dsi_pll_calc_ssc(struct dsi_pll_5nm *pll,
 		return;
 	}
 
-	ssc_per = DIV_ROUND_CLOSEST(config->ref_freq, config->ssc_freq) / 2 - 1;
+	if (!config->ssc_freq || config->ssc_adj_per == U32_MAX)
+		return;
+
+	ssc_per = DIV_ROUND_CLOSEST(config->ref_freq, config->ssc_freq) / 2;
+	if (!ssc_per)
+		return;
+	ssc_per -= 1;
 	ssc_mod = (ssc_per + 1) % (config->ssc_adj_per + 1);
-	ssc_per -= ssc_mod;
+	if (ssc_mod <= ssc_per)
+		ssc_per -= ssc_mod;
 
 	frac = regs->frac_div_start_low |
 			(regs->frac_div_start_mid << 8) |
