@@ -44146,11 +44146,8 @@ static void asrc_drift_deinit(void)
 	struct asrc_module_config_node *config_node = NULL;
 	struct list_head *ptr, *next;
 
-	for (; i < DRIFT_SRC_MAX; ++i) {
+	for (; i < DRIFT_SRC_MAX; ++i) { /* COS17_R2_ASRC_DRIFT_DEINIT_FIX */
 		mutex_lock(&asrc_cfg[i].lock);
-
-		cancel_delayed_work(&asrc_cfg[i].drift_work);
-
 		list_for_each_safe(ptr, next, &asrc_cfg[i].modules) {
 			config_node = list_entry(ptr,
 					struct asrc_module_config_node, list);
@@ -44159,6 +44156,7 @@ static void asrc_drift_deinit(void)
 		}
 		mutex_unlock(&asrc_cfg[i].lock);
 
+		cancel_delayed_work_sync(&asrc_cfg[i].drift_work);
 		mutex_destroy(&asrc_cfg[i].lock);
 	}
 }
