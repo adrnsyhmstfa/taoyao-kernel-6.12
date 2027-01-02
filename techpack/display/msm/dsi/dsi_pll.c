@@ -89,7 +89,7 @@ static void dsi_pll_free_bootmem(u32 mem_addr, u32 size)
 	unsigned long pfn_start, pfn_end, pfn_idx;
 
 	pfn_start = mem_addr >> PAGE_SHIFT;
-	pfn_end = (mem_addr + size) >> PAGE_SHIFT;
+	pfn_end = ((u64)mem_addr + size) >> PAGE_SHIFT;
 	for (pfn_idx = pfn_start; pfn_idx < pfn_end; pfn_idx++)
 		free_reserved_page(pfn_to_page(pfn_idx));
 }
@@ -119,6 +119,10 @@ static void dsi_pll_parse_dfps(struct platform_device *pdev,
 	/* maintain compatibility for 32/64 bit */
 	offsets[0] = (u32) of_read_ulong(addr, 2);
 	offsets[1] = (u32) size;
+	if (offsets[1] < sizeof(struct dfps_info)) {
+		DSI_PLL_ERR(pll_res, "dfps region too small: %u\n", offsets[1]);
+		goto mem_err;
+	}
 
 	trim_codes = memremap(offsets[0], offsets[1], MEMREMAP_WB);
 	if (!trim_codes)
@@ -276,7 +280,7 @@ int dsi_pll_init(struct platform_device *pdev, struct dsi_pll_resource **pll)
 	const char *label;
 	struct dsi_pll_resource *pll_res = NULL;
 
-	if (!pdev->dev.of_node) {
+	if (!pdev || !pll || !pdev->dev.of_node) {
 		pr_err("Invalid DSI PHY node\n");
 		return -ENOTSUPP;
 	}
