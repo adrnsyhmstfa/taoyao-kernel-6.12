@@ -45,12 +45,15 @@ static bool ion_cma_has_kernel_mapping(struct ion_cma_heap *cma_heap)
 {
 	struct device *dev = cma_heap->heap.dev;
 	struct device_node *mem_region;
+	bool has_no_map;
 
 	mem_region = of_parse_phandle(dev->of_node, "memory-region", 0);
 	if (!mem_region)
 		return false;
 
-	return !of_property_read_bool(mem_region, "no-map");
+	has_no_map = of_property_read_bool(mem_region, "no-map");
+	of_node_put(mem_region); /* COS17_ION_CMA_DT_REFCOUNT_FIX */
+	return !has_no_map;
 }
 
 static int ion_cma_allocate(struct ion_heap *heap, struct ion_buffer *buffer,
