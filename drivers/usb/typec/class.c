@@ -534,10 +534,13 @@ static struct typec_altmode *
 typec_register_altmode(struct device *parent,
 		       const struct typec_altmode_desc *desc)
 {
-	unsigned int id = altmode_id_get(parent);
-	bool is_port = is_typec_port(parent);
+	bool is_port = is_typec_port(parent); /* COS17_R5_TYPEC_CLASS_FIX */
 	struct altmode *alt;
-	int ret;
+	int id, ret;
+
+	id = altmode_id_get(parent);
+	if (id < 0)
+		return ERR_PTR(id);
 
 	alt = kzalloc(sizeof(*alt), GFP_KERNEL);
 	if (!alt) {
