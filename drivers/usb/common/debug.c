@@ -28,6 +28,10 @@ static void usb_decode_get_status(__u8 bRequestType, __u16 wIndex,
 			 wIndex & ~USB_DIR_IN,
 			 wIndex & USB_DIR_IN ? "in" : "out");
 		break;
+	default: /* COS17_R5_USB_COMMON_DEBUG_FIX */
+		snprintf(str, size, "Get Unknown Status(Recip = %02x)",
+			 bRequestType & USB_RECIP_MASK);
+		break;
 	}
 }
 
@@ -93,6 +97,11 @@ static void usb_decode_set_clear_feature(__u8 bRequestType,
 			 wValue == USB_ENDPOINT_HALT ? "Halt" : "UNKNOWN",
 			 wIndex & ~USB_DIR_IN,
 			 wIndex & USB_DIR_IN ? "in" : "out");
+		break;
+	default:
+		snprintf(str, size, "%s Unknown Feature(Recip = %02x)",
+			 bRequest == USB_REQ_CLEAR_FEATURE ? "Clear" : "Set",
+			 bRequestType & USB_RECIP_MASK);
 		break;
 	}
 }
