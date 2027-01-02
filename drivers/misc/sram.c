@@ -126,14 +126,20 @@ static int sram_add_partition(struct sram_dev *sram, struct sram_reserve *block,
 		if (ret)
 			return ret;
 	}
-	if (block->protect_exec) {
+	if (block->protect_exec) { /* COS17_R5_SRAM_FIX */
 		ret = sram_check_protect_exec(sram, block, part);
-		if (ret)
+		if (ret) {
+			if (block->export)
+				device_remove_bin_file(sram->dev, &part->battr);
 			return ret;
+		}
 
 		ret = sram_add_pool(sram, block, start, part);
-		if (ret)
+		if (ret) {
+			if (block->export)
+				device_remove_bin_file(sram->dev, &part->battr);
 			return ret;
+		}
 
 		sram_add_protect_exec(part);
 	}
