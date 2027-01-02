@@ -2197,6 +2197,9 @@ void reg_dmav1_setup_dspp_pccv4(struct sde_hw_dspp *ctx, void *cfg)
 	struct drm_msm_pcc *pcc_cfg;
 	struct sde_hw_cp_cfg *hw_cfg = cfg;
 
+	if (!hw_cfg)
+		return;
+
 	if (hw_cfg->payload) {
 		if (hw_cfg->len != sizeof(struct drm_msm_pcc)) {
 			DRM_ERROR("invalid size of payload len %d exp %zd\n",
@@ -3699,6 +3702,7 @@ static int reg_dmav1_setup_vig_igc_common(struct sde_hw_reg_dma_ops *dma_ops,
 	if (hw_cfg->len != sizeof(struct drm_msm_igc_lut)) {
 		DRM_ERROR("invalid size of payload len %d exp %zd\n",
 				hw_cfg->len, sizeof(struct drm_msm_igc_lut));
+		return -EINVAL;
 	}
 
 	data = kvzalloc(VIG_1D_LUT_IGC_LEN * sizeof(u32), GFP_KERNEL);
@@ -3710,7 +3714,7 @@ static int reg_dmav1_setup_vig_igc_common(struct sde_hw_reg_dma_ops *dma_ops,
 	lut_sel = (reg >> 9) & BIT(0);
 	/* select LUT table (0 or 1) when 1D LUT is in active mode */
 	if (lut_enable)
-		lut_sel = (~lut_sel) && BIT(0);
+		lut_sel = (~lut_sel) & BIT(0);
 
 	addr[0] = igc_lut->c0;
 	addr[1] = igc_lut->c1;
@@ -5274,7 +5278,7 @@ int reg_dmav1_init_ltm_op_v6(int feature, struct sde_hw_dspp *ctx)
 	/* LTM blocks are hardwired to DSPP blocks */
 	enum sde_ltm idx = (enum sde_ltm)ctx->idx;
 
-	if (feature >= SDE_LTM_MAX || idx >= LTM_MAX) {
+	if (feature < 0 || feature >= SDE_LTM_MAX || idx >= LTM_MAX) {
 		DRM_ERROR("invalid feature %x max %x ltm idx %x max %xd\n",
 			feature, SDE_LTM_MAX, idx, LTM_MAX);
 		return rc;
@@ -5358,7 +5362,7 @@ static int reg_dmav1_get_ltm_blk(struct sde_hw_cp_cfg *hw_cfg,
 	struct sde_hw_mixer *hw_lm = NULL;
 	u32 i = 0, num_mixers = 0;
 
-	if (idx >= LTM_MAX) {
+	if (!hw_cfg || !dspp_idx || !blk || idx >= LTM_MAX) {
 		DRM_ERROR("invalid ltm idx %d\n", idx);
 		return -EINVAL;
 	}
@@ -5366,16 +5370,26 @@ static int reg_dmav1_get_ltm_blk(struct sde_hw_cp_cfg *hw_cfg,
 	num_mixers = hw_cfg->num_of_mixers;
 	hw_lm = hw_cfg->mixer_info;
 	if (num_mixers == 1) {
+		if (!hw_cfg->dspp[0] ||
+				(enum sde_ltm)hw_cfg->dspp[0]->idx >= LTM_MAX) {
+			DRM_ERROR("invalid dspp0 for LTM\n");
+			return -EINVAL;
+		}
 		*blk = ltm_mapping[idx];
 		dspp_idx[0] = (enum sde_ltm)(hw_cfg->dspp[0]->idx);
 	} else if (num_mixers == 2) {
+		if (!hw_lm) {
+			DRM_ERROR("invalid mixer_info for LTM\n");
+			return -EINVAL;
+		}
 		if (hw_lm->cfg.right_mixer) {
 			DRM_DEBUG_DRIVER("slave LTM instance\n");
 			return -EALREADY;
 		}
 		*blk = 0;
 		for (i = 0; i < num_mixers; i++) {
-			if (hw_cfg->dspp[i] && (i < LTM_MAX)) {
+			if (hw_cfg->dspp[i] && (i < LTM_MAX) &&
+					(enum sde_ltm)hw_cfg->dspp[i]->idx < LTM_MAX) {
 				dspp_idx[i] =
 					(enum sde_ltm)(hw_cfg->dspp[i]->idx);
 				*blk |= ltm_mapping[dspp_idx[i]];
@@ -5498,6 +5512,12 @@ static void reg_dmav1_setup_ltm_initv1_common(struct sde_hw_dspp *ctx, void *cfg
 
 	init_param = hw_cfg->payload;
 
+
+	if (hw_cfg->displayh <= 1 || hw_cfg->displayv <= 1) {
+		DRM_ERROR("invalid display dim %ux%u for LTM\n",
+				hw_cfg->displayh, hw_cfg->displayv);
+		return;
+	}
 
 	memset(&phase, 0, sizeof(phase));
 	sde_ltm_get_phase_info(hw_cfg, &phase);
@@ -6094,6 +6114,12 @@ void reg_dmav1_setup_ltm_vlutv1(struct sde_hw_dspp *ctx, void *cfg)
 	if (rc)
 		goto vlut_exit;
 
+	if (hw_cfg->displayh <= 1 || hw_cfg->displayv <= 1) {
+		DRM_ERROR("invalid display dim %ux%u for LTM vlut\n",
+				hw_cfg->displayh, hw_cfg->displayv);
+		goto vlut_exit;
+	}
+	memset(&phase, 0, sizeof(phase));
 	sde_ltm_get_phase_info(hw_cfg, &phase);
 	for (i = 0; i < num_mixers; i++) {
 		dma_write_cfg.blk = ltm_mapping[dspp_idx[i]];
@@ -8269,13 +8295,13 @@ static int __reg_dmav1_setup_demurav1_cfg3(struct sde_hw_dspp *ctx,
 	}
 
 	temp[0] = dcfg->cfg3_param0_a[0] & REG_MASK(10);
-	temp[0] = (dcfg->cfg3_param0_a[1] & REG_MASK(10)) << 16;
+	temp[0] |= (dcfg->cfg3_param0_a[1] & REG_MASK(10)) << 16;
 	temp[1] = dcfg->cfg3_param0_a[2] & REG_MASK(10);
-	temp[1] = (dcfg->cfg3_param0_a[3] & REG_MASK(10)) << 16;
+	temp[1] |= (dcfg->cfg3_param0_a[3] & REG_MASK(10)) << 16;
 	temp[2] = dcfg->cfg3_param0_b[0] & REG_MASK(11);
-	temp[2] = (dcfg->cfg3_param0_b[1] & REG_MASK(11)) << 16;
+	temp[2] |= (dcfg->cfg3_param0_b[1] & REG_MASK(11)) << 16;
 	temp[3] = dcfg->cfg3_param0_b[2] & REG_MASK(11);
-	temp[3] = (dcfg->cfg3_param0_b[3] & REG_MASK(11)) << 16;
+	temp[3] |= (dcfg->cfg3_param0_b[3] & REG_MASK(11)) << 16;
 	temp[4] = (dcfg->cfg3_ab_adj) & REG_MASK(11);
 	for (i = 0; i < ARRAY_SIZE(temp); i++)
 		DRM_DEBUG_DRIVER("0xd0: index %i value %x\n", i, temp[i]);
