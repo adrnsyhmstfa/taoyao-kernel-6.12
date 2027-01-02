@@ -1765,7 +1765,8 @@ static int uvcg_streaming_header_allow_link(struct config_item *src,
 	 * (the streaming node), and then verify that the target parent is a
 	 * format node.
 	 */
-	if (src->ci_parent->ci_parent != target->ci_parent->ci_parent)
+	if (!target->ci_parent || /* COS17_R5_UVC_CONFIGFS_FIX */
+	    src->ci_parent->ci_parent != target->ci_parent->ci_parent)
 		goto out;
 
 	for (i = 0; i < ARRAY_SIZE(uvcg_format_names); ++i) {
@@ -2052,7 +2053,8 @@ static ssize_t uvcg_frame_dw_frame_interval_show(struct config_item *item,
 
 	mutex_lock(&opts->lock);
 	for (result = 0, i = 0; i < frm->frame.b_frame_interval_type; ++i) {
-		result += sprintf(pg, "%u\n", frm->dw_frame_interval[i]);
+		result += scnprintf(pg, PAGE_SIZE - result, "%u\n",
+				    frm->dw_frame_interval[i]);
 		pg = page + result;
 	}
 	mutex_unlock(&opts->lock);
@@ -2141,14 +2143,26 @@ static struct configfs_attribute *uvcg_frame_attrs2[] = {
 	NULL,
 };
 
+static void uvcg_frame_item_release(struct config_item *item)
+{
+	struct uvcg_frame *f = to_uvcg_frame(item);
+
+	kfree(f->dw_frame_interval);
+	kfree(f);
+}
+
+static struct configfs_item_operations uvcg_frame_item_ops = {
+	.release	= uvcg_frame_item_release,
+};
+
 static const struct config_item_type uvcg_frame_type1 = {
-	.ct_item_ops	= &uvcg_config_item_ops,
+	.ct_item_ops	= &uvcg_frame_item_ops,
 	.ct_attrs	= uvcg_frame_attrs1,
 	.ct_owner	= THIS_MODULE,
 };
 
 static const struct config_item_type uvcg_frame_type2 = {
-	.ct_item_ops    = &uvcg_config_item_ops,
+	.ct_item_ops    = &uvcg_frame_item_ops,
 	.ct_attrs       = uvcg_frame_attrs2,
 	.ct_owner       = THIS_MODULE,
 };
@@ -3266,7 +3280,7 @@ static int __uvcg_cnt_strm(void *priv1, void *priv2, void *priv3, int n,
 	break;
 	case UVCG_FRAME: {
 		struct uvcg_frame *frm = priv1;
-		int sz = sizeof(frm->dw_frame_interval);
+		int sz = sizeof(*frm->dw_frame_interval);
 
 		*size += sizeof(frm->frame);
 		/*
