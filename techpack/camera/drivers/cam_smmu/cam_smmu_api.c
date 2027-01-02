@@ -4174,7 +4174,7 @@ static int cam_smmu_create_debug_fs(void)
 	dbgfileptr = debugfs_create_dir("camera_smmu", NULL);
 	if (IS_ERR_OR_NULL(dbgfileptr)) {
 		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {
-			CAM_WARN(CAM_SMMU, "DebugFS not enabled in kernel!");
+			CAM_DBG(CAM_SMMU, "DebugFS not enabled in kernel!");
 		} else {
 			CAM_ERR(CAM_SMMU, "DebugFS could not create directory!");
 			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
