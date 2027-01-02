@@ -15,7 +15,7 @@ module_param(ep_addr_txdbg_mask, uint, 0644);
 
 static int allow_dbg_print(u8 ep_num)
 {
-	int dir, num;
+	unsigned int dir, num; /* COS17_R5_DWC3_DEBUG_IPC_FIX */
 
 	/* allow bus wide events */
 	if (ep_num == 0xff)
@@ -23,7 +23,9 @@ static int allow_dbg_print(u8 ep_num)
 
 	dir = ep_num & 0x1;
 	num = ep_num >> 1;
-	num = 1 << num;
+	if (num >= 32)
+		return 0;
+	num = 1U << num;
 
 	if (dir && (num & ep_addr_txdbg_mask))
 		return 1;
