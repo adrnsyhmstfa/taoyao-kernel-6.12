@@ -664,7 +664,10 @@ static int dsi_panel_pinctrl_deinit(struct dsi_panel *panel)
 	if (panel->host_config.ext_bridge_mode)
 		return 0;
 
-	devm_pinctrl_put(panel->pinctrl.pinctrl);
+	if (!IS_ERR_OR_NULL(panel->pinctrl.pinctrl)) {
+		devm_pinctrl_put(panel->pinctrl.pinctrl);
+		panel->pinctrl.pinctrl = NULL;
+	}
 
 	return rc;
 }
@@ -852,7 +855,11 @@ error:
 int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 {
 	int rc = 0;
-	struct dsi_backlight_config *bl = &panel->bl_config;
+	struct dsi_backlight_config *bl;
+
+	if (!panel)
+		return -EINVAL;
+	bl = &panel->bl_config;
 
 	if (panel->host_config.ext_bridge_mode)
 		return 0;
@@ -864,6 +871,8 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 	DSI_DEBUG("backlight type:%d lvl:%d\n", bl->type, bl_lvl);
 	switch (bl->type) {
 	case DSI_BACKLIGHT_WLED:
+		if (!bl->raw_bd)
+			return -ENODEV;
 		rc = backlight_device_set_brightness(bl->raw_bd, bl_lvl);
 		break;
 	case DSI_BACKLIGHT_DCS:
@@ -1811,6 +1820,9 @@ static int dsi_panel_parse_qsync_caps(struct dsi_panel *panel,
 			qsync_caps->qsync_min_fps_list_len);
 	if (rc) {
 		DSI_ERR("[%s] Qsync min fps list parse failed\n", name);
+		kfree(qsync_caps->qsync_min_fps_list);
+		qsync_caps->qsync_min_fps_list = NULL;
+		qsync_caps->qsync_min_fps_list_len = 0;
 		rc = -EINVAL;
 		goto error;
 	}
@@ -2252,6 +2264,9 @@ static int dsi_panel_parse_dfps_caps(struct dsi_panel *panel)
 			dfps_caps->dfps_list_len);
 	if (rc) {
 		DSI_ERR("[%s] dfps refresh rate list parse failed\n", name);
+		kfree(dfps_caps->dfps_list);
+		dfps_caps->dfps_list = NULL;
+		dfps_caps->dfps_list_len = 0;
 		rc = -EINVAL;
 		goto error;
 	}
@@ -2832,24 +2847,38 @@ void dsi_panel_destroy_cmd_packets(struct dsi_panel_cmd_set *set)
 	u32 i = 0;
 	struct dsi_cmd_desc *cmd;
 
+	if (!set || !set->cmds)
+		return;
+
 	for (i = 0; i < set->count; i++) {
 		cmd = &set->cmds[i];
 		kfree(cmd->msg.tx_buf);
+		cmd->msg.tx_buf = NULL;
 	}
 }
 
 void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set)
 {
+	if (!set)
+		return;
 	kfree(set->cmds);
+	set->cmds = NULL;
+	set->count = 0;
 }
 
 int dsi_panel_alloc_cmd_packets(struct dsi_panel_cmd_set *cmd,
 					u32 packet_count)
 {
-	u32 size;
+	if (!cmd)
+		return -EINVAL;
 
-	size = packet_count * sizeof(*cmd->cmds);
-	cmd->cmds = kzalloc(size, GFP_KERNEL);
+	if (!packet_count) {
+		cmd->cmds = NULL;
+		cmd->count = 0;
+		return 0;
+	}
+
+	cmd->cmds = kcalloc(packet_count, sizeof(*cmd->cmds), GFP_KERNEL);
 	if (!cmd->cmds)
 		return -ENOMEM;
 
@@ -3030,15 +3059,14 @@ static int dsi_panel_parse_reset_sequence(struct dsi_panel *panel)
 		rc = -EINVAL;
 		goto error;
 	}
-	if (length & 0x1) {
+	DSI_DEBUG("RESET SEQ LENGTH = %d\n", length);
+	length = length / sizeof(u32);
+	if (!length || (length & 0x1)) {
 		DSI_ERR("[%s] syntax error for dsi-reset-sequence\n",
 		       panel->name);
 		rc = -EINVAL;
 		goto error;
 	}
-
-	DSI_DEBUG("RESET SEQ LENGTH = %d\n", length);
-	length = length / sizeof(u32);
 
 	size = length * sizeof(u32);
 
@@ -3229,7 +3257,7 @@ static int dsi_panel_parse_jitter_config(
 
 	rc = utils->read_u32_array(utils->data, "qcom,mdss-dsi-panel-jitter",
 				jitter, DEFAULT_PANEL_JITTER_ARRAY_SIZE);
-	if (rc) {
+	if (rc || !jitter[1]) {
 		DSI_DEBUG("panel jitter not defined rc=%d\n", rc);
 	} else {
 		jitter_val = jitter[0];
@@ -3665,9 +3693,10 @@ static int dsi_panel_parse_phy_timing(struct dsi_display_mode *mode,
 
 	priv_info = mode->priv_info;
 
+	len = 0;
 	data = utils->get_property(utils->data,
 			"qcom,mdss-dsi-panel-phy-timings", &len);
-	if (!data) {
+	if (!data || !len) {
 		DSI_DEBUG("Unable to read Phy timing settings\n");
 	} else {
 		priv_info->phy_timing_val =
@@ -3826,7 +3855,8 @@ static int dsi_panel_parse_dsc_params(struct dsi_display_mode *mode,
 	priv_info->dsc.config.slice_width = data;
 
 	intf_width = mode->timing.h_active;
-	if (intf_width % priv_info->dsc.config.slice_width) {
+	if (!priv_info->dsc.config.slice_width ||
+	    (intf_width % priv_info->dsc.config.slice_width)) {
 		DSI_ERR("invalid slice width for the intf width:%d slice width:%d\n",
 			intf_width, priv_info->dsc.config.slice_width);
 		rc = -EINVAL;
@@ -3842,6 +3872,7 @@ static int dsi_panel_parse_dsc_params(struct dsi_display_mode *mode,
 		goto error;
 	} else if (!data || (data > 2)) {
 		DSI_ERR("invalid dsc slice-per-pkt:%d\n", data);
+		rc = -EINVAL;
 		goto error;
 	}
 	priv_info->dsc.slice_per_pkt = data;
@@ -3986,9 +4017,8 @@ static int dsi_panel_parse_vdc_params(struct dsi_display_mode *mode,
 		 */
 		priv_info->vdc.version_major = (data >> 4) & 0x0F;
 		priv_info->vdc.version_minor = data & 0x0F;
-		if ((priv_info->vdc.version_major != 0x1) &&
-				((priv_info->vdc.version_minor
-				  != 0x2))) {
+		if ((priv_info->vdc.version_major != 0x1) ||
+				(priv_info->vdc.version_minor != 0x2)) {
 			DSI_ERR("%s:unsupported major:%d minor:%d version\n",
 					__func__,
 					priv_info->vdc.version_major,
@@ -4544,7 +4574,7 @@ int dsi_panel_parse_esd_reg_read_configs(struct dsi_panel *panel)
 {
 	struct drm_panel_esd_config *esd_config;
 	int rc = 0;
-	u32 tmp;
+	u32 tmp = 0;
 	u32 i, status_len, *lenp;
 	struct property *data;
 	struct dsi_parser_utils *utils = NULL;
@@ -4652,21 +4682,28 @@ int dsi_panel_parse_esd_reg_read_configs(struct dsi_panel *panel)
 	if (rc) {
 		DSI_DEBUG("error reading panel status values\n");
 		memset(esd_config->status_value, 0,
-				esd_config->groups * status_len);
+				sizeof(u32) * esd_config->groups * status_len);
 	}
 
 	return 0;
 
 error4:
 	kfree(esd_config->return_buf);
+	esd_config->return_buf = NULL;
 error3:
 	kfree(esd_config->status_value);
+	esd_config->status_value = NULL;
 error2:
 	kfree(esd_config->status_valid_params);
+	esd_config->status_valid_params = NULL;
 	kfree(esd_config->status_cmds_rlen);
+	esd_config->status_cmds_rlen = NULL;
 error1:
-	kfree(esd_config->status_cmd.cmds);
+	dsi_panel_destroy_cmd_packets(&esd_config->status_cmd);
+	dsi_panel_dealloc_cmd_packets(&esd_config->status_cmd);
 error:
+	dsi_panel_destroy_cmd_packets(&esd_config->offset_cmd);
+	dsi_panel_dealloc_cmd_packets(&esd_config->offset_cmd);
 	return rc;
 }
 
@@ -5360,9 +5397,9 @@ int dsi_panel_drv_init(struct dsi_panel *panel,
 	goto exit;
 
 error_gpio_release:
-	(void)dsi_panel_gpio_release(panel);
+	(void)panel->panel_ops.gpio_release(panel);
 error_pinctrl_deinit:
-	(void)dsi_panel_pinctrl_deinit(panel);
+	(void)panel->panel_ops.pinctrl_deinit(panel);
 exit:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -5417,8 +5454,8 @@ static int dsi_panel_get_max_res_count(struct dsi_parser_utils *utils,
 	struct device_node *node, u32 *dsc_count, u32 *lm_count)
 {
 	const char *compression;
-	u32 *array = NULL, top_count, len, i;
-	int rc = -EINVAL;
+	u32 *array = NULL, top_count, i;
+	int len, rc = -EINVAL;
 	bool dsc_enable = false;
 
 	*dsc_count = 0;
@@ -5482,6 +5519,8 @@ int dsi_panel_get_mode_count(struct dsi_panel *panel)
 		rc = -EINVAL;
 		goto error;
 	}
+	if (!timings_np)
+		goto error;
 
 	count = utils->get_child_count(timings_np);
 	if ((!count && !panel->host_config.ext_bridge_mode) ||
@@ -5536,6 +5575,8 @@ int dsi_panel_get_mode_count(struct dsi_panel *panel)
 	panel->num_display_modes = num_video_modes + num_cmd_modes;
 
 error:
+	if (timings_np && utils->get_child_by_name == of_get_child_by_name)
+		of_node_put(timings_np);
 	return rc;
 }
 
@@ -5803,7 +5844,8 @@ int dsi_panel_get_mode(struct dsi_panel *panel,
 	}
 
 	num_timings = utils->get_child_count(timings_np);
-	if (!num_timings || num_timings > DSI_MODE_MAX) {
+	if (!num_timings || num_timings > DSI_MODE_MAX ||
+	    index >= (u32)num_timings) {
 		DSI_ERR("invalid count of timing nodes: %d\n", num_timings);
 		rc = -EINVAL;
 		goto parse_fail;
@@ -6004,12 +6046,13 @@ int dsi_panel_get_host_cfg_for_mode(struct dsi_panel *panel,
 				    struct dsi_host_config *config)
 {
 	int rc = 0;
-	struct dsi_dyn_clk_caps *dyn_clk_caps = &panel->dyn_clk_caps;
+	struct dsi_dyn_clk_caps *dyn_clk_caps;
 
-	if (!panel || !mode || !config) {
+	if (!panel || !mode || !mode->priv_info || !config) {
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
+	dyn_clk_caps = &panel->dyn_clk_caps;
 
 	mutex_lock(&panel->panel_lock);
 
@@ -6072,7 +6115,7 @@ int dsi_panel_update_pps(struct dsi_panel *panel)
 	struct dsi_panel_cmd_set *set = NULL;
 	struct dsi_display_mode_priv_info *priv_info = NULL;
 
-	if (!panel || !panel->cur_mode) {
+	if (!panel || !panel->cur_mode || !panel->cur_mode->priv_info) {
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
@@ -6093,6 +6136,10 @@ int dsi_panel_update_pps(struct dsi_panel *panel)
 				DSI_CMD_PPS_SIZE - DSI_CMD_PPS_HDR_SIZE);
 
 	if (priv_info->dsc_enabled || priv_info->vdc_enabled) {
+		if (!set->cmds) {
+			rc = -EINVAL;
+			goto error;
+		}
 		rc = dsi_panel_create_cmd_packets(panel->dce_pps_cmd,
 				DSI_CMD_PPS_SIZE, 1, set->cmds);
 		if (rc) {
@@ -7347,6 +7394,8 @@ error_free_mem:
 	kfree(caset);
 	kfree(paset);
 	kfree(set->cmds);
+	set->cmds = NULL;
+	set->count = 0;
 
 exit:
 	return rc;
