@@ -218,6 +218,7 @@ int dwc3_host_init(struct dwc3 *dwc)
 	return 0;
 err:
 	platform_device_put(xhci);
+	dwc->xhci = NULL; /* COS17_R5_DWC3_HOST_FIX */
 	return ret;
 }
 
