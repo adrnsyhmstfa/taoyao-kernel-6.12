@@ -173,8 +173,11 @@ static void __setup_pa_hue(struct sde_hw_blk_reg_map *hw,
 
 void sde_setup_pipe_pa_hue_v1_7(struct sde_hw_pipe *ctx, void *cfg)
 {
-	uint32_t hue = *((uint32_t *)cfg);
+	uint32_t hue; /* COS17_R8_W2A_SDE_HW_COLOR_PROC_V1_7_FIX */
 
+	if (!ctx || !ctx->cap || !ctx->cap->sblk || !cfg)
+		return;
+	hue = *((uint32_t *)cfg);
 	__setup_pa_hue(&ctx->hw, &ctx->cap->sblk->hsic_blk, hue, SSPP);
 }
 
@@ -207,8 +210,11 @@ static void __setup_pa_sat(struct sde_hw_blk_reg_map *hw,
 
 void sde_setup_pipe_pa_sat_v1_7(struct sde_hw_pipe *ctx, void *cfg)
 {
-	uint32_t sat = *((uint32_t *)cfg);
+	uint32_t sat;
 
+	if (!ctx || !ctx->cap || !ctx->cap->sblk || !cfg)
+		return;
+	sat = *((uint32_t *)cfg);
 	__setup_pa_sat(&ctx->hw, &ctx->cap->sblk->hsic_blk, sat, SSPP);
 }
 
@@ -241,8 +247,11 @@ static void __setup_pa_val(struct sde_hw_blk_reg_map *hw,
 
 void sde_setup_pipe_pa_val_v1_7(struct sde_hw_pipe *ctx, void *cfg)
 {
-	uint32_t value = *((uint32_t *)cfg);
+	uint32_t value;
 
+	if (!ctx || !ctx->cap || !ctx->cap->sblk || !cfg)
+		return;
+	value = *((uint32_t *)cfg);
 	__setup_pa_val(&ctx->hw, &ctx->cap->sblk->hsic_blk, value, SSPP);
 }
 
@@ -276,8 +285,11 @@ static void __setup_pa_cont(struct sde_hw_blk_reg_map *hw,
 
 void sde_setup_pipe_pa_cont_v1_7(struct sde_hw_pipe *ctx, void *cfg)
 {
-	uint32_t contrast = *((uint32_t *)cfg);
+	uint32_t contrast;
 
+	if (!ctx || !ctx->cap || !ctx->cap->sblk || !cfg)
+		return;
+	contrast = *((uint32_t *)cfg);
 	__setup_pa_cont(&ctx->hw, &ctx->cap->sblk->hsic_blk, contrast, SSPP);
 }
 
@@ -400,9 +412,13 @@ void sde_setup_pipe_pa_memcol_v1_7(struct sde_hw_pipe *ctx,
 				   void *cfg)
 {
 	struct drm_msm_memcol *mc = cfg;
-	u32 base = ctx->cap->sblk->memcolor_blk.base;
+	u32 base;
 	u32 off, op, mc_en, hold = 0;
 	u32 mc_i = 0;
+
+	if (!ctx || !ctx->cap || !ctx->cap->sblk)
+		return;
+	base = ctx->cap->sblk->memcolor_blk.base;
 
 	switch (type) {
 	case MEMCOLOR_SKIN:
@@ -678,7 +694,8 @@ void sde_setup_dspp_pcc_v1_7(struct sde_hw_dspp *ctx, void *cfg)
 	struct drm_msm_pcc *pcc;
 	void  __iomem *base;
 
-	if (!hw_cfg  || (hw_cfg->len != sizeof(*pcc)  && hw_cfg->payload)) {
+	if (!ctx || !ctx->cap || !ctx->cap->sblk || !hw_cfg ||
+			(hw_cfg->len != sizeof(*pcc) && hw_cfg->payload)) {
 		DRM_ERROR(
 			"invalid params hw %pK payload %pK payloadsize %d exp size %zd\n",
 			   hw_cfg, ((hw_cfg) ? hw_cfg->payload : NULL),
@@ -764,12 +781,12 @@ void sde_setup_dspp_pa_vlut_v1_7(struct sde_hw_dspp *ctx, void *cfg)
 {
 	struct drm_msm_pa_vlut *payload = NULL;
 	struct sde_hw_cp_cfg *hw_cfg = cfg;
-	u32 base = ctx->cap->sblk->vlut.base;
-	u32 offset = base + PA_LUTV_DSPP_OFF;
+	u32 base, offset;
 	u32 op_mode, tmp;
 	int i = 0, j = 0;
 
-	if (!hw_cfg || (hw_cfg->payload && hw_cfg->len !=
+	if (!ctx || !ctx->cap || !ctx->cap->sblk || !hw_cfg ||
+			(hw_cfg->payload && hw_cfg->len !=
 			sizeof(struct drm_msm_pa_vlut))) {
 		DRM_ERROR("hw %pK payload %pK payloadsize %d exp size %zd\n",
 			  hw_cfg, ((hw_cfg) ? hw_cfg->payload : NULL),
@@ -777,6 +794,8 @@ void sde_setup_dspp_pa_vlut_v1_7(struct sde_hw_dspp *ctx, void *cfg)
 			  sizeof(struct drm_msm_pa_vlut));
 		return;
 	}
+	base = ctx->cap->sblk->vlut.base;
+	offset = base + PA_LUTV_DSPP_OFF;
 	op_mode = SDE_REG_READ(&ctx->hw, base);
 	if (!hw_cfg->payload) {
 		DRM_DEBUG_DRIVER("Disable vlut feature\n");
@@ -863,7 +882,8 @@ void sde_setup_dspp_gc_v1_7(struct sde_hw_dspp *ctx, void *cfg)
 	struct sde_hw_cp_cfg *hw_cfg = cfg;
 	u32 c0_off, c1_off, c2_off, i;
 
-	if (!hw_cfg || (hw_cfg->payload && hw_cfg->len !=
+	if (!ctx || !ctx->cap || !ctx->cap->sblk || !hw_cfg ||
+			(hw_cfg->payload && hw_cfg->len !=
 			sizeof(struct drm_msm_pgc_lut))) {
 		DRM_ERROR("hw %pK payload %pK payloadsize %d exp size %zd\n",
 			  hw_cfg, ((hw_cfg) ? hw_cfg->payload : NULL),
@@ -1151,7 +1171,8 @@ void sde_setup_dspp_dither_v1_7(struct sde_hw_dspp *ctx, void *cfg)
 	u32 ctrl_off, matrix_off;
 	u32 opmode, data, i;
 
-	if (!hw_cfg || (hw_cfg->len != sizeof(struct drm_msm_pa_dither) &&
+	if (!ctx || !ctx->cap || !ctx->cap->sblk || !hw_cfg ||
+			(hw_cfg->len != sizeof(struct drm_msm_pa_dither) &&
 			hw_cfg->payload)) {
 		DRM_ERROR("hw %pK payload %pK size %d expected sz %zd\n",
 			hw_cfg, ((hw_cfg) ? hw_cfg->payload : NULL),
