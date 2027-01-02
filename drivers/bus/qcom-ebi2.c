@@ -352,10 +352,10 @@ static int qcom_ebi2_probe(struct platform_device *pdev)
 		u32 csindex;
 
 		/* Figure out the chipselect */
-		ret = of_property_read_u32(child, "reg", &csindex);
+		ret = of_property_read_u32(child, "reg", &csindex); /* COS17_R11_W2_QCOM_EBI2_FIX */
 		if (ret) {
 			of_node_put(child);
-			return ret;
+			goto err_disable_clk;
 		}
 
 		if (csindex > 5) {
@@ -375,8 +375,11 @@ static int qcom_ebi2_probe(struct platform_device *pdev)
 		have_children = true;
 	}
 
-	if (have_children)
-		return of_platform_default_populate(np, NULL, dev);
+	if (have_children) {
+		ret = of_platform_default_populate(np, NULL, dev);
+		if (ret)
+			goto err_disable_clk;
+	}
 	return 0;
 
 err_disable_clk:
