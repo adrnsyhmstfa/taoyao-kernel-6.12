@@ -228,7 +228,9 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 
 	display = c_bridge->display;
 
-	if (bridge->encoder->crtc->state->active_changed)
+	if (bridge->encoder && bridge->encoder->crtc &&
+	    bridge->encoder->crtc->state &&
+	    bridge->encoder->crtc->state->active_changed)
 		atomic_set(&c_bridge->display->panel->esd_recovery_pending, 0);
 
 	/* By this point mode should have been validated through mode_fixup */
@@ -416,6 +418,7 @@ static void dsi_bridge_post_disable(struct drm_bridge *bridge)
 		DSI_ERR("[%d] DSI display disable failed, rc=%d\n",
 		       c_bridge->id, rc);
 		SDE_ATRACE_END("dsi_display_disable");
+		SDE_ATRACE_END("dsi_bridge_post_disable");
 		return;
 	}
 	SDE_ATRACE_END("dsi_display_disable");
@@ -721,10 +724,10 @@ int dsi_conn_get_lm_from_mode(void *display, const struct drm_display_mode *drm_
 	drm_to_dsi_update_overlap(dsi_display, &dsi_mode);
 
 	rc = dsi_display_find_mode(dsi_display, &dsi_mode, NULL, &panel_dsi_mode);
-	if (rc) {
+	if (rc || !panel_dsi_mode || !panel_dsi_mode->priv_info) {
 		DSI_ERR("mode not found %d\n", rc);
 		drm_mode_debug_printmodeline(drm_mode);
-		return rc;
+		return rc ? rc : -EINVAL;
 	}
 
 	return panel_dsi_mode->priv_info->topology.num_lm;
@@ -956,8 +959,9 @@ int dsi_conn_set_info_blob(struct drm_connector *connector,
 		break;
 	case DSI_OP_CMD_MODE:
 		sde_kms_info_add_keystr(info, "panel mode", "command");
-		sde_kms_info_add_keyint(info, "mdp_transfer_time_us",
-				mode_info->mdp_transfer_time_us);
+		if (mode_info)
+			sde_kms_info_add_keyint(info, "mdp_transfer_time_us",
+					mode_info->mdp_transfer_time_us);
 		break;
 	default:
 		DSI_DEBUG("invalid panel type:%d\n", panel->panel_mode);
@@ -1336,8 +1340,8 @@ int dsi_connector_get_modes(struct drm_connector *connector, void *data,
 	struct drm_display_mode drm_mode;
 	struct dsi_display *display = data;
 	struct edid edid;
-	unsigned int width_mm = connector->display_info.width_mm;
-	unsigned int height_mm = connector->display_info.height_mm;
+	unsigned int width_mm;
+	unsigned int height_mm;
 	const u8 edid_buf[EDID_LENGTH] = {
 		0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x44, 0x6D,
 		0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x1B, 0x10, 0x01, 0x03,
@@ -1347,6 +1351,11 @@ int dsi_connector_get_modes(struct drm_connector *connector, void *data,
 		0x01, 0x01, 0x01, 0x01,
 	};
 
+	if (!connector || !display || !display->panel)
+		return 0;
+
+	width_mm = connector->display_info.width_mm;
+	height_mm = connector->display_info.height_mm;
 	edid_size = min_t(u32, sizeof(edid), EDID_LENGTH);
 
 	memcpy(&edid, edid_buf, edid_size);
@@ -1699,18 +1708,19 @@ void dsi_conn_set_allowed_mode_switch(struct drm_connector *connector,
 	u32 common_mode_caps = 0;
 	struct drm_display_mode *drm_mode, *cmp_drm_mode;
 	struct dsi_display_mode dsi_mode, *panel_dsi_mode, *cmp_panel_dsi_mode;
-	struct list_head *mode_list = &connector->modes;
+	struct list_head *mode_list;
 	struct dsi_display *disp = display;
 	struct dsi_panel *panel;
 	int mode_count = 0, rc = 0;
 	struct dsi_display_mode_priv_info *dsi_mode_info, *cmp_dsi_mode_info;
 	bool allow_switch = false;
 
-	if (!disp || !disp->panel) {
+	if (!connector || !disp || !disp->panel) {
 		DSI_ERR("invalid parameters");
 		return;
 	}
 
+	mode_list = &connector->modes;
 	panel = disp->panel;
 	list_for_each_entry(drm_mode, &connector->modes, head)
 		mode_count++;
