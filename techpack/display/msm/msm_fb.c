@@ -54,7 +54,7 @@ int msm_framebuffer_prepare(struct drm_framebuffer *fb,
 	int ret, i, n;
 	uint64_t iova;
 
-	if (!fb) {
+	if (!fb || !fb->format) { /* COS17_R8_W3_MSM_FB_FIX */
 		DRM_ERROR("from:%pS null fb\n", __builtin_return_address(0));
 		return -EINVAL;
 	}
@@ -98,7 +98,7 @@ uint32_t msm_framebuffer_iova(struct drm_framebuffer *fb,
 		struct msm_gem_address_space *aspace, int plane)
 {
 
-	if (!fb) {
+	if (!fb || plane < 0 || (unsigned int)plane >= ARRAY_SIZE(fb->obj)) {
 		DRM_ERROR("from:%pS null fb\n", __builtin_return_address(0));
 		return -EINVAL;
 	}
@@ -115,7 +115,7 @@ uint32_t msm_framebuffer_phys(struct drm_framebuffer *fb,
 	struct msm_framebuffer *msm_fb;
 	dma_addr_t phys_addr;
 
-	if (!fb) {
+	if (!fb || plane < 0 || (unsigned int)plane >= ARRAY_SIZE(fb->obj)) {
 		DRM_ERROR("from:%pS null fb\n", __builtin_return_address(0));
 		return -EINVAL;
 	}
@@ -263,14 +263,24 @@ struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
 		}
 
 		for (i = 0; i < num_planes; i++) {
-			unsigned int width = mode_cmd->width / (i ?
-					info->hsub : 1);
-			unsigned int height = mode_cmd->height / (i ?
-					info->vsub : 1);
-			unsigned int min_size;
+			unsigned int width;
+			unsigned int height;
+			u64 min_size;
 
-			min_size = (height - 1) * mode_cmd->pitches[i]
-				+ width * info->cpp[i]
+			if (i && (!info->hsub || !info->vsub)) {
+				ret = -EINVAL;
+				goto fail;
+			}
+
+			width = mode_cmd->width / (i ? info->hsub : 1);
+			height = mode_cmd->height / (i ? info->vsub : 1);
+			if (!width || !height) {
+				ret = -EINVAL;
+				goto fail;
+			}
+
+			min_size = (u64)(height - 1) * mode_cmd->pitches[i]
+				+ (u64)width * info->cpp[i]
 				+ mode_cmd->offsets[i];
 
 			if (!bos[i] || bos[i]->size < min_size) {
