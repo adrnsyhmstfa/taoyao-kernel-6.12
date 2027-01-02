@@ -366,7 +366,7 @@ static int cam_vfe_bus_acquire_rm(
 	uint32_t                                     is_dual,
 	uint32_t                                     unpacker_fmt)
 {
-	uint32_t                                     rm_idx = 0;
+	int                                          rm_idx = 0; /* COS17_CAM_VFE_RD_RM_IDX_TYPE_FIX */
 	struct cam_isp_resource_node                *rm_res_local = NULL;
 	struct cam_vfe_bus_rd_ver1_rm_resource_data *rsrc_data = NULL;
 
