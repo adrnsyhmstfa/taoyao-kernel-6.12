@@ -367,6 +367,7 @@ int ipa3_query_intf_ext_props(struct ipa_ioc_query_intf_ext_props *ext)
 		IPAERR_RL("invalid param ext=%pK\n", ext);
 		return result;
 	}
+	ext->name[IPA_RESOURCE_NAME_MAX - 1] = '\0'; /* COS17_R2_IPA_INTF_FIX */
 
 	mutex_lock(&ipa3_ctx->lock);
 	list_for_each_entry(entry, &ipa3_ctx->intf_list, link) {
@@ -489,6 +490,7 @@ static int wlan_msg_process(struct ipa_msg_meta *meta, void *buff)
 						sizeof(mac)) == 0) {
 						IPADBG("clean %d\n", total);
 						list_del(&entry->link);
+						kfree(entry->buff);
 						kfree(entry);
 						break;
 					}
@@ -557,13 +559,12 @@ int ipa_send_msg(struct ipa_msg_meta *meta, void *buff,
 		msg->callback = ipa_send_msg_free;
 	}
 
-	mutex_lock(&ipa3_ctx->msg_lock);
-	list_add_tail(&msg->link, &ipa3_ctx->msg_list);
-	/* support for softap client event cache */
+	/* support for softap client event cache (lock order: wlan -> msg) */
 	if (wlan_msg_process(meta, buff))
 		IPAERR_RL("wlan_msg_process failed\n");
 
-	/* unlock only after process */
+	mutex_lock(&ipa3_ctx->msg_lock);
+	list_add_tail(&msg->link, &ipa3_ctx->msg_list);
 	mutex_unlock(&ipa3_ctx->msg_lock);
 	IPA_STATS_INC_CNT(ipa3_ctx->stats.msg_w[meta->msg_type]);
 
