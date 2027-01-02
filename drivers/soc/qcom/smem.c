@@ -1008,6 +1008,10 @@ static int qcom_smem_set_global_partition(struct qcom_smem *smem)
 	if (IS_ERR(ptable))
 		return PTR_ERR(ptable);
 
+	if (le32_to_cpu(ptable->num_entries) >
+	    (SZ_4K - sizeof(*ptable)) / sizeof(ptable->entry[0]))
+		return -EINVAL;
+
 	for (i = 0; i < le32_to_cpu(ptable->num_entries); i++) {
 		entry = &ptable->entry[i];
 		if (!le32_to_cpu(entry->offset))
@@ -1056,6 +1060,10 @@ qcom_smem_enumerate_partitions(struct qcom_smem *smem, u16 local_host)
 	ptable = qcom_smem_get_ptable(smem);
 	if (IS_ERR(ptable))
 		return PTR_ERR(ptable);
+
+	if (le32_to_cpu(ptable->num_entries) >
+	    (SZ_4K - sizeof(*ptable)) / sizeof(ptable->entry[0]))
+		return -EINVAL;
 
 	for (i = 0; i < le32_to_cpu(ptable->num_entries); i++) {
 		entry = &ptable->entry[i];
