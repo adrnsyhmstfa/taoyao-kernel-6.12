@@ -2432,8 +2432,9 @@ static struct cam_req_mgr_core_link *__cam_req_mgr_reserve_link(
 
 	in_q = kzalloc(sizeof(struct cam_req_mgr_req_queue),
 		GFP_KERNEL);
-	if (!in_q) {
+	if (!in_q) { /* COS17_R2_CAM_REQ_MGR_LINK_FIX */
 		CAM_ERR(CAM_CRM, "failed to create input queue, no mem");
+		atomic_set(&link->is_used, 0);
 		return NULL;
 	}
 
@@ -2477,7 +2478,12 @@ static struct cam_req_mgr_core_link *__cam_req_mgr_reserve_link(
 	return link;
 error:
 	mutex_unlock(&session->lock);
+	mutex_lock(&link->lock);
+	link->req.in_q = NULL;
+	link->parent = NULL;
+	mutex_unlock(&link->lock);
 	kfree(in_q);
+	atomic_set(&link->is_used, 0);
 	return NULL;
 }
 
