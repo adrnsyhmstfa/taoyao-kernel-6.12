@@ -1043,8 +1043,12 @@ void sde_encoder_destroy(struct drm_encoder *drm_enc)
 	drm_encoder_cleanup(drm_enc);
 	mutex_destroy(&sde_enc->enc_lock);
 
-	kfree(sde_enc->input_handler);
-	sde_enc->input_handler = NULL;
+	if (sde_enc->input_handler) { /* COS17_R2_SDE_ENC_INPUT_FIX */
+		if (sde_enc->input_handler->private)
+			input_unregister_handler(sde_enc->input_handler);
+		kfree(sde_enc->input_handler);
+		sde_enc->input_handler = NULL;
+	}
 
 	kfree(sde_enc);
 }
@@ -4090,6 +4094,7 @@ static void _sde_encoder_input_handler_register(
 			SDE_ERROR("input_handler_register failed, rc= %d\n",
 						 rc);
 			kfree(sde_enc->input_handler);
+			sde_enc->input_handler = NULL;
 		}
 	}
 }
