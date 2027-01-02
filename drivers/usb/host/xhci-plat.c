@@ -354,6 +354,7 @@ int xhci_plat_probe(struct platform_device *pdev, struct device *sysdev, const s
 
 put_usb3_hcd:
 	usb_put_hcd(xhci->shared_hcd);
+	xhci->shared_hcd = NULL; /* COS17_R5_XHCI_PLAT_FIX */
 
 dealloc_usb2_hcd:
 	usb_remove_hcd(hcd);
