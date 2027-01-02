@@ -145,7 +145,8 @@ int sspp_subblk_offset(struct sde_hw_pipe *ctx,
 	int rc = 0;
 	const struct sde_sspp_sub_blks *sblk;
 
-	if (!ctx)
+	/* COS17_R8_W2B_SDE_HW_SSPP_FIX */
+	if (!ctx || !ctx->cap || !ctx->cap->sblk)
 		return -EINVAL;
 
 	sblk = ctx->cap->sblk;
