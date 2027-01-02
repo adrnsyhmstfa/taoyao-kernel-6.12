@@ -919,9 +919,10 @@ static void xhci_free_virt_devices_depth_first(struct xhci_hcd *xhci, int slot_i
 		/* is this a hub device that added a tt_info to the tts list */
 		if (tt_info->slot_id == slot_id) {
 			/* are any devices using this tt_info? */
-			for (i = 1; i < HCS_MAX_SLOTS(xhci->hcs_params1); i++) {
-				vdev = xhci->devs[i];
-				if (vdev && (vdev->tt_info == tt_info))
+			for (i = 1; i <= HCS_MAX_SLOTS(xhci->hcs_params1); i++) { /* COS17_R5_XHCI_MEM_FIX */
+				struct xhci_virt_device *child = xhci->devs[i];
+
+				if (child && (child->tt_info == tt_info))
 					xhci_free_virt_devices_depth_first(
 						xhci, i);
 			}
@@ -2037,9 +2038,9 @@ static void xhci_add_in_port(struct xhci_hcd *xhci, unsigned int num_ports,
 		/* WTF? "Valid values are ‘1’ to MaxPorts" */
 		return;
 
-	port_cap = &xhci->port_caps[xhci->num_port_caps++];
-	if (xhci->num_port_caps > max_caps)
+	if (xhci->num_port_caps >= max_caps)
 		return;
+	port_cap = &xhci->port_caps[xhci->num_port_caps++];
 
 	port_cap->psi_count = XHCI_EXT_PORT_PSIC(temp);
 
@@ -2248,8 +2249,10 @@ static int xhci_setup_port_arrays(struct xhci_hcd *xhci, gfp_t flags)
 	if (!xhci->usb3_rhub.num_ports)
 		xhci_info(xhci, "USB3 root hub has no ports\n");
 
-	xhci_create_rhub_port_array(xhci, &xhci->usb2_rhub, flags);
-	xhci_create_rhub_port_array(xhci, &xhci->usb3_rhub, flags);
+	if (xhci_create_rhub_port_array(xhci, &xhci->usb2_rhub, flags))
+		return -ENOMEM;
+	if (xhci_create_rhub_port_array(xhci, &xhci->usb3_rhub, flags))
+		return -ENOMEM;
 
 	return 0;
 }
