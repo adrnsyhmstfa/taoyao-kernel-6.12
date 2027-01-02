@@ -474,6 +474,8 @@ static int xhci_init(struct usb_hcd *hcd)
 	}
 	retval = xhci_mem_init(xhci, GFP_KERNEL);
 	xhci_dbg_trace(xhci, trace_xhci_dbg_init, "Finished xhci_init");
+	if (retval) /* COS17_R5_XHCI_CORE_FIX */
+		return retval;
 
 	/* Initializing Compliance Mode Recovery Data If Needed */
 	if (xhci_compliance_mode_recovery_timer_quirk_check()) {
@@ -1235,6 +1237,7 @@ static int xhci_map_temp_buffer(struct usb_hcd *hcd, struct urb *urb)
 	if (dma_mapping_error(hcd->self.sysdev,
 			      urb->transfer_dma)) {
 		ret = -EAGAIN;
+		urb->transfer_buffer = NULL;
 		kfree(temp);
 	} else {
 		urb->transfer_flags |= URB_DMA_MAP_SINGLE;
@@ -2630,7 +2633,7 @@ static void xhci_add_ep_to_interval_table(struct xhci_hcd *xhci,
 	if (xhci_is_async_ep(ep_bw->type))
 		return;
 
-	if (udev->speed == USB_SPEED_SUPER) {
+	if (udev->speed >= USB_SPEED_SUPER) {
 		if (xhci_is_sync_in_ep(ep_bw->type))
 			xhci->devs[udev->slot_id]->bw_table->ss_bw_in +=
 				xhci_get_ss_bw_consumed(ep_bw);
@@ -3249,7 +3252,7 @@ static void xhci_endpoint_reset(struct usb_hcd *hcd,
 	 * Stop the endpoint to force xHC to update the output context
 	 */
 
-	if (!list_empty(&ep->ring->td_list)) {
+	if (!ep->ring || !list_empty(&ep->ring->td_list)) {
 		dev_err(&udev->dev, "EP not empty, refuse reset\n");
 		spin_unlock_irqrestore(&xhci->lock, flags);
 		xhci_free_command(xhci, cfg_cmd);
@@ -3664,6 +3667,11 @@ static int xhci_free_streams(struct usb_hcd *hcd, struct usb_device *udev,
 	 * each endpoint it grouped into one call to xhci_alloc_streams().
 	 */
 	ep_index = xhci_get_endpoint_index(&eps[0]->desc);
+	if (!vdev->eps[ep_index].stream_info ||
+	    !vdev->eps[ep_index].stream_info->free_streams_command) {
+		spin_unlock_irqrestore(&xhci->lock, flags);
+		return -EINVAL;
+	}
 	command = vdev->eps[ep_index].stream_info->free_streams_command;
 	ctrl_ctx = xhci_get_input_control_ctx(command->in_ctx);
 	if (!ctrl_ctx) {
@@ -3700,8 +3708,15 @@ static int xhci_free_streams(struct usb_hcd *hcd, struct usb_device *udev,
 	/* xHC rejected the configure endpoint command for some reason, so we
 	 * leave the streams rings intact.
 	 */
-	if (ret < 0)
+	if (ret < 0) {
+		spin_lock_irqsave(&xhci->lock, flags);
+		for (i = 0; i < num_eps; i++) {
+			ep_index = xhci_get_endpoint_index(&eps[i]->desc);
+			vdev->eps[ep_index].ep_state &= ~EP_GETTING_NO_STREAMS;
+		}
+		spin_unlock_irqrestore(&xhci->lock, flags);
 		return ret;
+	}
 
 	/*
 	 * dma_free_coherent() called by xhci_free_stream_info() may sleep,
@@ -4156,7 +4171,7 @@ int xhci_alloc_dev(struct usb_hcd *hcd, struct usb_device *udev)
 	return 1;
 
 disable_slot:
-	xhci_disable_and_free_slot(xhci, udev->slot_id);
+	xhci_disable_and_free_slot(xhci, slot_id);
 
 	return 0;
 }
@@ -4383,6 +4398,9 @@ int xhci_find_raw_port_number(struct usb_hcd *hcd, int port1)
 	struct xhci_hub *rhub;
 
 	rhub = xhci_get_rhub(hcd);
+	if (port1 < 1 || port1 > rhub->num_ports || !rhub->ports ||
+	    !rhub->ports[port1 - 1])
+		return 0;
 	return rhub->ports[port1 - 1]->hw_portnum + 1;
 }
 
@@ -5421,6 +5439,10 @@ static void xhci_clear_tt_buffer_complete(struct usb_hcd *hcd,
 
 	spin_lock_irqsave(&xhci->lock, flags);
 	udev = (struct usb_device *)ep->hcpriv;
+	if (!udev || !udev->slot_id || !xhci->devs[udev->slot_id]) {
+		spin_unlock_irqrestore(&xhci->lock, flags);
+		return;
+	}
 	slot_id = udev->slot_id;
 	ep_index = xhci_get_endpoint_index(&ep->desc);
 
