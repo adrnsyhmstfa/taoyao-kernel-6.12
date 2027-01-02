@@ -329,7 +329,7 @@ void sde_vbif_set_ot_limit(struct sde_kms *sde_kms,
 	u32 ot_lim;
 	int ret, i;
 
-	if (!sde_kms) {
+	if (!sde_kms || !params) {
 		SDE_ERROR("invalid arguments\n");
 		return;
 	}
@@ -410,6 +410,9 @@ void mdp_vbif_lock(struct platform_device *parent_pdev, bool enable)
 	struct sde_kms *sde_kms;
 	struct sde_hw_vbif *vbif = NULL;
 	int i;
+
+	if (!parent_pdev)
+		return;
 
 	ddev = platform_get_drvdata(parent_pdev);
 	if (!ddev || !ddev_to_msm_kms(ddev)) {
@@ -605,7 +608,7 @@ void sde_vbif_set_qos_remap(struct sde_kms *sde_kms,
 		return;
 	}
 
-	if (params->client_type > VBIF_MAX_CLIENT) {
+	if (params->client_type >= VBIF_MAX_CLIENT) {
 		SDE_ERROR("invalid client type:%d\n", params->client_type);
 		return;
 	}
@@ -684,7 +687,8 @@ void sde_vbif_init_memtypes(struct sde_kms *sde_kms)
 		vbif = sde_kms->hw_vbif[i];
 		if (vbif && vbif->cap && vbif->ops.set_mem_type[vbif->hw.disp_op]) {
 			mutex_lock(&vbif->mutex);
-			for (j = 0; j < vbif->cap->memtype_count; j++)
+			for (j = 0; j < vbif->cap->memtype_count &&
+					j < ARRAY_SIZE(vbif->cap->memtype); j++)
 				vbif->ops.set_mem_type[vbif->hw.disp_op](
 						vbif, j, vbif->cap->memtype[j]);
 			mutex_unlock(&vbif->mutex);
