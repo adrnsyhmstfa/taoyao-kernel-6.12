@@ -71,8 +71,8 @@ void msm_hdcp_notify_topology(struct device *dev)
 		return;
 	}
 
-	hdcp = dev_get_drvdata(dev);
-	if (!hdcp) {
+	hdcp = dev_get_drvdata(dev); /* COS17_R8_W3_MSM_HDCP_FIX */
+	if (!hdcp || !hdcp->device) {
 		pr_err("invalid driver pointer\n");
 		return;
 	}
@@ -166,6 +166,9 @@ static ssize_t tp_store(struct device *dev, struct device_attribute *attr,
 		pr_err("invalid driver pointer\n");
 		return -ENODEV;
 	}
+
+	if (!count)
+		return -EINVAL;
 
 	msgid = buf[0];
 
