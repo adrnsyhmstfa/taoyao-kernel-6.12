@@ -104,7 +104,8 @@ static int ion_query_heaps(struct ion_heap_query *query)
 {
 	struct ion_device *dev = internal_dev;
 	struct ion_heap_data __user *buffer = u64_to_user_ptr(query->heaps);
-	int ret = -EINVAL, cnt = 0, max_cnt;
+	int ret = -EINVAL;
+	u32 cnt = 0, max_cnt;
 	struct ion_heap *heap;
 	struct ion_heap_data hdata;
 
@@ -117,7 +118,7 @@ static int ion_query_heaps(struct ion_heap_query *query)
 		goto out;
 	}
 
-	if (query->cnt <= 0)
+	if (!query->cnt)
 		goto out;
 
 	max_cnt = query->cnt;
