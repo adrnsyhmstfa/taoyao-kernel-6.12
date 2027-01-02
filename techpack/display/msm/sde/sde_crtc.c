@@ -842,8 +842,9 @@ static ssize_t fps_periodicity_ms_store(struct device *device,
 		struct device_attribute *attr, const char *buf, size_t count)
 {
 	struct drm_crtc *crtc;
-	struct sde_crtc *sde_crtc;
+	struct sde_crtc *sde_crtc; /* COS17_R8_W2A_SDE_CRTC_FIX */
 	int res;
+	u32 val;
 
 	/* Base of the input */
 	int cnt = 10;
@@ -859,19 +860,18 @@ static ssize_t fps_periodicity_ms_store(struct device *device,
 
 	sde_crtc = to_sde_crtc(crtc);
 
-	res = kstrtou32(buf, cnt, &sde_crtc->fps_info.fps_periodic_duration);
+	res = kstrtou32(buf, cnt, &val);
 	if (res < 0)
 		return res;
 
-	if (sde_crtc->fps_info.fps_periodic_duration <= 0)
+	if (val == 0)
 		sde_crtc->fps_info.fps_periodic_duration =
 						DEFAULT_FPS_PERIOD_1_SEC;
-	else if ((sde_crtc->fps_info.fps_periodic_duration) * MILI_TO_MICRO >
-						MAX_FPS_PERIOD_5_SECONDS)
+	else if (val > MAX_FPS_PERIOD_5_SECONDS / MILI_TO_MICRO)
 		sde_crtc->fps_info.fps_periodic_duration =
 						MAX_FPS_PERIOD_5_SECONDS;
 	else
-		sde_crtc->fps_info.fps_periodic_duration *= MILI_TO_MICRO;
+		sde_crtc->fps_info.fps_periodic_duration = val * MILI_TO_MICRO;
 
 	return count;
 }
@@ -970,7 +970,7 @@ static ssize_t measured_fps_show(struct device *device,
 		diff_us = (u64)ktime_us_delta(current_time,
 			sde_crtc->fps_info.time_buf[current_time_index]);
 
-		if (diff_us >= sde_crtc->fps_info.fps_periodic_duration) {
+		if (diff_us > 0 && diff_us >= sde_crtc->fps_info.fps_periodic_duration) {
 
 			/* Multiplying with 10 to get fps in floating point */
 			fps = (frame_count) * DEFAULT_FPS_PERIOD_1_SEC * 10;
@@ -1030,6 +1030,8 @@ static ssize_t retire_frame_event_show(struct device *device,
 	}
 
 	crtc = dev_get_drvdata(device);
+	if (!crtc)
+		return -EINVAL;
 	sde_crtc = to_sde_crtc(crtc);
 	return scnprintf(buf, PAGE_SIZE, "RETIRE_FRAME_TIME=%llu\n",
 			ktime_to_ns(sde_crtc->retire_frame_event_time));
@@ -1703,7 +1705,8 @@ static int _sde_crtc_set_lm_roi(struct drm_crtc *crtc,
 	const struct sde_rect *lm_bounds;
 	struct sde_rect *lm_roi;
 
-	if (!crtc || !state || lm_idx >= ARRAY_SIZE(crtc_state->lm_bounds))
+	if (!crtc || !state || lm_idx < 0 ||
+			lm_idx >= ARRAY_SIZE(crtc_state->lm_bounds))
 		return -EINVAL;
 
 	sde_kms = _sde_crtc_get_kms(crtc);
@@ -1899,7 +1902,7 @@ static int _sde_crtc_check_planes_within_crtc_roi(struct drm_crtc *crtc,
 		struct sde_rect plane_roi, intersection;
 
 		if (IS_ERR_OR_NULL(pstate)) {
-			int rc = PTR_ERR(pstate);
+			int rc = pstate ? PTR_ERR(pstate) : -EINVAL;
 
 			SDE_ERROR("%s: failed to get plane%d state, %d\n",
 					sde_crtc->name, plane->base.id, rc);
@@ -2611,8 +2614,17 @@ static void _sde_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 				goto end;
 			}
 
+			if (pstate->stage >= SDE_STAGE_MAX) {
+				SDE_ERROR("invalid stage %d\n", pstate->stage);
+				goto end;
+			}
 			stage_cfg = &sde_crtc->stage_cfg[layout_idx];
-			stage_idx = zpos_cnt[layout_idx][pstate->stage]++;
+			stage_idx = zpos_cnt[layout_idx][pstate->stage];
+			if (stage_idx >= PIPES_PER_STAGE) {
+				SDE_ERROR("stage %d overflow %d\n", pstate->stage, stage_idx);
+				goto end;
+			}
+			zpos_cnt[layout_idx][pstate->stage]++;
 			stage_cfg->stage[pstate->stage][stage_idx] =
 						sde_plane_pipe(plane);
 			stage_cfg->multirect_index[pstate->stage][stage_idx] =
@@ -2792,7 +2804,7 @@ static void _sde_crtc_blend_setup(struct drm_crtc *crtc,
 	}
 
 	for (i = 0; i < sde_crtc->num_mixers; i++) {
-		if (!mixer[i].hw_lm) {
+		if (!mixer[i].hw_lm || !mixer[i].hw_ctl) {
 			SDE_ERROR("invalid lm or ctl assigned to mixer\n");
 			return;
 		}
@@ -2891,7 +2903,7 @@ int sde_crtc_find_plane_fb_modes(struct drm_crtc *crtc,
 	uint32_t mode = 0;
 	int rc;
 
-	if (!crtc) {
+	if (!crtc || !fb_ns || !fb_sec || !fb_sec_dir) {
 		SDE_ERROR("invalid state\n");
 		return -EINVAL;
 	}
@@ -2901,9 +2913,10 @@ int sde_crtc_find_plane_fb_modes(struct drm_crtc *crtc,
 	*fb_sec_dir = 0;
 	drm_atomic_crtc_for_each_plane(plane, crtc) {
 		if (IS_ERR_OR_NULL(plane) || IS_ERR_OR_NULL(plane->state)) {
-			rc = PTR_ERR(plane);
+			rc = IS_ERR(plane) ? PTR_ERR(plane) :
+			     (plane && IS_ERR(plane->state) ? PTR_ERR(plane->state) : -EINVAL);
 			SDE_ERROR("crtc%d failed to get plane%d state%d\n",
-					DRMID(crtc), DRMID(plane), rc);
+					DRMID(crtc), IS_ERR_OR_NULL(plane) ? -1 : DRMID(plane), rc);
 			return rc;
 		}
 		sde_pstate = to_sde_plane_state(plane->state);
@@ -3067,7 +3080,7 @@ int sde_crtc_get_secure_transition_ops(struct drm_crtc *crtc,
 	}
 
 	sde_kms = _sde_crtc_get_kms(crtc);
-	if (!sde_kms)
+	if (!sde_kms || !sde_kms->catalog)
 		return -EINVAL;
 
 	smmu_state = &sde_kms->smmu_state;
@@ -3345,6 +3358,9 @@ static void _sde_crtc_dest_scaler_setup(struct drm_crtc *crtc)
 				continue;
 
 			lm_idx = cfg->idx;
+			if (lm_idx >= sde_crtc->num_mixers ||
+					lm_idx >= ARRAY_SIZE(sde_crtc->mixers))
+				continue;
 			hw_lm  = sde_crtc->mixers[lm_idx].hw_lm;
 			hw_ctl = sde_crtc->mixers[lm_idx].hw_ctl;
 			hw_ds  = sde_crtc->mixers[lm_idx].hw_ds;
@@ -3582,6 +3598,10 @@ static void sde_crtc_frame_event_cb(void *data, u32 event, ktime_t ts)
 	sde_crtc = to_sde_crtc(crtc);
 	priv = crtc->dev->dev_private;
 	crtc_id = drm_crtc_index(crtc);
+	if (crtc_id >= ARRAY_SIZE(priv->event_thread)) {
+		SDE_ERROR("invalid crtc_id %u\n", crtc_id);
+		return;
+	}
 
 	SDE_DEBUG("crtc%d\n", crtc->base.id);
 	SDE_EVT32_VERBOSE(DRMID(crtc), event);
@@ -3667,10 +3687,15 @@ void sde_crtc_prepare_commit(struct drm_crtc *crtc,
 void sde_crtc_complete_flip(struct drm_crtc *crtc,
 		struct drm_file *file)
 {
-	struct sde_crtc *sde_crtc = to_sde_crtc(crtc);
-	struct drm_device *dev = crtc->dev;
+	struct sde_crtc *sde_crtc;
+	struct drm_device *dev;
 	struct drm_pending_vblank_event *event;
 	unsigned long flags;
+
+	if (!crtc || !crtc->dev)
+		return;
+	sde_crtc = to_sde_crtc(crtc);
+	dev = crtc->dev;
 
 	spin_lock_irqsave(&dev->event_lock, flags);
 	event = sde_crtc->event;
@@ -3740,7 +3765,7 @@ u32 sde_crtc_get_dfps_maxfps(struct drm_crtc *crtc)
 {
 	struct drm_encoder *encoder;
 
-	if (!crtc || !crtc->dev) {
+	if (!crtc || !crtc->dev || !crtc->state) {
 		SDE_ERROR("invalid crtc\n");
 		return 0;
 	}
@@ -4399,7 +4424,8 @@ static int _sde_crtc_set_dest_scaler(struct sde_crtc *sde_crtc,
 	struct sde_drm_dest_scaler_cfg *ds_cfg_usr;
 	struct sde_drm_scaler_v2 scaler_v2;
 	void __user *scaler_v2_usr;
-	int i, count;
+	int i;
+	u32 count;
 
 	if (!sde_crtc || !cstate) {
 		SDE_ERROR("invalid sde_crtc/state\n");
@@ -4635,6 +4661,11 @@ static int _sde_crtc_check_dest_scaler_validate_ds(struct drm_crtc *crtc,
 		}
 
 		hw_ds = sde_crtc->mixers[lm_idx].hw_ds;
+		if (!hw_ds || !hw_ds->scl || !hw_ds->scl->top) {
+			SDE_ERROR("crtc%d: invalid hw_ds for lm %d\n",
+					crtc->base.id, lm_idx);
+			return -EINVAL;
+		}
 
 		if (!max_in_width && !max_out_width) {
 			max_in_width = hw_ds->scl->top->maxinputwidth;
@@ -5349,11 +5380,15 @@ static void _sde_crtc_setup_mixer_for_encoder(
 {
 	struct sde_crtc *sde_crtc = to_sde_crtc(crtc);
 	struct sde_kms *sde_kms = _sde_crtc_get_kms(crtc);
-	struct sde_rm *rm = &sde_kms->rm;
+	struct sde_rm *rm;
 	struct sde_crtc_mixer *mixer;
 	struct sde_hw_ctl *last_valid_ctl = NULL;
 	int i;
 	struct sde_rm_hw_iter lm_iter, ctl_iter, dspp_iter, ds_iter;
+
+	if (!sde_kms)
+		return;
+	rm = &sde_kms->rm;
 
 	sde_rm_init_hw_iter(&lm_iter, enc->base.id, SDE_HW_BLK_LM);
 	sde_rm_init_hw_iter(&ctl_iter, enc->base.id, SDE_HW_BLK_CTL);
@@ -5708,7 +5743,8 @@ static void _sde_crtc_atomic_begin(struct drm_crtc *crtc,
 	_sde_crtc_dest_scaler_setup(crtc);
 	sde_cp_crtc_apply_noise(crtc, old_state);
 
-	if (crtc->state->mode_changed || sde_kms->perf.catalog->uidle_cfg.dirty)
+	if (crtc->state->mode_changed ||
+			(sde_kms->perf.catalog && sde_kms->perf.catalog->uidle_cfg.dirty))
 		sde_core_perf_crtc_update_uidle(crtc, true);
 
 	/* update cached_encoder_mask if new conn is added or removed */
@@ -5814,7 +5850,7 @@ static void sde_crtc_atomic_flush_common(struct drm_crtc *crtc,
 	struct sde_connector *sde_conn = NULL;
 	int i;
 
-	if (!crtc || !crtc->dev || !crtc->dev->dev_private) {
+	if (!crtc || !crtc->dev || !crtc->dev->dev_private || !crtc->state) {
 		SDE_ERROR("invalid crtc\n");
 		return;
 	}
@@ -6041,7 +6077,7 @@ static void _sde_crtc_remove_pipe_flush(struct drm_crtc *crtc)
 
 	sde_crtc = to_sde_crtc(crtc);
 	mixer = sde_crtc->mixers;
-	if (!mixer)
+	if (!sde_crtc->num_mixers || !mixer->hw_ctl)
 		return;
 	ctl = mixer->hw_ctl;
 
@@ -6271,7 +6307,7 @@ void sde_crtc_commit_kickoff(struct drm_crtc *crtc,
 	bool is_vid = false;
 	enum msm_disp_op disp_op;
 
-	if (!crtc) {
+	if (!crtc || !crtc->state) {
 		SDE_ERROR("invalid argument\n");
 		return;
 	}
@@ -6440,7 +6476,7 @@ static int _sde_crtc_vblank_enable(
 
 	crtc = &sde_crtc->base;
 	SDE_EVT32(DRMID(crtc), enable, sde_crtc->enabled,
-			crtc->state->encoder_mask,
+			crtc->state ? crtc->state->encoder_mask : 0,
 			sde_crtc->cached_encoder_mask);
 
 	intf_mode = sde_crtc_get_intf_mode(crtc, crtc->state);
@@ -6626,6 +6662,8 @@ static void sde_crtc_clear_cached_mixer_cfg(struct drm_crtc *crtc)
 	/* clearing lm cfg marks it dirty to force reprogramming next update */
 	for (lm_idx = 0; lm_idx < sde_crtc->num_mixers; lm_idx++) {
 		hw_lm = sde_crtc->mixers[lm_idx].hw_lm;
+		if (!hw_lm)
+			continue;
 		hw_lm->cfg.out_width = 0;
 		hw_lm->cfg.out_height = 0;
 	}
@@ -6635,9 +6673,14 @@ static void sde_crtc_clear_cached_mixer_cfg(struct drm_crtc *crtc)
 
 void sde_crtc_reset_sw_state(struct drm_crtc *crtc)
 {
-	struct sde_crtc_state *cstate = to_sde_crtc_state(crtc->state);
+	struct sde_crtc_state *cstate;
 	struct drm_plane *plane;
-	struct sde_crtc *sde_crtc = to_sde_crtc(crtc);
+	struct sde_crtc *sde_crtc;
+
+	if (!crtc || !crtc->state)
+		return;
+	cstate = to_sde_crtc_state(crtc->state);
+	sde_crtc = to_sde_crtc(crtc);
 
 	/* mark planes, mixers, and other blocks dirty for next update */
 	drm_atomic_crtc_for_each_plane(plane, crtc)
@@ -6658,6 +6701,9 @@ static void sde_crtc_post_ipc(struct drm_crtc *crtc)
 	struct sde_crtc *sde_crtc;
 	struct sde_crtc_state *cstate;
 	struct drm_encoder *encoder;
+
+	if (!crtc || !crtc->state)
+		return;
 
 	sde_crtc = to_sde_crtc(crtc);
 	cstate = to_sde_crtc_state(crtc->state);
@@ -6837,8 +6883,13 @@ static void sde_crtc_power_event_cb(void *data, u32 event)
 
 static void _sde_crtc_reset(struct drm_crtc *crtc)
 {
-	struct sde_crtc *sde_crtc = to_sde_crtc(crtc);
-	struct sde_crtc_state *cstate = to_sde_crtc_state(crtc->state);
+	struct sde_crtc *sde_crtc;
+	struct sde_crtc_state *cstate;
+
+	if (!crtc || !crtc->state)
+		return;
+	sde_crtc = to_sde_crtc(crtc);
+	cstate = to_sde_crtc_state(crtc->state);
 
 	/* mark mixer cfgs dirty before wiping them */
 	sde_crtc_clear_cached_mixer_cfg(crtc);
@@ -6907,7 +6958,8 @@ static void sde_crtc_disable(struct drm_crtc *crtc)
 	sde_cp_crtc_suspend(crtc);
 
 	mutex_unlock(&sde_crtc->crtc_lock);
-	kthread_flush_worker(&priv->event_thread[crtc->index].worker);
+	if (crtc->index < ARRAY_SIZE(priv->event_thread))
+		kthread_flush_worker(&priv->event_thread[crtc->index].worker);
 	mutex_lock(&sde_crtc->crtc_lock);
 
 	kthread_cancel_delayed_work_sync(&sde_crtc->static_cache_read_work);
@@ -7479,7 +7531,7 @@ static int _sde_crtc_check_secure_state_smmu_translation(struct drm_crtc *crtc,
 	 * In video mode check for null commit before transition
 	 * from secure to non secure and vice versa
 	 */
-	if (is_video_mode && smmu_state &&
+	if (is_video_mode && smmu_state && crtc->state &&
 		state->plane_mask && crtc->state->plane_mask &&
 		((fb_sec_dir && ((smmu_state->state == ATTACHED) &&
 			(secure == SDE_DRM_SEC_ONLY))) ||
@@ -7632,7 +7684,7 @@ static int _sde_crtc_check_get_pstates(struct drm_crtc *crtc,
 
 	drm_atomic_crtc_state_for_each_plane_state(plane, pstate, state) {
 		if (IS_ERR_OR_NULL(pstate)) {
-			rc = PTR_ERR(pstate);
+			rc = pstate ? PTR_ERR(pstate) : -EINVAL;
 			SDE_ERROR("%s: failed to get plane%d state, %d\n",
 					sde_crtc->name, plane->base.id, rc);
 			return rc;
@@ -7664,7 +7716,16 @@ static int _sde_crtc_check_get_pstates(struct drm_crtc *crtc,
 			}
 		}
 
+		if (pstates[*cnt].pipe_id >= SSPP_MAX) {
+			SDE_ERROR("invalid pipe_id %d\n", pstates[*cnt].pipe_id);
+			return -EINVAL;
+		}
 		if (pipe_staged[pstates[*cnt].pipe_id]) {
+			if (multirect_count >= SDE_MULTIRECT_PLANE_MAX) {
+				SDE_ERROR("multirect_count overflow %d\n",
+						multirect_count);
+				return -EINVAL;
+			}
 			multirect_plane[multirect_count].r0 =
 				pipe_staged[pstates[*cnt].pipe_id];
 			multirect_plane[multirect_count].r1 = pstate;
@@ -7802,7 +7863,7 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 		}
 
 		/* verify z_pos setting before using it */
-		if (z_pos >= SDE_STAGE_MAX - SDE_STAGE_0) {
+		if (z_pos < 0 || z_pos >= SDE_STAGE_MAX - SDE_STAGE_0) {
 			SDE_ERROR("> %d plane stages assigned\n",
 					SDE_STAGE_MAX - SDE_STAGE_0);
 			return -EINVAL;
@@ -8003,7 +8064,7 @@ static int _sde_crtc_atomic_check(struct drm_crtc *crtc,
 	struct drm_connector_list_iter conn_iter;
 	enum msm_disp_op disp_op;
 
-	if (!crtc) {
+	if (!crtc || !state) {
 		SDE_ERROR("invalid crtc\n");
 		return -EINVAL;
 	}
@@ -8301,6 +8362,9 @@ static void sde_crtc_install_dest_scale_properties(struct sde_crtc *sde_crtc,
 			catalog->mdp[0].has_dest_scaler);
 	sde_kms_info_add_keyint(info, "dest_scaler_count",
 				catalog->ds_count);
+
+	if (!catalog->ds_count)
+		return;
 
 	if (catalog->ds[0].top) {
 		sde_kms_info_add_keyint(info,
@@ -9115,7 +9179,7 @@ static int sde_crtc_atomic_get_property(struct drm_crtc *crtc,
 	struct sde_crtc_state *cstate;
 	int ret = -EINVAL, i;
 
-	if (!crtc || !state) {
+	if (!crtc || !state || !property || !val) {
 		SDE_ERROR("invalid argument(s)\n");
 		goto end;
 	}
@@ -9281,6 +9345,8 @@ static int _sde_debugfs_status_show(struct seq_file *s, void *data)
 
 	sde_crtc = s->private;
 	crtc = &sde_crtc->base;
+	if (!crtc->state)
+		return -EINVAL;
 	cstate = to_sde_crtc_state(crtc->state);
 
 	mutex_lock(&sde_crtc->crtc_lock);
@@ -9333,7 +9399,7 @@ static int _sde_debugfs_status_show(struct seq_file *s, void *data)
 		seq_printf(s, "\tplane:%u stage:%d rotation:%d\n",
 			plane->base.id, pstate->stage, pstate->rotation);
 
-		if (plane->state->fb) {
+		if (plane->state->fb && plane->state->fb->format) {
 			fb = plane->state->fb;
 
 			seq_printf(s, "\tfb:%d image format:%4.4s wxh:%ux%u ",
@@ -9642,10 +9708,18 @@ static const struct file_operations __prefix ## _fops = {		\
 
 static int sde_crtc_debugfs_state_show(struct seq_file *s, void *v)
 {
-	struct drm_crtc *crtc = (struct drm_crtc *) s->private;
-	struct sde_crtc *sde_crtc = to_sde_crtc(crtc);
-	struct sde_crtc_state *cstate = to_sde_crtc_state(crtc->state);
+	struct drm_crtc *crtc;
+	struct sde_crtc *sde_crtc;
+	struct sde_crtc_state *cstate;
 	int i;
+
+	if (!s || !s->private)
+		return -EINVAL;
+	crtc = (struct drm_crtc *) s->private;
+	if (!crtc->state)
+		return -EINVAL;
+	sde_crtc = to_sde_crtc(crtc);
+	cstate = to_sde_crtc_state(crtc->state);
 
 	seq_printf(s, "num_connectors: %d\n", cstate->num_connectors);
 	seq_printf(s, "client type: %d\n", sde_crtc_get_client_type(crtc));
@@ -9685,6 +9759,8 @@ static int _sde_debugfs_fence_status_show(struct seq_file *s, void *data)
 	sde_crtc = s->private;
 	crtc = &sde_crtc->base;
 	dev = crtc->dev;
+	if (!crtc->state)
+		return -EINVAL;
 	cstate = to_sde_crtc_state(crtc->state);
 
 	if (!sde_crtc->kickoff_in_progress)
@@ -9999,6 +10075,10 @@ int sde_crtc_event_queue(struct drm_crtc *crtc,
 	sde_crtc = to_sde_crtc(crtc);
 	priv = crtc->dev->dev_private;
 	crtc_id = drm_crtc_index(crtc);
+	if (crtc_id >= ARRAY_SIZE(priv->event_thread)) {
+		SDE_ERROR("invalid crtc_id %u\n", crtc_id);
+		return -EINVAL;
+	}
 
 	/*
 	 * Obtain an event struct from the private cache. This event
@@ -10174,7 +10254,7 @@ void sde_crtc_static_cache_read_kickoff(struct drm_crtc *crtc)
 	struct msm_drm_thread *disp_thread;
 	struct sde_crtc *sde_crtc;
 	struct sde_crtc_state *cstate;
-	u32 msecs_fps = 0;
+	u32 msecs_fps = 0, fps;
 
 	if (!crtc)
 		return;
@@ -10187,12 +10267,17 @@ void sde_crtc_static_cache_read_kickoff(struct drm_crtc *crtc)
 		return;
 
 	priv = dev->dev_private;
+	if (crtc->index >= ARRAY_SIZE(priv->disp_thread))
+		return;
 	disp_thread = &priv->disp_thread[crtc->index];
 
 	if (sde_crtc->cache_state != CACHE_STATE_FRAME_WRITE)
 		return;
 
-	msecs_fps = DIV_ROUND_UP((1 * 1000), sde_crtc_get_fps_mode(crtc));
+	fps = sde_crtc_get_fps_mode(crtc);
+	if (!fps)
+		return;
+	msecs_fps = DIV_ROUND_UP((1 * 1000), fps);
 
 	/* Kickoff transition to read state after next vblank */
 	kthread_queue_delayed_work(&disp_thread->worker,
@@ -10275,14 +10360,11 @@ struct drm_crtc *sde_crtc_init(struct drm_device *dev, struct drm_plane *plane)
 
 	/* Below parameters are for fps calculation for sysfs node */
 	sde_crtc->fps_info.fps_periodic_duration = DEFAULT_FPS_PERIOD_1_SEC;
-	sde_crtc->fps_info.time_buf = kmalloc_array(MAX_FRAME_COUNT,
+	sde_crtc->fps_info.time_buf = kcalloc(MAX_FRAME_COUNT,
 			sizeof(ktime_t), GFP_KERNEL);
 
 	if (!sde_crtc->fps_info.time_buf)
 		SDE_ERROR("invalid buffer\n");
-	else
-		memset(sde_crtc->fps_info.time_buf, 0,
-			sizeof(*(sde_crtc->fps_info.time_buf)));
 
 	INIT_LIST_HEAD(&sde_crtc->frame_event_list);
 	INIT_LIST_HEAD(&sde_crtc->user_event_list);
@@ -10393,6 +10475,7 @@ int sde_crtc_post_init(struct drm_device *dev, struct drm_crtc *crtc)
 			rc = -EINVAL;
 		else
 			rc = PTR_ERR(sde_crtc->sysfs_dev);
+		sde_crtc->sysfs_dev = NULL;
 		goto end;
 	}
 
@@ -10555,8 +10638,13 @@ int sde_crtc_register_custom_event(struct sde_kms *kms,
 	struct sde_crtc *crtc = NULL;
 	int ret;
 
+	if (!crtc_drm || !kms || !kms->dev) {
+		DRM_ERROR("invalid crtc_drm %pK kms %pK dev %pK\n", crtc_drm,
+			kms, ((kms) ? (kms->dev) : NULL));
+		return -EINVAL;
+	}
 	crtc = to_sde_crtc(crtc_drm);
-	if (!crtc || !kms || !kms->dev) {
+	if (!crtc) {
 		DRM_ERROR("invalid sde_crtc %pK kms %pK dev %pK\n", crtc,
 			kms, ((kms) ? (kms->dev) : NULL));
 		return -EINVAL;
