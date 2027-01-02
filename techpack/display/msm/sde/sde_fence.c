@@ -1517,6 +1517,9 @@ void sde_fence_list_dump(struct dma_fence *fence, struct seq_file **s)
 {
 	char timeline_str[TIMELINE_VAL_LENGTH] = {0};
 
+	if (!fence || !s || !*s)
+		return;
+
 #if (KERNEL_VERSION(6, 16, 0) > LINUX_VERSION_CODE)
 	if (fence->ops->timeline_value_str)
 		fence->ops->timeline_value_str(fence,
@@ -1537,7 +1540,7 @@ void sde_debugfs_timeline_dump(struct sde_fence_context *ctx,
 	struct sde_fence *fc, *next;
 	struct dma_fence *fence;
 
-	if (!ctx || !drm_obj) {
+	if (!ctx || !drm_obj || !s || !*s) {
 		SDE_ERROR("invalid input params\n");
 		return;
 	}
