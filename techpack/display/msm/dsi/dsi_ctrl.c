@@ -662,12 +662,13 @@ static int dsi_ctrl_check_state(struct dsi_ctrl *dsi_ctrl,
 
 bool dsi_ctrl_validate_host_state(struct dsi_ctrl *dsi_ctrl)
 {
-	struct dsi_ctrl_state_info *state = &dsi_ctrl->current_state;
+	struct dsi_ctrl_state_info *state;
 
-	if (!state) {
+	if (!dsi_ctrl) {
 		DSI_CTRL_ERR(dsi_ctrl, "Invalid host state for DSI controller\n");
-		return -EINVAL;
+		return false;
 	}
+	state = &dsi_ctrl->current_state;
 
 	if (!state->host_initialized)
 		return false;
@@ -897,7 +898,7 @@ static int dsi_ctrl_supplies_deinit(struct dsi_ctrl *ctrl)
 	struct dsi_regulator_info *regs;
 
 	regs = &ctrl->pwr_info.digital;
-	for (i = 0; i < regs->count; i++) {
+	for (i = 0; regs->vregs && i < regs->count; i++) {
 		if (!regs->vregs[i].vreg)
 			DSI_CTRL_ERR(ctrl,
 				"vreg is NULL, should not reach here\n");
@@ -906,7 +907,7 @@ static int dsi_ctrl_supplies_deinit(struct dsi_ctrl *ctrl)
 	}
 
 	regs = &ctrl->pwr_info.host_pwr;
-	for (i = 0; i < regs->count; i++) {
+	for (i = 0; regs->vregs && i < regs->count; i++) {
 		if (!regs->vregs[i].vreg)
 			DSI_CTRL_ERR(ctrl,
 				"vreg is NULL, should not reach here\n");
@@ -914,13 +915,13 @@ static int dsi_ctrl_supplies_deinit(struct dsi_ctrl *ctrl)
 			devm_regulator_put(regs->vregs[i].vreg);
 	}
 
-	if (!ctrl->pwr_info.host_pwr.vregs) {
+	if (ctrl->pwr_info.host_pwr.vregs) {
 		devm_kfree(&ctrl->pdev->dev, ctrl->pwr_info.host_pwr.vregs);
 		ctrl->pwr_info.host_pwr.vregs = NULL;
 		ctrl->pwr_info.host_pwr.count = 0;
 	}
 
-	if (!ctrl->pwr_info.digital.vregs) {
+	if (ctrl->pwr_info.digital.vregs) {
 		devm_kfree(&ctrl->pdev->dev, ctrl->pwr_info.digital.vregs);
 		ctrl->pwr_info.digital.vregs = NULL;
 		ctrl->pwr_info.digital.count = 0;
@@ -959,6 +960,8 @@ static int dsi_ctrl_supplies_init(struct platform_device *pdev,
 		if (IS_ERR(vreg)) {
 			DSI_CTRL_ERR(ctrl, "failed to get %s regulator\n",
 			       regs->vregs[i].vreg_name);
+			for (--i; i >= 0; i--)
+				devm_regulator_put(regs->vregs[i].vreg);
 			rc = PTR_ERR(vreg);
 			goto error_host_pwr;
 		}
@@ -1067,11 +1070,18 @@ static int dsi_ctrl_update_link_freqs(struct dsi_ctrl *dsi_ctrl,
 	struct dsi_host_common_cfg *host_cfg = &config->common_config;
 	struct dsi_split_link_config *split_link = &host_cfg->split_link;
 	struct dsi_mode_info *timing = &config->video_timing;
-	u64 dsi_transfer_time_us = mode->priv_info->dsi_transfer_time_us;
-	u64 min_dsi_clk_hz = mode->priv_info->min_dsi_clk_hz;
+	u64 dsi_transfer_time_us;
+	u64 min_dsi_clk_hz;
+
+	if (!mode || !mode->priv_info || !timing->refresh_rate)
+		return -EINVAL;
+	dsi_transfer_time_us = mode->priv_info->dsi_transfer_time_us;
+	min_dsi_clk_hz = mode->priv_info->min_dsi_clk_hz;
 
 	/* Get bits per pxl in destination format */
 	bpp = dsi_ctrl_pixel_format_to_bpp(host_cfg->dst_format);
+	if (!bpp)
+		return -EINVAL;
 	frame_time_us = mult_frac(1000, 1000, (timing->refresh_rate));
 
 	if (host_cfg->data_lanes & DSI_DATA_LANE_0)
@@ -1126,6 +1136,8 @@ static int dsi_ctrl_update_link_freqs(struct dsi_ctrl *dsi_ctrl,
 		byte_clk_rate = ((byte_clk_rate + 1) & ~BIT(0));
 		byte_intf_clk_rate = byte_clk_rate;
 		byte_intf_clk_div = host_cfg->byte_intf_clk_div;
+		if (!byte_intf_clk_div)
+			return -EINVAL;
 		do_div(byte_intf_clk_rate, byte_intf_clk_div);
 		config->bit_clk_rate_hz = byte_clk_rate * 8;
 	} else {
@@ -1258,10 +1270,10 @@ static int dsi_ctrl_enable_supplies(struct dsi_ctrl *dsi_ctrl, bool enable)
 		if (rc) {
 			DSI_CTRL_ERR(dsi_ctrl, "failed to enable gdsc, rc=%d\n",
 					rc);
-			(void)dsi_pwr_enable_regulator(
+			if (!dsi_ctrl->current_state.host_initialized)
+				(void)dsi_pwr_enable_regulator(
 						&dsi_ctrl->pwr_info.host_pwr,
-						false
-						);
+						false);
 			goto error_get_sync;
 		}
 		return rc;
@@ -1300,6 +1312,9 @@ static int dsi_ctrl_copy_and_pad_cmd(struct dsi_ctrl *dsi_ctrl,
 	u8 *buf = NULL;
 	u32 len, i;
 	u8 cmd_type = 0;
+
+	if (!packet || !buffer || !size || packet->size < 4)
+		return -EINVAL;
 
 	len = packet->size;
 	len += 0x3; len &= ~0x03; /* Align to 32 bits */
@@ -1648,6 +1663,10 @@ static int dsi_message_tx(struct dsi_ctrl *dsi_ctrl, struct dsi_cmd_desc *cmd_de
 		cmd_mem.length = msg->tx_len;
 		cmd_mem.vc_id = msg->channel;
 
+		if (!dsi_ctrl->vaddr || (!msg->tx_buf && msg->tx_len)) {
+			rc = -EINVAL;
+			goto error;
+		}
 		dsi_ctrl->cmd_len = msg->tx_len;
 		memcpy(dsi_ctrl->vaddr, msg->tx_buf, msg->tx_len);
 		DSI_CTRL_DEBUG(dsi_ctrl,
@@ -1917,6 +1936,10 @@ static int dsi_message_rx(struct dsi_ctrl *dsi_ctrl, struct dsi_cmd_desc *cmd_de
 			rlen -= current_read_len;
 		}
 
+		if (dlen < (2 + diff)) {
+			rc = -EIO;
+			goto error;
+		}
 		dlen -= 2; /* 2 bytes of CRC */
 		dlen -= diff;
 		buff += dlen;
@@ -2248,6 +2271,8 @@ static int dsi_ctrl_dev_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	dsi_ctrl->version = version;
+	mutex_init(&dsi_ctrl->ctrl_lock);
+	dsi_ctrl->pdev = pdev;
 	if (dsi_ctrl->version == DSI_CTRL_VERSION_2_10_HFI) {
 		dsi_ctrl->disp_op = MSM_DISP_OP_HFI;
 		dsi_ctrl->version = DSI_CTRL_VERSION_2_10;
@@ -2315,10 +2340,8 @@ static int dsi_ctrl_dev_probe(struct platform_device *pdev)
 	list_add(&item->list, &dsi_ctrl_list);
 	mutex_unlock(&dsi_ctrl_list_lock);
 
-	mutex_init(&dsi_ctrl->ctrl_lock);
 	dsi_ctrl->secure_mode = false;
 
-	dsi_ctrl->pdev = pdev;
 	platform_set_drvdata(pdev, dsi_ctrl);
 	DSI_CTRL_INFO(dsi_ctrl, "Probe successful\n");
 
@@ -2502,6 +2525,9 @@ struct dsi_ctrl *dsi_ctrl_get(struct device_node *of_node)
  */
 void dsi_ctrl_put(struct dsi_ctrl *dsi_ctrl)
 {
+	if (!dsi_ctrl)
+		return;
+
 	mutex_lock(&dsi_ctrl->ctrl_lock);
 
 	if (dsi_ctrl->refcount == 0)
@@ -3906,8 +3932,8 @@ int dsi_ctrl_cmd_tx_trigger(struct dsi_ctrl *dsi_ctrl, u32 flags)
 			timing->v_front_porch + timing->v_active;
 		fps = timing->refresh_rate;
 		schedule_line = calculate_schedule_line(dsi_ctrl, flags);
-		line_time = (1000000 / fps) / v_total;
-		latency_by_line = CEIL(mem_latency_us, line_time);
+		line_time = (fps && v_total) ? ((1000000 / fps) / v_total) : 0;
+		latency_by_line = line_time ? CEIL(mem_latency_us, line_time) : 0;
 	}
 
 	if (!(flags & DSI_CTRL_CMD_BROADCAST_MASTER)) {
