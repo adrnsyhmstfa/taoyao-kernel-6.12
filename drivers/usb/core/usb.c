@@ -721,8 +721,12 @@ struct usb_device *usb_alloc_dev(struct usb_device *parent,
 				dev->route = parent->route +
 					(15 << ((parent->level - 1)*4));
 		}
-		if (n >= sizeof(dev->devpath)) {
-			usb_put_hcd(bus_to_hcd(bus));
+		if (n >= sizeof(dev->devpath)) { /* COS17_R5_USB_CORE_USB_FIX */
+			dev->bus = bus;
+			dev->parent = parent;
+			if (usb_hcd->driver->alloc_dev &&
+			    usb_hcd->driver->free_dev)
+				usb_hcd->driver->free_dev(usb_hcd, dev);
 			usb_put_dev(dev);
 			return NULL;
 		}
