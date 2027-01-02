@@ -50,7 +50,7 @@ static int cam_csiphy_debug_register(struct csiphy_device *csiphy_dev)
 		dbgfileptr = debugfs_create_dir("camera_csiphy", NULL);
 		if (IS_ERR_OR_NULL(dbgfileptr)) {
 			if (PTR_ERR(dbgfileptr) == -ENODEV) {
-				CAM_WARN(CAM_CSIPHY, "DebugFS not enabled");
+				CAM_DBG(CAM_CSIPHY, "DebugFS not enabled");
 				goto end;
 			}
 			CAM_ERR(CAM_CSIPHY,
