@@ -36,7 +36,7 @@ static void dwc3_otg_clear_events(struct dwc3 *dwc)
 {
 	u32 reg = dwc3_readl(dwc->regs, DWC3_OEVT);
 
-	dwc3_writel(dwc->regs, DWC3_OEVTEN, reg);
+	dwc3_writel(dwc->regs, DWC3_OEVT, reg); /* COS17_R5_DWC3_DRD_FIX */
 }
 
 #define DWC3_OTG_ALL_EVENTS	(DWC3_OEVTEN_XHCIRUNSTPSETEN | \
@@ -593,8 +593,7 @@ void dwc3_drd_exit(struct dwc3 *dwc)
 
 	if (dwc->role_sw)
 		usb_role_switch_unregister(dwc->role_sw);
-
-	if (dwc->edev)
+	else if (dwc->edev)
 		extcon_unregister_notifier(dwc->edev, EXTCON_USB_HOST,
 					   &dwc->edev_nb);
 
