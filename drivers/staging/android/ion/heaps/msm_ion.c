@@ -524,7 +524,9 @@ struct ion_heap *get_ion_heap(int heap_id)
 	int i;
 	struct ion_heap *heap;
 
-	heap_id = __ffs(heap_id);
+	if (!heap_id) /* COS17_R4_MSM_ION_FIX */
+		return NULL;
+	heap_id = __ffs((unsigned int)heap_id);
 
 	for (i = 0; i < num_heaps; i++) {
 		heap = heaps[i];
@@ -589,6 +591,7 @@ static int msm_ion_probe(struct platform_device *pdev)
 	return 0;
 
 out:
+	release_reserved_memory_regions(pdata->heaps, pdata->nr);
 	kfree(heaps);
 	free_pdata(pdata);
 	status = ION_INIT_FAILURE;
