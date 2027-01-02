@@ -635,7 +635,6 @@ static int xhci_move_dequeue_past_td(struct xhci_hcd *xhci,
 				unsigned int stream_id, struct xhci_td *td)
 {
 	struct xhci_virt_device *dev = xhci->devs[slot_id];
-	struct xhci_virt_ep *ep = &dev->eps[ep_index];
 	struct xhci_ring *ep_ring;
 	struct xhci_command *cmd;
 	struct xhci_segment *new_seg;
@@ -684,7 +683,7 @@ static int xhci_move_dequeue_past_td(struct xhci_hcd *xhci,
 		next_trb(xhci, ep_ring, &new_seg, &new_deq);
 
 		/* Search wrapped around, bail out */
-		if (new_deq == ep->ring->dequeue) {
+		if (new_deq == ep_ring->dequeue) { /* COS17_R5_XHCI_RING_FIX */
 			xhci_err(xhci, "Error: Failed finding new dequeue state\n");
 			return -EINVAL;
 		}
@@ -1797,7 +1796,12 @@ static void handle_cmd_completion(struct xhci_hcd *xhci,
 		return;
 	}
 
-	cmd = list_first_entry(&xhci->cmd_list, struct xhci_command, cmd_list);
+	cmd = list_first_entry_or_null(&xhci->cmd_list, struct xhci_command,
+				       cmd_list);
+	if (!cmd) {
+		xhci_err(xhci, "Command completion with empty command list\n");
+		return;
+	}
 
 	cancel_delayed_work(&xhci->cmd_timer);
 
@@ -3713,17 +3717,18 @@ int xhci_queue_bulk_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 		addr = (u64) urb->transfer_dma;
 		block_len = full_len;
 	}
-	ret = prepare_transfer(xhci, xhci->devs[slot_id],
-			ep_index, urb->stream_id,
-			num_trbs, urb, 0, mem_flags);
-	if (unlikely(ret < 0))
-		return ret;
-
 	urb_priv = urb->hcpriv;
 
 	/* Deal with URB_ZERO_PACKET - need one more td/trb */
 	if (urb->transfer_flags & URB_ZERO_PACKET && urb_priv->num_tds > 1)
 		need_zero_pkt = true;
+
+	ret = prepare_transfer(xhci, xhci->devs[slot_id],
+			ep_index, urb->stream_id,
+			need_zero_pkt ? num_trbs + 1 : num_trbs,
+			urb, 0, mem_flags);
+	if (unlikely(ret < 0))
+		return ret;
 
 	td = &urb_priv->td[0];
 
@@ -4290,6 +4295,7 @@ static int xhci_queue_isoc_tx(struct xhci_hcd *xhci, gfp_t mem_flags,
 		if (running_total != td_len) {
 			xhci_err(xhci, "ISOC TD length unmatch\n");
 			ret = -EINVAL;
+			i++;
 			goto cleanup;
 		}
 	}
@@ -4352,6 +4358,8 @@ int xhci_queue_isoc_tx_prepare(struct xhci_hcd *xhci, gfp_t mem_flags,
 	xdev = xhci->devs[slot_id];
 	xep = &xhci->devs[slot_id]->eps[ep_index];
 	ep_ring = xdev->eps[ep_index].ring;
+	if (!ep_ring)
+		return -EINVAL;
 	ep_ctx = xhci_get_ep_ctx(xhci, xdev->out_ctx, ep_index);
 
 	num_trbs = 0;
