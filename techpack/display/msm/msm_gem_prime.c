@@ -101,8 +101,12 @@ struct drm_gem_object *msm_gem_prime_import_sg_table(struct drm_device *dev,
 
 int msm_gem_prime_pin(struct drm_gem_object *obj)
 {
-	if (!obj->import_attach)
-		msm_gem_get_pages(obj);
+	if (!obj->import_attach) { /* COS17_R8_W3_MSM_GEM_PRIME_FIX */
+		struct page **pages = msm_gem_get_pages(obj);
+
+		if (IS_ERR(pages))
+			return PTR_ERR(pages);
+	}
 	return 0;
 }
 
@@ -244,7 +248,8 @@ struct drm_gem_object *msm_gem_prime_import(struct drm_device *dev,
 	attach = dma_buf_attach(dma_buf, attach_dev);
 	if (IS_ERR(attach)) {
 		DRM_ERROR("dma_buf_attach failure, err=%ld\n", PTR_ERR(attach));
-		return ERR_CAST(attach);
+		ret = PTR_ERR(attach);
+		goto fail_put;
 	}
 
 	/*
