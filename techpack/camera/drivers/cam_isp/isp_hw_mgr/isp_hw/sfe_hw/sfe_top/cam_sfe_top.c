@@ -1201,10 +1201,11 @@ int cam_sfe_top_init(
 
 			path_data = kzalloc(sizeof(struct cam_sfe_path_data),
 				GFP_KERNEL);
-			if (!path_data) {
+			if (!path_data) { /* COS17_CAM_SFE_TOP_ENOMEM_FIX */
 				CAM_DBG(CAM_SFE,
 					"Failed to alloc SFE [%u] pix data",
 					hw_intf->hw_idx);
+				rc = -ENOMEM;
 				goto deinit_resources;
 			}
 			top_priv->in_rsrc[i].res_priv = path_data;
@@ -1229,6 +1230,7 @@ int cam_sfe_top_init(
 					"Failed to alloc SFE [%u] rdi data res_id: %u",
 					hw_intf->hw_idx,
 					(CAM_ISP_HW_SFE_IN_RDI0 + j));
+				rc = -ENOMEM;
 				goto deinit_resources;
 			}
 
