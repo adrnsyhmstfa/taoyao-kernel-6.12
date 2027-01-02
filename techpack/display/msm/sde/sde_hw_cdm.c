@@ -219,7 +219,7 @@ static int sde_hw_cdm_setup_cdwn(struct sde_hw_cdm *ctx,
 static int sde_hw_cdm_enable(struct sde_hw_cdm *ctx,
 		struct sde_hw_cdm_cfg *cdm)
 {
-	struct sde_hw_blk_reg_map *c = &ctx->hw;
+	struct sde_hw_blk_reg_map *c; /* COS17_R8_W2A_SDE_HW_CDM_FIX */
 	const struct sde_format *fmt;
 	struct cdm_output_cfg cdm_cfg = { 0 };
 	u32 opmode = 0;
@@ -228,9 +228,10 @@ static int sde_hw_cdm_enable(struct sde_hw_cdm *ctx,
 	if (!ctx || !cdm)
 		return -EINVAL;
 
+	c = &ctx->hw;
 	fmt = cdm->output_fmt;
 
-	if (!SDE_FORMAT_IS_YUV(fmt))
+	if (!fmt || !SDE_FORMAT_IS_YUV(fmt))
 		return -EINVAL;
 
 	if (cdm->output_type == CDM_CDWN_OUTPUT_HDMI) {
