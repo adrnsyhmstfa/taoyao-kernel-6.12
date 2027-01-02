@@ -781,8 +781,10 @@ int uvcg_video_enable(struct uvc_video *video)
 	if ((ret = uvcg_queue_enable(&video->queue, 1)) < 0)
 		return ret;
 
-	if ((ret = uvc_video_alloc_requests(video)) < 0)
+	if ((ret = uvc_video_alloc_requests(video)) < 0) {
+		uvcg_queue_enable(&video->queue, 0);
 		return ret;
+	}
 
 	if (video->max_payload_size) {
 		video->encode = uvc_video_encode_bulk;
