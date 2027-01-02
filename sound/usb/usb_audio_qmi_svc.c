@@ -445,7 +445,7 @@ static void uaudio_iommu_unmap(enum mem_type mtype, unsigned long va,
 	size_t umap_size;
 	bool unmap = true;
 
-	if (!va || !iova_size)
+	if (!va || !iova_size || !uaudio_qdev || !uaudio_qdev->domain)
 		return;
 
 	switch (mtype) {
@@ -1002,6 +1002,9 @@ static void uaudio_dev_intf_cleanup(struct usb_device *udev,
 
 static void uaudio_event_ring_cleanup_free(struct uaudio_dev *dev)
 {
+	if (!uaudio_qdev || !uaudio_qdev->domain)
+		return;
+
 	clear_bit(dev->card_num, &uaudio_qdev->card_slot);
 	/* all audio devices are disconnected */
 	if (!uaudio_qdev->card_slot) {
