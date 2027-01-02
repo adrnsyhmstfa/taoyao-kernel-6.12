@@ -1370,7 +1370,7 @@ int gserial_connect(struct gserial *gser, u8 port_num)
 	if (port->port.count) {
 		pr_debug("gserial_connect: start ttyGS%d\n", port->port_num);
 		gs_start_io(port);
-		if (gser->connect)
+		if (port->port_usb && gser->connect)
 			gser->connect(gser);
 	} else {
 		if (gser->disconnect)
