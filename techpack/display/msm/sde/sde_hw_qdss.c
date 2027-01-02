@@ -39,13 +39,16 @@ static struct sde_qdss_cfg *_qdss_offset(enum sde_qdss qdss,
 static void sde_hw_qdss_enable_qdss_events(struct sde_hw_qdss *hw_qdss,
 							bool enable)
 {
-	struct sde_hw_blk_reg_map *c = &hw_qdss->hw;
+	struct sde_hw_blk_reg_map *c;
 	u32 val;
 
-	val = enable ? 0x100 : 0;
+	/* COS17_R8_W2B_SDE_HW_QDSS_FIX */
+	if (!hw_qdss)
+		return;
 
-	if (c)
-		SDE_REG_WRITE(c, QDSS_CONFIG, val);
+	c = &hw_qdss->hw;
+	val = enable ? 0x100 : 0;
+	SDE_REG_WRITE(c, QDSS_CONFIG, val);
 }
 
 static void _setup_qdss_ops(struct sde_hw_qdss_ops *ops)
