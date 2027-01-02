@@ -181,13 +181,19 @@ static void sde_hw_wb_setup_outaddress(struct sde_hw_wb *ctx,
 static void sde_hw_wb_setup_format(struct sde_hw_wb *ctx,
 		struct sde_hw_wb_cfg *data)
 {
-	struct sde_hw_blk_reg_map *c = &ctx->hw;
-	const struct sde_format *fmt = data->dest.format;
+	struct sde_hw_blk_reg_map *c;
+	const struct sde_format *fmt;
 	u32 dst_format, pattern, ystride0, ystride1, outsize, chroma_samp;
 	u32 write_config = 0;
 	u32 opmode = 0;
 	u32 dst_addr_sw = 0;
 
+	/* COS17_R8_W2B_SDE_HW_WB_FIX */
+	if (!ctx || !data || !data->dest.format)
+		return;
+
+	c = &ctx->hw;
+	fmt = data->dest.format;
 	chroma_samp = fmt->chroma_sample;
 
 	dst_format = (chroma_samp << 23) |
@@ -300,11 +306,13 @@ static void sde_hw_wb_crop(struct sde_hw_wb *ctx, struct sde_hw_wb_cfg *wb, bool
 static void sde_hw_wb_setup_qos_lut(struct sde_hw_wb *ctx,
 		struct sde_hw_wb_qos_cfg *cfg)
 {
-	struct sde_hw_blk_reg_map *c = &ctx->hw;
+	struct sde_hw_blk_reg_map *c;
 	u32 qos_ctrl = 0;
 
 	if (!ctx || !cfg)
 		return;
+
+	c = &ctx->hw;
 
 	SDE_REG_WRITE(c, WB_DANGER_LUT, cfg->danger_lut);
 	SDE_REG_WRITE(c, WB_SAFE_LUT, cfg->safe_lut);
@@ -416,7 +424,10 @@ static void sde_hw_wb_program_cwb_ctrl(struct sde_hw_wb *ctx,
 	struct sde_hw_blk_reg_map *c;
 	u32 blk_base;
 
-	if (!ctx)
+	if (!ctx || !ctx->catalog || cur_idx < CWB_0 || cur_idx >= CWB_MAX)
+		return;
+
+	if (enable && (data_src < CWB_0 || data_src >= CWB_MAX))
 		return;
 
 	c = &ctx->cwb_hw;
