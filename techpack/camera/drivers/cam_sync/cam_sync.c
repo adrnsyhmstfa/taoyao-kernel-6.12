@@ -1129,7 +1129,7 @@ static int cam_sync_create_debugfs(void)
 	dbgfileptr = debugfs_create_dir("camera_sync", NULL);
 	if (IS_ERR_OR_NULL(dbgfileptr)) {
 		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {
-			CAM_WARN(CAM_SYNC, "DebugFS not enabled in kernel!");
+			CAM_DBG(CAM_SYNC, "DebugFS not enabled in kernel!");
 		} else {
 			CAM_ERR(CAM_SYNC, "DebugFS could not create directory!");
 			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
