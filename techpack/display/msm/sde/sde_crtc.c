@@ -8980,9 +8980,8 @@ static int sde_crtc_atomic_set_property(struct drm_crtc *crtc,
 
 			ret = copy_to_user((uint64_t __user *)(uintptr_t)val,
 					&fence_user_fd, sizeof(uint64_t));
-			if (ret) {
+			if (ret) { /* COS17_R2_SDE_CRTC_FENCE_FD_FIX */
 				SDE_ERROR("copy to user failed rc:%d\n", ret);
-				put_unused_fd(fence_user_fd);
 				ret = -EFAULT;
 				goto exit;
 			}
