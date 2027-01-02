@@ -97,10 +97,11 @@ static int init_rq_attribs(void)
 	if (!rq_info.kobj)
 		return -ENOMEM;
 
-	err = sysfs_create_group(rq_info.kobj, rq_info.attr_group);
-	if (err)
+	err = sysfs_create_group(rq_info.kobj, rq_info.attr_group); /* COS17_R4_RQ_STATS_FIX */
+	if (err) {
 		kobject_put(rq_info.kobj);
-	else
+		rq_info.kobj = NULL;
+	} else
 		kobject_uevent(rq_info.kobj, KOBJ_ADD);
 
 	return err;
