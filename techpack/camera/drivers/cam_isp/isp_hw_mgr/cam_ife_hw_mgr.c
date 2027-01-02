@@ -3799,7 +3799,6 @@ free_res:
 	if (ife_ctx->cdm_handle)
 		cam_cdm_release(ife_ctx->cdm_handle);
 	cam_ife_hw_mgr_put_ctx(&ife_hw_mgr->free_ctx_list, &ife_ctx);
-free_mem:
 	if (gen_port_info) {
 		for (i = 0; i < acquire_args->num_acq; i++) {
 			kfree(gen_port_info[i].data);
