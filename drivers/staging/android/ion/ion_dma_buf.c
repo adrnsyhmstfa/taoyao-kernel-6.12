@@ -164,17 +164,21 @@ static struct sg_table *ion_map_dma_buf(struct dma_buf_attachment *attachment,
 	if (heap->buf_ops.map_dma_buf)
 		return heap->buf_ops.map_dma_buf(attachment, direction);
 
-	a = attachment->priv;
+	a = attachment->priv; /* COS17_R4_ION_DMA_BUF_FIX */
 	table = a->table;
 
+	mutex_lock(&buffer->lock);
 	if (!(buffer->flags & ION_FLAG_CACHED))
 		attrs |= DMA_ATTR_SKIP_CPU_SYNC;
 
 	if (!dma_map_sg_attrs(attachment->dev, table->sgl, table->nents,
-			      direction, attrs))
+			      direction, attrs)) {
+		mutex_unlock(&buffer->lock);
 		return ERR_PTR(-ENOMEM);
+	}
 
 	a->mapped = true;
+	mutex_unlock(&buffer->lock);
 
 	return table;
 }
@@ -192,6 +196,7 @@ static void ion_unmap_dma_buf(struct dma_buf_attachment *attachment,
 		return heap->buf_ops.unmap_dma_buf(attachment, table,
 						   direction);
 
+	mutex_lock(&buffer->lock);
 	a->mapped = false;
 
 	if (!(buffer->flags & ION_FLAG_CACHED))
@@ -199,6 +204,7 @@ static void ion_unmap_dma_buf(struct dma_buf_attachment *attachment,
 
 	dma_unmap_sg_attrs(attachment->dev, table->sgl, table->nents,
 			   direction, attrs);
+	mutex_unlock(&buffer->lock);
 }
 
 static void ion_dma_buf_release(struct dma_buf *dmabuf)
