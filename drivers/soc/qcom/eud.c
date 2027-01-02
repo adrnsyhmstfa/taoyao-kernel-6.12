@@ -174,9 +174,10 @@ static int set_eud_utmi_switch_delay(struct eud_chip *chip)
 
 static int check_eud_mode_mgr2(struct eud_chip *chip)
 {
-	u32 val;
+	u32 val = 0; /* COS17_R4_EUD_FIX */
 
-	qcom_scm_io_readl(chip->eud_mode_mgr2_phys_base, &val);
+	if (qcom_scm_io_readl(chip->eud_mode_mgr2_phys_base, &val))
+		return 0;
 	return val & BIT(0);
 }
 
@@ -907,6 +908,12 @@ static void msm_eud_remove(struct platform_device *pdev)
 {
 	struct eud_chip *chip = platform_get_drvdata(pdev);
 	struct uart_port *port = &chip->port;
+
+	eud_ready = false;
+	eud_private = NULL;
+	disable_irq_wake(chip->eud_irq);
+	devm_free_irq(&pdev->dev, chip->eud_irq, chip);
+	cancel_work_sync(&chip->eud_work);
 
 	if (chip->usb_psy)
 		power_supply_put(chip->usb_psy);
