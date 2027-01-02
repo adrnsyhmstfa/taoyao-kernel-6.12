@@ -222,8 +222,8 @@ int msm_clk_bulk_get(struct device *dev, struct clk_bulk_data **bulk)
 	if (count < 1)
 		return 0;
 
-	local = devm_kcalloc(dev, sizeof(struct clk_bulk_data *),
-		count, GFP_KERNEL);
+	local = devm_kcalloc(dev, count, sizeof(*local),
+		GFP_KERNEL);
 	if (!local)
 		return -ENOMEM;
 
@@ -489,7 +489,8 @@ static int msm_drm_uninit(struct device *dev)
 	struct msm_vm_client_entry *client_entry, *tmp;
 	int i;
 
-	flush_workqueue(priv->wq);
+	if (priv->wq)
+		flush_workqueue(priv->wq);
 	pm_runtime_get_sync(dev);
 
 	/* clean up display commit/event worker threads */
@@ -506,9 +507,14 @@ static int msm_drm_uninit(struct device *dev)
 			priv->event_thread[i].thread = NULL;
 		}
 	}
+	if (priv->pp_event_thread) {
+		kthread_flush_worker(&priv->pp_event_worker);
+		kthread_stop(priv->pp_event_thread);
+		priv->pp_event_thread = NULL;
+	}
 
 	drm_kms_helper_poll_fini(ddev);
-	if (kms && kms->funcs)
+	if (kms && kms->funcs && kms->funcs->debugfs_destroy)
 		kms->funcs->debugfs_destroy(kms);
 
 	sde_dbg_destroy();
@@ -1016,6 +1022,10 @@ static int msm_drm_component_init(struct device *dev)
 		goto mdss_init_fail;
 
 	priv->wq = alloc_ordered_workqueue("msm_drm", 0);
+	if (!priv->wq) {
+		ret = -ENOMEM;
+		goto bind_fail;
+	}
 	init_waitqueue_head(&priv->pending_crtcs_event);
 
 	INIT_LIST_HEAD(&priv->client_event_list);
@@ -1149,6 +1159,8 @@ fail:
 	msm_drm_uninit(dev);
 	return ret;
 bind_fail:
+	if (priv->wq)
+		destroy_workqueue(priv->wq);
 	msm_mdss_destroy(ddev);
 mdss_init_fail:
 	sde_dbg_destroy();
@@ -1338,10 +1350,15 @@ static void msm_postclose(struct drm_device *dev, struct drm_file *file)
 {
 	struct msm_drm_private *priv = dev->dev_private;
 	struct msm_file_private *ctx = file->driver_priv;
-	struct msm_kms *kms = priv->kms;
+	struct msm_kms *kms = priv ? priv->kms : NULL;
 
-	if (!kms)
+	if (!ctx)
 		return;
+
+	if (!kms) {
+		context_close(ctx);
+		return;
+	}
 
 	if (kms->funcs && kms->funcs->postclose)
 		kms->funcs->postclose(kms, file);
@@ -1851,21 +1868,21 @@ int msm_ioctl_rmfb2(struct drm_device *dev, void *data,
 	if (!fb)
 		return -ENOENT;
 
-	/* drop extra ref from traversing drm_framebuffer_lookup */
-	drm_framebuffer_put(fb);
-
 	mutex_lock(&file_priv->fbs_lock);
 	list_for_each_entry(fbl, &file_priv->fbs, filp_head)
 		if (fb == fbl)
 			found = 1;
 	if (!found) {
 		mutex_unlock(&file_priv->fbs_lock);
+		drm_framebuffer_put(fb);
 		return -ENOENT;
 	}
 
 	list_del_init(&fb->filp_head);
 	mutex_unlock(&file_priv->fbs_lock);
 
+	/* drop lookup ref and file_priv list ref */
+	drm_framebuffer_put(fb);
 	drm_framebuffer_put(fb);
 
 	return 0;
@@ -1889,7 +1906,7 @@ static int msm_ioctl_power_ctrl(struct drm_device *dev, void *data,
 	int old_cnt;
 	int rc = 0;
 
-	if (unlikely(!power_ctrl)) {
+	if (unlikely(!power_ctrl || !ctx)) {
 		DRM_ERROR("invalid ioctl data\n");
 		return -EINVAL;
 	}
@@ -1900,6 +1917,11 @@ static int msm_ioctl_power_ctrl(struct drm_device *dev, void *data,
 
 	old_cnt = ctx->enable_refcnt;
 	if (power_ctrl->enable) {
+		if (ctx->enable_refcnt == U16_MAX) {
+			rc = -EOVERFLOW;
+			mutex_unlock(&ctx->power_lock);
+			return rc;
+		}
 		if (!ctx->enable_refcnt)
 			vote_req = true;
 		ctx->enable_refcnt++;
@@ -2359,7 +2381,8 @@ static int add_display_components(struct device *dev,
 			if (!node)
 				break;
 
-			component_match_add(dev, matchptr, compare_of, node);
+			drm_of_component_match_add(dev, matchptr, compare_of, node);
+			of_node_put(node);
 		}
 
 		return 0;
