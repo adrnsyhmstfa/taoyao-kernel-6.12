@@ -203,8 +203,10 @@ static int sde_hw_intf_avr_setup(struct sde_hw_intf *ctx,
 	}
 
 	c = &ctx->hw;
-	min_fps = avr_params->min_fps;
+	min_fps = avr_params->min_fps; /* COS17_R8_W2A_SDE_HW_INTF_FIX */
 	default_fps = avr_params->default_fps;
+	if (!min_fps || default_fps < min_fps)
+		return -EINVAL;
 	diff_fps = default_fps - min_fps;
 	hsync_period = params->hsync_pulse_width +
 			params->h_back_porch + params->width +
@@ -1022,12 +1024,14 @@ static void sde_hw_intf_setup_misr(struct sde_hw_intf *intf,
 static int sde_hw_intf_collect_misr(struct sde_hw_intf *intf, bool nonblock,
 		 u32 *misr_value)
 {
-	struct sde_hw_blk_reg_map *c = &intf->hw;
+	struct sde_hw_blk_reg_map *c;
 	u32 ctrl = 0;
 	int rc = 0;
 
-	if (!misr_value)
+	if (!intf || !misr_value)
 		return -EINVAL;
+
+	c = &intf->hw;
 
 	ctrl = SDE_REG_READ(c, INTF_MISR_CTRL);
 	if (!nonblock) {
@@ -1089,7 +1093,7 @@ static int sde_hw_intf_setup_te_config(struct sde_hw_intf *intf,
 	u32 cfg = 0, val;
 	spinlock_t tearcheck_spinlock;
 
-	if (!intf)
+	if (!intf || !te)
 		return -EINVAL;
 
 	spin_lock_init(&tearcheck_spinlock);
@@ -1348,7 +1352,7 @@ static int sde_hw_intf_get_vsync_info(struct sde_hw_intf *intf,
 static int sde_hw_intf_v1_check_and_reset_tearcheck(struct sde_hw_intf *intf,
 		struct intf_tear_status *status)
 {
-	struct sde_hw_blk_reg_map *c = &intf->hw;
+	struct sde_hw_blk_reg_map *c;
 	u32 start_pos, val;
 
 	if (!intf || !status)
