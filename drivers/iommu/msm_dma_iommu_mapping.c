@@ -58,7 +58,7 @@ struct msm_iommu_meta {
 static struct rb_root iommu_root;
 static DEFINE_MUTEX(msm_iommu_map_mutex);
 
-static void msm_iommu_meta_add(struct msm_iommu_meta *meta)
+static int msm_iommu_meta_add(struct msm_iommu_meta *meta) /* COS17_R5_MSM_DMA_IOMMU_FIX */
 {
 	struct rb_root *root = &iommu_root;
 	struct rb_node **p = &root->rb_node;
@@ -73,13 +73,16 @@ static void msm_iommu_meta_add(struct msm_iommu_meta *meta)
 			p = &(*p)->rb_left;
 		else if (meta->buffer > entry->buffer)
 			p = &(*p)->rb_right;
-		else
+		else {
 			pr_err("%s: dma_buf %pK already exists\n", __func__,
 			       entry->buffer);
+			return -EEXIST;
+		}
 	}
 
 	rb_link_node(&meta->node, parent, p);
 	rb_insert_color(&meta->node, root);
+	return 0;
 }
 
 static struct msm_iommu_meta *msm_iommu_meta_lookup(void *buffer)
@@ -138,7 +141,10 @@ static struct msm_iommu_meta *msm_iommu_meta_create(struct dma_buf *dma_buf)
 	meta->buffer = dma_buf->priv;
 	kref_init(&meta->ref);
 	mutex_init(&meta->lock);
-	msm_iommu_meta_add(meta);
+	if (msm_iommu_meta_add(meta)) {
+		kfree(meta);
+		return ERR_PTR(-EEXIST);
+	}
 
 	return meta;
 }
@@ -155,7 +161,9 @@ static struct scatterlist *clone_sgl(struct scatterlist *sg, int nents)
 		return NULL;
 	next = table.sgl;
 	for_each_sg(sg, s, nents, i) {
-		*next = *s;
+		sg_set_page(next, sg_page(s), s->length, s->offset);
+		sg_dma_address(next) = sg_dma_address(s);
+		sg_dma_len(next) = sg_dma_len(s);
 		next = sg_next(next);
 	}
 	return table.sgl;
