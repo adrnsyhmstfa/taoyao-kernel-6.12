@@ -1091,7 +1091,7 @@ static int cam_lrme_mgr_create_debugfs_entry(void)
 	dbgfileptr = debugfs_create_dir("camera_lrme", NULL);
 	if (IS_ERR_OR_NULL(dbgfileptr)) {
 		if (PTR_ERR(dbgfileptr) == -ENODEV) {
-			CAM_WARN(CAM_LRME, "DebugFS not enabled in kernel!");
+			CAM_DBG(CAM_LRME, "DebugFS not enabled in kernel!");
 		} else {
 			CAM_ERR(CAM_LRME, "DebugFS could not create directory!");
 			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
