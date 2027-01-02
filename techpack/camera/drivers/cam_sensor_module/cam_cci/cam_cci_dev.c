@@ -414,7 +414,7 @@ static int cam_cci_create_debugfs_entry(struct cci_device *cci_dev)
 		dbgfileptr = debugfs_create_dir("cam_cci", NULL);
 		if (IS_ERR_OR_NULL(dbgfileptr)) {
 			if (PTR_ERR(dbgfileptr) == -ENODEV) {
-				CAM_WARN(CAM_CCI, "DebugFS not enabled");
+				CAM_DBG(CAM_CCI, "DebugFS not enabled");
 				goto end;
 			}
 			CAM_ERR(CAM_CCI, "debugfs directory creation fail");
@@ -429,7 +429,7 @@ static int cam_cci_create_debugfs_entry(struct cci_device *cci_dev)
 			debugfs_root, cci_dev, &cam_cci_debug);
 		if (IS_ERR(dbgfileptr)) {
 			if (PTR_ERR(dbgfileptr) == -ENODEV)
-				CAM_WARN(CAM_CCI, "DebugFS not enabled");
+				CAM_DBG(CAM_CCI, "DebugFS not enabled");
 			else {
 				rc = PTR_ERR(dbgfileptr);
 				goto end;
@@ -440,7 +440,7 @@ static int cam_cci_create_debugfs_entry(struct cci_device *cci_dev)
 			debugfs_root, cci_dev, &cam_cci_debug);
 		if (IS_ERR(dbgfileptr)) {
 			if (PTR_ERR(dbgfileptr) == -ENODEV)
-				CAM_WARN(CAM_CCI, "DebugFS not enabled");
+				CAM_DBG(CAM_CCI, "DebugFS not enabled");
 			else {
 				rc = PTR_ERR(dbgfileptr);
 				goto end;
