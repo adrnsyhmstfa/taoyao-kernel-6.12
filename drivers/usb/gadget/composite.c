@@ -324,18 +324,24 @@ int usb_add_function(struct usb_configuration *config,
 	function->config = config;
 	list_add_tail(&function->list, &config->functions);
 
-	if (function->bind_deactivated) {
+	if (function->bind_deactivated) { /* COS17_R5_COMPOSITE_FIX */
 		value = usb_function_deactivate(function);
-		if (value)
+		if (value) {
+			list_del(&function->list);
+			function->config = NULL;
 			goto done;
+		}
 	}
 
 	/* REVISIT *require* function->bind? */
 	if (function->bind) {
 		value = function->bind(config, function);
 		if (value < 0) {
+			if (function->bind_deactivated)
+				usb_function_activate(function);
 			list_del(&function->list);
 			function->config = NULL;
+			goto done;
 		}
 	} else
 		value = 0;
@@ -1732,6 +1738,13 @@ static int fill_ext_prop(struct usb_configuration *c, int interface, u8 *buf)
 		d = f->os_desc_table[j].os_desc;
 		if (d)
 			list_for_each_entry(ext_prop, &d->ext_prop, entry) {
+				if (!ext_prop->data)
+					continue;
+				if ((ext_prop->type == USB_EXT_PROP_UNICODE ||
+				     ext_prop->type == USB_EXT_PROP_UNICODE_ENV ||
+				     ext_prop->type == USB_EXT_PROP_UNICODE_LINK) &&
+				    ext_prop->data_len < 2)
+					continue;
 				n = ext_prop->data_len +
 					ext_prop->name_len + 14;
 				if (count + n >= USB_COMP_EP0_OS_DESC_BUFSIZ)
@@ -2389,8 +2402,13 @@ static DEVICE_ATTR_RO(suspended);
 static void __composite_unbind(struct usb_gadget *gadget, bool unbind_driver)
 {
 	struct usb_composite_dev	*cdev = get_gadget_data(gadget);
-	struct usb_gadget_strings	*gstr = cdev->driver->strings[0];
-	struct usb_string		*dev_str = gstr->strings;
+	struct usb_gadget_strings	*gstr = NULL;
+	struct usb_string		*dev_str = NULL;
+
+	if (cdev->driver && cdev->driver->strings && cdev->driver->strings[0]) {
+		gstr = cdev->driver->strings[0];
+		dev_str = gstr->strings;
+	}
 
 	/* composite_disconnect() must already have been called
 	 * by the underlying peripheral controller driver!
@@ -2405,12 +2423,13 @@ static void __composite_unbind(struct usb_gadget *gadget, bool unbind_driver)
 				struct usb_configuration, list);
 		remove_config(cdev, c);
 	}
-	if (cdev->driver->unbind && unbind_driver)
+	if (cdev->driver && cdev->driver->unbind && unbind_driver)
 		cdev->driver->unbind(cdev);
 
 	composite_dev_cleanup(cdev);
 
-	if (dev_str[USB_GADGET_MANUFACTURER_IDX].s == cdev->def_manufacturer)
+	if (dev_str &&
+	    dev_str[USB_GADGET_MANUFACTURER_IDX].s == cdev->def_manufacturer)
 		dev_str[USB_GADGET_MANUFACTURER_IDX].s = "";
 
 	kfree(cdev->def_manufacturer);
@@ -2615,7 +2634,7 @@ static int composite_bind(struct usb_gadget *gadget,
 	if (cdev->use_os_string) {
 		status = composite_os_desc_req_prepare(cdev, gadget->ep0);
 		if (status)
-			goto fail;
+			goto fail_unbind;
 	}
 
 	update_unchanged_dev_desc(&cdev->desc, composite->dev);
@@ -2626,6 +2645,10 @@ static int composite_bind(struct usb_gadget *gadget,
 
 	INFO(cdev, "%s ready\n", composite->name);
 	return 0;
+
+fail_unbind:
+	__composite_unbind(gadget, true);
+	return status;
 
 fail:
 	__composite_unbind(gadget, false);
