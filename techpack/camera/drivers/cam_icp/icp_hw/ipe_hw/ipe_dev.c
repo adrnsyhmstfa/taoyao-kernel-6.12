@@ -164,7 +164,9 @@ static int cam_ipe_component_bind(struct device *dev,
 		(void *)&ipe_dev->soc_info);
 	rc = cam_ipe_register_cpas(&ipe_dev->soc_info,
 		core_info, ipe_dev_intf->hw_idx);
-	if (rc < 0) {
+	if (rc < 0) { /* COS17_R2_IPE_DEV_UNWIND_FIX */
+		cam_ipe_deinit_soc_resources(&ipe_dev->soc_info);
+		platform_set_drvdata(pdev, NULL);
 		kfree(ipe_dev->core_info);
 		kfree(ipe_dev);
 		kfree(ipe_dev_intf);
