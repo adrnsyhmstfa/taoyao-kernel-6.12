@@ -684,6 +684,7 @@ int xhci_pci_common_probe(struct pci_dev *dev, const struct pci_device_id *id)
 
 put_usb3_hcd:
 	usb_put_hcd(xhci->shared_hcd);
+	xhci->shared_hcd = NULL; /* COS17_R5_XHCI_PCI_FIX */
 dealloc_usb2_hcd:
 	usb_hcd_pci_remove(dev);
 put_runtime_pm:
