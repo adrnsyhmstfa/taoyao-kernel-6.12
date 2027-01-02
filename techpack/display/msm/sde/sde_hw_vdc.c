@@ -112,7 +112,7 @@ static void sde_hw_vdc_disable(struct sde_hw_vdc *hw_vdc)
 static void sde_hw_vdc_config(struct sde_hw_vdc *hw_vdc,
 	struct msm_display_vdc_info *vdc, bool is_video_mode)
 {
-	struct sde_hw_blk_reg_map *vdc_reg = &hw_vdc->hw;
+	struct sde_hw_blk_reg_map *vdc_reg = NULL;
 	u32 idx;
 	u32 data = 0;
 	int i = 0;
@@ -120,8 +120,9 @@ static void sde_hw_vdc_config(struct sde_hw_vdc *hw_vdc,
 	int addr_off = 0;
 	u32 slice_num_bits_ub, slice_num_bits_ldw;
 
-	if (!hw_vdc)
+	if (!hw_vdc || !vdc)
 		return;
+	vdc_reg = &hw_vdc->hw;
 
 	if (_vdc_subblk_offset(hw_vdc, SDE_VDC_ENC, &idx))
 		return;
@@ -395,6 +396,10 @@ struct sde_hw_blk_reg_map *sde_hw_vdc_init(enum sde_vdc idx,
 	struct sde_vdc_cfg *cfg;
 	u32 vdc_ctl_reg;
 	char blk_name[32];
+
+	/* COS17_R8_W2B_SDE_HW_VDC_FIX */
+	if (!addr || !m)
+		return ERR_PTR(-EINVAL);
 
 	c = kzalloc(sizeof(*c), GFP_KERNEL);
 	if (!c)
