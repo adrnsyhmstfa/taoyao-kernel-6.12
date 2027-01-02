@@ -369,10 +369,10 @@ static int sde_vdc_populate_lut_params(struct msm_display_vdc_info *vdc_info)
 	bpp = VDC_BPP(vdc_info->bits_per_pixel);
 	bpc = vdc_info->bits_per_component;
 
-	profile_idx = _get_vdc_profile_index(vdc_info);
-	if (profile_idx == -EINVAL) {
+	profile_idx = _get_vdc_profile_index(vdc_info); /* COS17_R8_W3_SDE_VDC_HELPER_FIX */
+	if (profile_idx < 0 || profile_idx >= VDC_PROFILE_MAX) {
 		pr_err("no matching profile found\n");
-		return profile_idx;
+		return -EINVAL;
 	}
 
 	vdc_info->mppf_bpc_r_y = sde_vdc_mppf_bpc_r_y[profile_idx];
@@ -442,8 +442,8 @@ static int sde_vdc_populate_core_params(struct msm_display_vdc_info *vdc_info,
 	if (!vdc_info)
 		return -EINVAL;
 
-	if (!vdc_info->slice_width ||
-			!vdc_info->slice_height ||
+	if (vdc_info->slice_width <= 0 ||
+			vdc_info->slice_height <= 0 ||
 			intf_width < vdc_info->slice_width) {
 		pr_err("invalid input, intf_width=%d slice_width=%d\n",
 			intf_width, vdc_info->slice_width);
@@ -453,6 +453,8 @@ static int sde_vdc_populate_core_params(struct msm_display_vdc_info *vdc_info,
 	bpp = VDC_BPP(vdc_info->bits_per_pixel);
 	bpp_codec = 16 * bpp;
 	bpc = vdc_info->bits_per_component;
+	if (!bpp || !bpc)
+		return -EINVAL;
 
 	vdc_info->num_of_active_ss = intf_width / vdc_info->slice_width;
 
@@ -589,6 +591,9 @@ void sde_vdc_intf_prog_params(struct msm_display_vdc_info *vdc_info,
 	int bytes_in_slice, total_bytes_per_intf;
 	u16 bpp;
 
+	if (!vdc_info || vdc_info->slice_width <= 0 || intf_width <= 0)
+		return;
+
 	slice_per_pkt = vdc_info->slice_per_pkt;
 	// is mode->timing.h_active always intf_width?
 	slice_per_intf = DIV_ROUND_UP(intf_width,
@@ -598,7 +603,7 @@ void sde_vdc_intf_prog_params(struct msm_display_vdc_info *vdc_info,
 	 * If slice_per_pkt is greater than slice_per_intf then default to 1.
 	 * This can happen during partial update.
 	 */
-	if (slice_per_pkt > slice_per_intf)
+	if (slice_per_pkt <= 0 || slice_per_pkt > slice_per_intf)
 		slice_per_pkt = 1;
 
 	bpp = VDC_BPP(vdc_info->bits_per_pixel);
@@ -628,6 +633,9 @@ static void sde_vdc_ext_core_params(struct msm_display_vdc_info *vdc_info,
 	int rc_init_tx_delay_px_times;
 
 	bpp = VDC_BPP(vdc_info->bits_per_pixel);
+	if (!bpp || vdc_info->slice_width <= 0 ||
+	    !vdc_info->num_of_active_ss)
+		return;
 
 	vdc_info->min_ssm_delay = SSM_MAX_SE_SIZE;
 	vdc_info->max_ssm_delay = SSM_MAX_SE_SIZE + 1;
@@ -799,7 +807,7 @@ int sde_vdc_create_pps_buf_cmd(struct msm_display_vdc_info *vdc_info,
 	u32 i;
 	u32 slice_num_bits_ub, slice_num_bits_ldw;
 
-	if (len < SDE_VDC_PPS_SIZE)
+	if (!vdc_info || !buf || len < SDE_VDC_PPS_SIZE)
 		return -EINVAL;
 
 	memset(buf, 0, len);
