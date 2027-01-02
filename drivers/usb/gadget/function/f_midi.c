@@ -305,11 +305,19 @@ f_midi_complete(struct usb_ep *ep, struct usb_request *req)
 	case -EOVERFLOW:	/* buffer overrun on read means that
 				 * we didn't provide a big enough buffer.
 				 */
-	default:
+	default: /* COS17_R5_F_MIDI_FIX */
 		DBG(cdev, "%s complete --> %d, %d/%d\n", ep->name,
 				status, req->actual, req->length);
+		if (ep == midi->in_ep) {
+			req->length = 0;
+			return;
+		}
 		break;
 	case -EREMOTEIO:	/* short read */
+		if (ep == midi->in_ep) {
+			req->length = 0;
+			return;
+		}
 		break;
 	}
 
@@ -318,6 +326,7 @@ f_midi_complete(struct usb_ep *ep, struct usb_request *req)
 		ERROR(cdev, "kill %s:  resubmit %d bytes --> %d\n",
 				ep->name, req->length, status);
 		usb_ep_set_halt(ep);
+		free_ep_req(ep, req);
 		/* FIXME recover later ... somehow */
 	}
 }
@@ -376,16 +385,20 @@ static int f_midi_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 		return err;
 
 	err = f_midi_start_ep(midi, f, midi->out_ep);
-	if (err)
+	if (err) {
+		usb_ep_disable(midi->in_ep);
 		return err;
+	}
 
 	/* pre-allocate write usb requests to use on f_midi_transmit. */
 	while (kfifo_avail(&midi->in_req_fifo)) {
 		struct usb_request *req =
 			midi_alloc_ep_req(midi->in_ep, midi->buflen);
 
-		if (req == NULL)
-			return -ENOMEM;
+		if (req == NULL) {
+			err = -ENOMEM;
+			goto err_cleanup;
+		}
 
 		req->length = 0;
 		req->complete = f_midi_complete;
@@ -398,8 +411,10 @@ static int f_midi_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 		struct usb_request *req =
 			midi_alloc_ep_req(midi->out_ep, midi->buflen);
 
-		if (req == NULL)
-			return -ENOMEM;
+		if (req == NULL) {
+			err = -ENOMEM;
+			goto err_cleanup;
+		}
 
 		req->complete = f_midi_complete;
 		err = usb_ep_queue(midi->out_ep, req, GFP_ATOMIC);
@@ -408,11 +423,21 @@ static int f_midi_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 				    midi->out_ep->name, err);
 			if (req->buf != NULL)
 				free_ep_req(midi->out_ep, req);
-			return err;
+			goto err_cleanup;
 		}
 	}
 
 	return 0;
+
+err_cleanup:
+	usb_ep_disable(midi->out_ep);
+	usb_ep_disable(midi->in_ep);
+	{
+		struct usb_request *req;
+		while (kfifo_get(&midi->in_req_fifo, &req))
+			free_ep_req(midi->in_ep, req);
+	}
+	return err;
 }
 
 static void f_midi_disable(struct usb_function *f)
@@ -1351,7 +1376,8 @@ static struct usb_function *f_midi_alloc(struct usb_function_instance *fi)
 
 	mutex_lock(&opts->lock);
 	/* sanity check */
-	if (opts->in_ports > MAX_PORTS || opts->out_ports > MAX_PORTS) {
+	if (opts->in_ports > MAX_PORTS || opts->out_ports > MAX_PORTS ||
+	    opts->buflen < 4 || !opts->qlen) {
 		status = -EINVAL;
 		goto setup_fail;
 	}
@@ -1385,6 +1411,7 @@ static struct usb_function *f_midi_alloc(struct usb_function_instance *fi)
 	if (status)
 		goto midi_free;
 
+	INIT_WORK(&midi->work, f_midi_in_work);
 	spin_lock_init(&midi->transmit_lock);
 
 	++opts->refcnt;
