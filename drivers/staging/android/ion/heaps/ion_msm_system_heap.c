@@ -70,7 +70,12 @@ static struct page *alloc_buffer_page(struct ion_msm_system_heap *sys_heap,
 	int order_ind = order_to_index(order);
 	struct task_struct *worker;
 
-	if (vmid > 0) {
+	if (vmid > 0) { /* COS17_R4_ION_MSM_SYS_HEAP_VMID_FIX */
+		if (vmid >= VMID_LAST || !sys_heap->secure_pools[vmid][order_ind]) {
+			*from_pool = false;
+			pool = sys_heap->uncached_pools[order_ind];
+			goto normal_alloc;
+		}
 		pool = sys_heap->secure_pools[vmid][order_ind];
 
 		/*
@@ -360,6 +365,7 @@ static int ion_msm_system_heap_allocate(struct ion_heap *heap,
 	unsigned int max_order = orders[0];
 	unsigned int sz;
 	int vmid = get_secure_vmid(buffer->flags);
+	unsigned long orig_priv_flags = buffer->private_flags;
 
 	if (size / PAGE_SIZE > totalram_pages() / 2)
 		return -ENOMEM;
@@ -512,6 +518,7 @@ err_free:
 		free_buffer_page(sys_heap, buffer, sg_page(sg),
 				 get_order(sg->length));
 	}
+	buffer->private_flags = orig_priv_flags;
 err_free_table_sync:
 	kfree(lock_state);
 	if (nents_sync)
@@ -543,7 +550,8 @@ static void ion_msm_system_heap_free(struct ion_buffer *buffer)
 	int vmid = get_secure_vmid(buffer->flags);
 
 	if (!(buffer->private_flags & ION_PRIV_FLAG_SHRINKER_FREE) &&
-	    !(buffer->flags & ION_FLAG_POOL_FORCE_ALLOC)) {
+	    !(buffer->flags & ION_FLAG_POOL_FORCE_ALLOC) &&
+	    vmid < VMID_LAST) {
 		mutex_lock(&buffer->lock);
 		if (hlos_accessible_buffer(buffer))
 			ion_buffer_zero(buffer);
