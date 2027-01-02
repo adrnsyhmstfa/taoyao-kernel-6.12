@@ -31,7 +31,9 @@ static void *msm_ion_buffer_kmap_get(struct ion_buffer *buffer)
 {
 	void *vaddr;
 
-	if (buffer->kmap_cnt) {
+	if (buffer->kmap_cnt) { /* COS17_R4_MSM_ION_DMA_BUF_FIX */
+		if (buffer->kmap_cnt == INT_MAX)
+			return ERR_PTR(-EOVERFLOW);
 		buffer->kmap_cnt++;
 		return buffer->vaddr;
 	}
@@ -200,7 +202,8 @@ static struct sg_table
 {
 	struct msm_ion_dma_buf_attachment *a = attachment->priv;
 	struct sg_table *table;
-	int count, map_attrs;
+	int count;
+	unsigned long map_attrs;
 	struct ion_buffer *buffer = attachment->dmabuf->priv;
 	unsigned long ino = file_inode(attachment->dmabuf->file)->i_ino;
 
@@ -286,7 +289,7 @@ static void msm_ion_unmap_dma_buf(struct dma_buf_attachment *attachment,
 			      struct sg_table *table,
 			      enum dma_data_direction direction)
 {
-	int map_attrs;
+	unsigned long map_attrs;
 	struct ion_buffer *buffer = attachment->dmabuf->priv;
 	struct msm_ion_dma_buf_attachment *a = attachment->priv;
 	unsigned long ino = file_inode(attachment->dmabuf->file)->i_ino;
@@ -530,8 +533,11 @@ static int ion_sgl_sync_range(struct device *dev, struct scatterlist *sgl,
 {
 	int i;
 	struct scatterlist *sg;
-	unsigned int len = 0;
+	unsigned long len = 0;
 	dma_addr_t sg_dma_addr;
+
+	if (!length)
+		return 0;
 
 	for_each_sg(sgl, sg, nents, i) {
 		if (sg_dma_len(sg) == 0)
@@ -553,7 +559,7 @@ static int ion_sgl_sync_range(struct device *dev, struct scatterlist *sgl,
 	}
 
 	for_each_sg(sgl, sg, nents, i) {
-		unsigned int sg_offset, sg_left, size = 0;
+		unsigned long sg_offset, sg_left, size = 0;
 
 		if (i == 0)
 			sg_dma_addr = sg_dma_address(sg);
