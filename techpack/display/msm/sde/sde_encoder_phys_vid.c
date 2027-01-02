@@ -159,7 +159,8 @@ static void drm_mode_to_intf_timing_params(
 	 * for DSI, if compression is enabled, then divide the horizonal active
 	 * timing parameters by compression ratio.
 	 */
-	if ((phys_enc->hw_intf->cap->type != INTF_DP) &&
+	if ((phys_enc->hw_intf->cap->type != INTF_DP) && /* COS17_R8_W2A_SDE_ENC_PHYS_VID_FIX */
+			vid_enc->base.comp_ratio &&
 			((vid_enc->base.comp_type ==
 			MSM_DISPLAY_COMPRESSION_DSC) ||
 			(vid_enc->base.comp_type ==
@@ -1709,6 +1710,9 @@ static void sde_encoder_phys_vid_mode_set(
 
 	instance = phys_enc->split_role == ENC_ROLE_SLAVE ? 1 : 0;
 
+	if (!phys_enc->parent)
+		return;
+
 	/* Retrieve previously allocated HW Resources. Shouldn't fail */
 	sde_rm_init_hw_iter(&iter, phys_enc->parent->base.id, SDE_HW_BLK_CTL);
 	for (i = 0; i <= instance; i++) {
@@ -2150,7 +2154,7 @@ static void sde_encoder_phys_vid_get_hw_resources(
 		return;
 	}
 
-	if ((phys_enc->intf_idx - INTF_0) >= INTF_MAX) {
+	if (phys_enc->intf_idx < INTF_0 || phys_enc->intf_idx >= INTF_MAX) {
 		SDE_ERROR("invalid intf idx:%d\n", phys_enc->intf_idx);
 		return;
 	}
@@ -3054,7 +3058,8 @@ static void sde_encoder_phys_vid_irq_control(struct sde_encoder_phys *phys_enc,
 
 	vid_enc = to_sde_encoder_phys_vid(phys_enc);
 
-	SDE_EVT32(DRMID(phys_enc->parent), phys_enc->hw_intf->idx - INTF_0,
+	SDE_EVT32(DRMID(phys_enc->parent),
+			phys_enc->hw_intf ? phys_enc->hw_intf->idx - INTF_0 : -1,
 			enable, atomic_read(&phys_enc->vblank_refcount));
 
 	if (enable) {
@@ -3254,7 +3259,7 @@ struct sde_encoder_phys *sde_encoder_phys_vid_init(
 	struct sde_encoder_irq *irq;
 	int i, ret = 0;
 
-	if (!p) {
+	if (!p || !p->sde_kms) {
 		ret = -EINVAL;
 		goto fail;
 	}
@@ -3269,7 +3274,7 @@ struct sde_encoder_phys *sde_encoder_phys_vid_init(
 
 	hw_mdp = sde_rm_get_mdp(&p->sde_kms->rm);
 	if (IS_ERR_OR_NULL(hw_mdp)) {
-		ret = PTR_ERR(hw_mdp);
+		ret = hw_mdp ? PTR_ERR(hw_mdp) : -EINVAL;
 		SDE_ERROR("failed to get mdptop\n");
 		goto fail;
 	}
