@@ -541,7 +541,7 @@ static int usb_cser_set_alt(struct usb_function *f, unsigned int intf,
 			"reset port(%s)\n", port->name);
 		usb_cser_disconnect(port);
 	}
-	if (!port->port_usb.in->desc || !port->port_usb.out->desc) {
+	if (!port->port_usb.in->desc || !port->port_usb.out->desc) { /* COS17_R5_F_CDEV_FIX */
 		dev_dbg(&cdev->gadget->dev,
 			"activate port(%s)\n", port->name);
 		if (config_ep_by_speed(cdev->gadget, f, port->port_usb.in) ||
@@ -549,12 +549,18 @@ static int usb_cser_set_alt(struct usb_function *f, unsigned int intf,
 					port->port_usb.out)) {
 			port->port_usb.in->desc = NULL;
 			port->port_usb.out->desc = NULL;
+			usb_ep_disable(port->port_usb.notify);
+			port->port_usb.notify->driver_data = NULL;
 			return -EINVAL;
 		}
 	}
 
 	port->func_wakeup_pending = false;
-	usb_cser_connect(port);
+	rc = usb_cser_connect(port);
+	if (rc) {
+		usb_ep_disable(port->port_usb.notify);
+		port->port_usb.notify->driver_data = NULL;
+	}
 	return rc;
 }
 
