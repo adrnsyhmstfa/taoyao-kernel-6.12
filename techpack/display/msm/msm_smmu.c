@@ -238,6 +238,9 @@ static int msm_smmu_unmap(struct msm_mmu *mmu, uint64_t iova,
 	struct msm_smmu *smmu = to_msm_smmu(mmu);
 	struct msm_smmu_client *client = msm_smmu_to_client(smmu);
 
+	if (!client || !client->domain)
+		return -ENODEV;
+
 	pm_runtime_get_sync(mmu->dev);
 	iommu_unmap(client->domain, iova, len);
 	pm_runtime_put_sync(mmu->dev);
@@ -341,6 +344,9 @@ static bool msm_smmu_is_domain_secure(struct msm_mmu *mmu)
 	struct msm_smmu *smmu = to_msm_smmu(mmu);
 	struct msm_smmu_client *client = msm_smmu_to_client(smmu);
 
+	if (!client)
+		return false;
+
 	return client->secure;
 }
 
@@ -428,6 +434,9 @@ static struct device *msm_smmu_device_add(struct device *dev,
 {
 	int i;
 	const char *compat = NULL;
+
+	if (domain >= MSM_SMMU_DOMAIN_MAX)
+		return ERR_PTR(-EINVAL);
 
 	for (i = 0; i < ARRAY_SIZE(msm_smmu_dt_match); i++) {
 		if (msm_smmu_dt_match[i].data == &msm_smmu_domains[domain]) {
