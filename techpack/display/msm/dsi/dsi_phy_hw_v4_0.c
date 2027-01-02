@@ -142,6 +142,8 @@ static void dsi_phy_hw_v4_0_config_lpcdrx(struct dsi_phy_hw *phy,
 	 * LPRX and CDRX need to enabled only for physical data lane
 	 * corresponding to the logical data lane 0
 	 */
+	if (phy_lane_0 < 0 || phy_lane_0 >= DSI_LANE_MAX)
+		return;
 
 	if (enable)
 		DSI_W32(phy, DSIPHY_LNX_LPRX_CTRL(phy_lane_0),
@@ -878,7 +880,7 @@ void dsi_phy_hw_v4_0_dyn_refresh_config(struct dsi_phy_hw *phy,
 void dsi_phy_hw_v4_0_dyn_refresh_pipe_delay(struct dsi_phy_hw *phy,
 					    struct dsi_dyn_clk_delay *delay)
 {
-	if (!delay)
+	if (!phy || !phy->dyn_pll_base || !delay)
 		return;
 
 	DSI_GEN_W32(phy->dyn_pll_base, DSI_DYN_REFRESH_PIPE_DELAY,
@@ -893,6 +895,9 @@ void dsi_phy_hw_v4_0_dyn_refresh_trigger_sel(struct dsi_phy_hw *phy,
 		bool is_master)
 {
 	u32 reg;
+
+	if (!phy || !phy->dyn_pll_base)
+		return;
 
 	/*
 	 * Dynamic refresh will take effect at next mdp flush event.
@@ -909,6 +914,9 @@ void dsi_phy_hw_v4_0_dyn_refresh_trigger_sel(struct dsi_phy_hw *phy,
 void dsi_phy_hw_v4_0_dyn_refresh_helper(struct dsi_phy_hw *phy, u32 offset)
 {
 	u32 reg;
+
+	if (!phy || !phy->dyn_pll_base)
+		return;
 
 	/*
 	 * if no offset is mentioned then this means we want to clear
