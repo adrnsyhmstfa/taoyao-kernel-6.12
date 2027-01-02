@@ -36,8 +36,15 @@ void sde_irq_update(struct msm_kms *msm_kms, bool enable)
 
 irqreturn_t sde_irq(struct msm_kms *kms)
 {
-	struct sde_kms *sde_kms = to_sde_kms(kms);
+	struct sde_kms *sde_kms;
 	u32 interrupts = 0;
+
+	if (!kms)
+		return IRQ_NONE;
+
+	sde_kms = to_sde_kms(kms);
+	if (!sde_kms->hw_intr)
+		return IRQ_NONE;
 
 	if (sde_kms->hw_intr->hw.disp_op < MSM_DISP_OP_MAX &&
 			sde_kms->hw_intr->ops.get_interrupt_sources[sde_kms->hw_intr->hw.disp_op])
@@ -76,7 +83,7 @@ irqreturn_t sde_irq(struct msm_kms *kms)
 			goto error;
 		}
 
-		interrupts &= ~(1 << hwirq);
+		interrupts &= ~(1U << hwirq);
 	}
 
 	return IRQ_HANDLED;
@@ -88,8 +95,14 @@ error:
 
 void sde_irq_preinstall(struct msm_kms *kms)
 {
-	struct sde_kms *sde_kms = to_sde_kms(kms);
+	struct sde_kms *sde_kms;
 
+	if (!kms) {
+		pr_err("invalid kms\n");
+		return;
+	}
+
+	sde_kms = to_sde_kms(kms);
 	if (!sde_kms->dev || !sde_kms->dev->dev) {
 		pr_err("invalid device handles\n");
 		return;
