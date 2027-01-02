@@ -178,9 +178,10 @@ static int cam_isp_dev_component_bind(struct device *dev,
 	g_isp_dev.ctx = kcalloc(g_isp_dev.max_context,
 		sizeof(struct cam_context),
 		GFP_KERNEL);
-	if (!g_isp_dev.ctx) {
+	if (!g_isp_dev.ctx) { /* COS17_CAM_ISP_DEV_ERR_RC_FIX */
 		CAM_ERR(CAM_ISP,
 			"Mem Allocation failed for ISP base context");
+		rc = -ENOMEM;
 		goto unregister;
 	}
 
@@ -192,6 +193,7 @@ static int cam_isp_dev_component_bind(struct device *dev,
 			"Mem Allocation failed for Isp private context");
 		kfree(g_isp_dev.ctx);
 		g_isp_dev.ctx = NULL;
+		rc = -ENOMEM;
 		goto unregister;
 	}
 
@@ -240,7 +242,7 @@ kfree:
 	g_isp_dev.ctx_isp = NULL;
 
 unregister:
-	rc = cam_subdev_remove(&g_isp_dev.sd);
+	cam_subdev_remove(&g_isp_dev.sd);
 err:
 	return rc;
 }
