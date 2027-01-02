@@ -503,9 +503,20 @@ static int validate_blk_lut_write(struct sde_reg_dma_setup_ops_cfg *cfg)
 {
 	int rc;
 
+	/* COS17_R8_W2B_SDE_HW_REG_DMA_V1_FIX */
 	rc = validate_write_reg(cfg);
 	if (rc)
 		return rc;
+
+	if (BUFFER_SPACE_LEFT(cfg) <
+			ops_mem_size[cfg->ops] + cfg->data_size +
+			sizeof(u32) * 3) {
+		DRM_ERROR("lut buffer is full sz %u needs %zu bytes\n",
+				BUFFER_SPACE_LEFT(cfg),
+				ops_mem_size[cfg->ops] + cfg->data_size +
+				sizeof(u32) * 3);
+		return -EINVAL;
+	}
 
 	if (cfg->table_sel >= LUTBUS_TABLE_SELECT_MAX ||
 			cfg->block_sel >= LUTBUS_BLOCK_MAX ||
@@ -525,6 +536,14 @@ static int validate_write_reg(struct sde_reg_dma_setup_ops_cfg *cfg)
 {
 	u32 remain_len, write_len;
 
+	if ((SIZE_DWORD(cfg->data_size)) > MAX_DWORDS_SZ ||
+	    NOT_WORD_ALIGNED(cfg->data_size)) {
+		DRM_ERROR("Invalid data size %d max %zd align %x\n",
+			cfg->data_size, (size_t)MAX_DWORDS_SZ,
+			NOT_WORD_ALIGNED(cfg->data_size));
+		return -EINVAL;
+	}
+
 	remain_len = BUFFER_SPACE_LEFT(cfg);
 	write_len = ops_mem_size[cfg->ops] + cfg->data_size;
 	if (remain_len < write_len) {
@@ -536,13 +555,6 @@ static int validate_write_reg(struct sde_reg_dma_setup_ops_cfg *cfg)
 	if (!cfg->data) {
 		DRM_ERROR("invalid data %pK size %d exp sz %d\n", cfg->data,
 			cfg->data_size, write_len);
-		return -EINVAL;
-	}
-	if ((SIZE_DWORD(cfg->data_size)) > MAX_DWORDS_SZ ||
-	    NOT_WORD_ALIGNED(cfg->data_size)) {
-		DRM_ERROR("Invalid data size %d max %zd align %x\n",
-			cfg->data_size, (size_t)MAX_DWORDS_SZ,
-			NOT_WORD_ALIGNED(cfg->data_size));
 		return -EINVAL;
 	}
 
@@ -1595,7 +1607,10 @@ static void sde_reg_dma_aspace_cb_locked(void *cb_data, bool is_detach)
 
 		dma_buf->vaddr = msm_gem_get_vaddr(dma_buf->buf);
 		if (IS_ERR_OR_NULL(dma_buf->vaddr)) {
-			DRM_ERROR("failed to get va rc %d\n", rc);
+			DRM_ERROR("failed to get va rc %ld\n",
+					PTR_ERR(dma_buf->vaddr));
+			dma_buf->vaddr = NULL;
+			dma_buf->iova = 0;
 			return;
 		}
 
@@ -1644,7 +1659,7 @@ static struct sde_reg_dma_buffer *alloc_reg_dma_buf_v1(u32 size, u32 dpu_idx)
 		aspace = NULL;
 		DRM_DEBUG("IOMMU not present, relying on VRAM\n");
 	} else if (IS_ERR_OR_NULL(aspace)) {
-		rc = PTR_ERR(aspace);
+		rc = aspace ? PTR_ERR(aspace) : -EINVAL;
 		aspace = NULL;
 		DRM_ERROR("failed to get aspace %d", rc);
 		goto free_gem;
@@ -1746,7 +1761,7 @@ static int validate_last_cmd(struct sde_reg_dma_setup_ops_cfg *cfg)
 	u32 remain_len, write_len;
 
 	remain_len = BUFFER_SPACE_LEFT(cfg);
-	write_len = sizeof(u32);
+	write_len = sizeof(u32) * 2;
 	if (remain_len < write_len) {
 		DRM_ERROR("buffer is full sz %d needs %d bytes\n",
 				remain_len, write_len);
