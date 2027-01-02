@@ -28,7 +28,8 @@ void dss_reg_w(struct dss_io_data *io, u32 offset, u32 value, u32 debug)
 		return;
 	}
 
-	if (offset > io->len) {
+	if (io->len < sizeof(u32) ||
+	    offset > io->len - sizeof(u32)) {
 		DEV_ERR("%pS->%s: offset out of range\n",
 			__builtin_return_address(0), __func__);
 		return;
@@ -55,7 +56,8 @@ u32 dss_reg_r(struct dss_io_data *io, u32 offset, u32 debug)
 		return -EINVAL;
 	}
 
-	if (offset > io->len) {
+	if (io->len < sizeof(u32) ||
+	    offset > io->len - sizeof(u32)) {
 		DEV_ERR("%pS->%s: offset out of range\n",
 			__builtin_return_address(0), __func__);
 		return -EINVAL;
@@ -184,6 +186,9 @@ int msm_dss_get_pmic_io_mem(struct platform_device *pdev,
 	int rc = 0;
 	u32 val;
 
+	if (!pdev || !mem_list)
+		return -EINVAL;
+
 	INIT_LIST_HEAD(&temp_head);
 
 	res = kzalloc(sizeof(struct resource), GFP_KERNEL);
@@ -231,9 +236,12 @@ int msm_dss_get_io_mem(struct platform_device *pdev, struct list_head *mem_list)
 	struct list_head temp_head;
 	struct msm_io_mem_entry *io_mem;
 	struct resource *res = NULL;
-	const char *reg_name, *exclude_reg_name;
+	const char *reg_name = NULL, *exclude_reg_name = NULL;
 	int i, j, rc = 0;
 	int num_entry, num_exclude_entry;
+
+	if (!pdev || !mem_list)
+		return -EINVAL;
 
 	INIT_LIST_HEAD(&temp_head);
 
@@ -254,13 +262,15 @@ int msm_dss_get_io_mem(struct platform_device *pdev, struct list_head *mem_list)
 	for (i = 0; i < num_entry; i++) {
 		bool exclude = false;
 
-		of_property_read_string_index(pdev->dev.of_node,
-				"reg-names", i,	&reg_name);
+		if (of_property_read_string_index(pdev->dev.of_node,
+				"reg-names", i, &reg_name))
+			continue;
 
 		for (j = 0; j < num_exclude_entry; j++) {
-			of_property_read_string_index(pdev->dev.of_node,
+			if (of_property_read_string_index(pdev->dev.of_node,
 				"qcom,sde-vm-exclude-reg-names", j,
-				&exclude_reg_name);
+				&exclude_reg_name))
+				continue;
 
 			if (!strcmp(reg_name, exclude_reg_name)) {
 				exclude = true;
@@ -418,10 +428,14 @@ int msm_dss_enable_vreg(struct dss_vreg *in_vreg, int num_vreg, int enable)
 	int i = 0, rc = 0;
 	bool need_sleep;
 
+	if (!in_vreg || num_vreg <= 0)
+		return 0;
+
 	if (enable) {
 		for (i = 0; i < num_vreg; i++) {
-			rc = PTR_ERR_OR_ZERO(in_vreg[i].vreg);
-			if (rc) {
+			if (IS_ERR_OR_NULL(in_vreg[i].vreg)) {
+				rc = in_vreg[i].vreg ?
+					PTR_ERR(in_vreg[i].vreg) : -EINVAL;
 				DEV_ERR("%pS->%s: %s regulator error. rc=%d\n",
 					__builtin_return_address(0), __func__,
 					in_vreg[i].vreg_name, rc);
@@ -459,7 +473,8 @@ int msm_dss_enable_vreg(struct dss_vreg *in_vreg, int num_vreg, int enable)
 		}
 	} else {
 		for (i = num_vreg-1; i >= 0; i--) {
-			if (msm_dss_is_hw_controlled(in_vreg[i]))
+			if (IS_ERR_OR_NULL(in_vreg[i].vreg) ||
+			    msm_dss_is_hw_controlled(in_vreg[i]))
 				continue;
 
 			if (in_vreg[i].pre_off_sleep)
@@ -483,6 +498,9 @@ disable_vreg:
 
 vreg_set_opt_mode_fail:
 	for (i--; i >= 0; i--) {
+		if (IS_ERR_OR_NULL(in_vreg[i].vreg) ||
+		    msm_dss_is_hw_controlled(in_vreg[i]))
+			continue;
 		if (in_vreg[i].pre_off_sleep)
 			usleep_range(in_vreg[i].pre_off_sleep * 1000,
 				(in_vreg[i].pre_off_sleep * 1000) + 10);
@@ -542,8 +560,11 @@ void msm_dss_put_clk(struct dss_clk *clk_arry, int num_clk)
 {
 	int i;
 
+	if (!clk_arry || num_clk <= 0)
+		return;
+
 	for (i = num_clk - 1; i >= 0; i--) {
-		if (clk_arry[i].clk)
+		if (!IS_ERR_OR_NULL(clk_arry[i].clk))
 			clk_put(clk_arry[i].clk);
 		clk_arry[i].clk = NULL;
 	}
@@ -554,6 +575,9 @@ int msm_dss_get_clk(struct device *dev, struct dss_clk *clk_arry, int num_clk)
 {
 	int i, rc = 0;
 
+	if (!clk_arry || num_clk <= 0)
+		return 0;
+
 	for (i = 0; i < num_clk; i++) {
 		clk_arry[i].clk = clk_get(dev, clk_arry[i].clk_name);
 		rc = PTR_ERR_OR_ZERO(clk_arry[i].clk);
@@ -561,6 +585,7 @@ int msm_dss_get_clk(struct device *dev, struct dss_clk *clk_arry, int num_clk)
 			DEV_ERR("%pS->%s: '%s' get failed. rc=%d\n",
 				__builtin_return_address(0), __func__,
 				clk_arry[i].clk_name, rc);
+			clk_arry[i].clk = NULL;
 			goto error;
 		}
 	}
@@ -815,6 +840,9 @@ int sde_i2c_byte_read(struct i2c_client *client, uint8_t slave_addr,
 	struct i2c_msg msgs[2];
 	int ret = -1;
 
+	if (!client || !client->adapter || !read_buf)
+		return -EINVAL;
+
 	pr_debug("%s: reading from slave_addr=[%x] and offset=[%x]\n",
 		 __func__, slave_addr, reg_offset);
 
@@ -829,7 +857,7 @@ int sde_i2c_byte_read(struct i2c_client *client, uint8_t slave_addr,
 	msgs[1].len = 1;
 
 	ret = i2c_transfer(client->adapter, msgs, 2);
-	if (ret < 1) {
+	if (ret != 2) {
 		pr_err("%s: I2C READ FAILED=[%d]\n", __func__, ret);
 		return -EACCES;
 	}
@@ -844,6 +872,9 @@ int sde_i2c_byte_write(struct i2c_client *client, uint8_t slave_addr,
 	struct i2c_msg msgs[1];
 	uint8_t data[2];
 	int status = -EACCES;
+
+	if (!client || !client->adapter || !value)
+		return -EINVAL;
 
 	pr_debug("%s: writing from slave_addr=[%x] and offset=[%x]\n",
 		 __func__, slave_addr, reg_offset);
