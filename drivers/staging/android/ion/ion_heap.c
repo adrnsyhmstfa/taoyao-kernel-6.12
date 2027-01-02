@@ -36,9 +36,9 @@ static unsigned long ion_heap_shrink_scan(struct shrinker *shrinker,
 {
 	struct ion_heap *heap = shrinker->private_data;
 	int freed = 0;
-	int to_scan = sc->nr_to_scan;
+	int to_scan = min_t(unsigned long, sc->nr_to_scan, INT_MAX); /* COS17_R4_ION_HEAP_FIX */
 
-	if (to_scan == 0)
+	if (to_scan <= 0)
 		return 0;
 
 	/*
@@ -271,21 +271,14 @@ int ion_heap_cleanup(struct ion_heap *heap)
 
 	if (heap->flags & ION_HEAP_FLAG_DEFER_FREE &&
 	    !IS_ERR_OR_NULL(heap->task)) {
-		size_t free_list_size = ion_heap_freelist_size(heap);
-		size_t total_drained = ion_heap_freelist_drain(heap, 0);
-
-		if (total_drained != free_list_size) {
-			pr_err("%s: %s heap drained %zu bytes, requested %zu\n",
-			       __func__, heap->name, free_list_size,
-			       total_drained);
-			return -EBUSY;
-		}
 		ret = kthread_stop(heap->task);
+		heap->task = NULL;
 		if (ret < 0) {
 			pr_err("%s: failed to stop heap free thread\n",
 			       __func__);
 			return ret;
 		}
+		ion_heap_freelist_drain(heap, 0);
 	}
 
 	if ((heap->flags & ION_HEAP_FLAG_DEFER_FREE) || heap->ops->shrink)
