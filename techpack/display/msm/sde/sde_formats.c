@@ -895,6 +895,8 @@ static const struct sde_format sde_format_map_dma[] = {
 
 bool sde_format_is_tp10_ubwc(const struct sde_format *fmt)
 {
+	if (!fmt) /* COS17_R8_W2A_SDE_FORMATS_FIX */
+		return false;
 	if (SDE_FORMAT_IS_YUV(fmt) && SDE_FORMAT_IS_DX(fmt) &&
 			SDE_FORMAT_IS_UBWC(fmt) &&
 			(fmt->num_planes == 4) && fmt->unpack_tight)
@@ -1250,7 +1252,7 @@ uint32_t sde_format_get_framebuffer_size(
 		return 0;
 
 	if (!pitches)
-		return -EINVAL;
+		return 0;
 
 	if (sde_format_get_plane_sizes(fmt, width, height, &layout, pitches))
 		layout.total_size = 0;
@@ -1441,7 +1443,7 @@ int sde_format_check_modified_format(
 	const struct drm_format_info *info;
 	const struct sde_format *fmt;
 	struct sde_hw_fmt_layout layout;
-	uint32_t bos_total_size = 0;
+	u64 bos_total_size = 0;
 	int ret, i;
 
 	if (!msm_fmt || !cmd || !bos) {
@@ -1474,7 +1476,7 @@ int sde_format_check_modified_format(
 	 */
 	if (bos_total_size < layout.total_size &&
 			!SDE_FORMAT_IS_CAC_FETCH(fmt)) {
-		DRM_ERROR("buffers total size too small %u expected %u cac_fmt:%d\n",
+		DRM_ERROR("buffers total size too small %llu expected %u cac_fmt:%d\n",
 				bos_total_size, layout.total_size, SDE_FORMAT_IS_CAC_FETCH(fmt));
 		return -EINVAL;
 	}
