@@ -175,6 +175,9 @@ int dsi_clk_set_pixel_clk_rate(void *client, u64 pixel_clk, u32 index)
 	struct dsi_clk_client_info *c = client;
 	struct dsi_clk_mngr *mngr;
 
+	if (!c || !c->mngr || index >= MAX_DSI_CTRL)
+		return -EINVAL;
+
 	mngr = c->mngr;
 	if (IS_DISP_OP_HFI(mngr->disp_op))
 		return rc;
@@ -268,6 +271,9 @@ int dsi_clk_prepare_enable(struct dsi_clk_link_set *clk)
 {
 	int rc;
 
+	if (!clk)
+		return -EINVAL;
+
 	rc = clk_prepare_enable(clk->byte_clk);
 	if (rc) {
 		DSI_ERR("failed to enable byte src clk %d\n", rc);
@@ -277,6 +283,7 @@ int dsi_clk_prepare_enable(struct dsi_clk_link_set *clk)
 	rc = clk_prepare_enable(clk->pixel_clk);
 	if (rc) {
 		DSI_ERR("failed to enable pixel src clk %d\n", rc);
+		clk_disable_unprepare(clk->byte_clk);
 		return rc;
 	}
 
@@ -399,7 +406,7 @@ static int dsi_link_hs_clk_set_rate(struct dsi_link_hs_clk_info *link_hs_clks,
 	struct dsi_clk_mngr *mngr;
 	struct dsi_link_clks *l_clks;
 
-	if (index >= MAX_DSI_CTRL) {
+	if (index < 0 || index >= MAX_DSI_CTRL) {
 		DSI_ERR("Invalid DSI ctrl index\n");
 		return -EINVAL;
 	}
@@ -543,7 +550,7 @@ static int dsi_link_hs_clk_start(struct dsi_link_hs_clk_info *link_hs_clks,
 {
 	int rc = 0;
 
-	if (index >= MAX_DSI_CTRL) {
+	if (index < 0 || index >= MAX_DSI_CTRL) {
 		DSI_ERR("Invalid DSI ctrl index\n");
 		return -EINVAL;
 	}
@@ -576,7 +583,8 @@ static int dsi_link_hs_clk_start(struct dsi_link_hs_clk_info *link_hs_clks,
 	DSI_DEBUG("HS Link clocks are enabled\n");
 	return rc;
 error_unprepare:
-	dsi_link_hs_clk_unprepare(link_hs_clks);
+	if (op_type & DSI_LINK_CLK_PREPARE)
+		dsi_link_hs_clk_unprepare(link_hs_clks);
 error:
 	return rc;
 }
@@ -601,7 +609,7 @@ static int dsi_link_lp_clk_start(struct dsi_link_lp_clk_info *link_lp_clks,
 	struct dsi_clk_mngr *mngr;
 	struct dsi_link_clks *l_clks;
 
-	if (index >= MAX_DSI_CTRL) {
+	if (index < 0 || index >= MAX_DSI_CTRL) {
 		DSI_ERR("Invalid DSI ctrl index\n");
 		return -EINVAL;
 	}
@@ -631,10 +639,8 @@ static int dsi_link_lp_clk_start(struct dsi_link_lp_clk_info *link_lp_clks,
 
 prepare:
 	rc = clk_prepare_enable(link_lp_clks->esc_clk);
-	if (rc) {
+	if (rc)
 		DSI_ERR("Failed to enable dsi esc clk\n");
-		clk_unprepare(l_clks->lp_clks.esc_clk);
-	}
 error:
 	DSI_DEBUG("LP Link clocks are enabled\n");
 	return rc;
@@ -723,8 +729,10 @@ static int dsi_display_link_clk_enable(struct dsi_link_clks *clks,
 
 	if (l_type & DSI_LINK_HS_CLK) {
 		if (!mngr->is_cont_splash_enabled) {
-			mngr->phy_config_cb(mngr->priv_data, true);
-			mngr->phy_pll_toggle_cb(mngr->priv_data, true);
+			if (mngr->phy_config_cb)
+				mngr->phy_config_cb(mngr->priv_data, true);
+			if (mngr->phy_pll_toggle_cb)
+				mngr->phy_pll_toggle_cb(mngr->priv_data, true);
 		}
 		rc = dsi_link_hs_clk_start(&m_clks->hs_clks,
 			DSI_LINK_CLK_START, master_ndx);
@@ -762,9 +770,9 @@ static int dsi_display_link_clk_enable(struct dsi_link_clks *clks,
 	return rc;
 
 error_disable_master:
-	if (l_type == DSI_LINK_LP_CLK)
+	if (l_type & DSI_LINK_LP_CLK)
 		(void)dsi_link_lp_clk_stop(&m_clks->lp_clks);
-	else if (l_type == DSI_LINK_HS_CLK)
+	if (l_type & DSI_LINK_HS_CLK)
 		(void)dsi_link_hs_clk_stop(&m_clks->hs_clks);
 error:
 	return rc;
@@ -1059,7 +1067,7 @@ static int dsi_update_core_clks(struct dsi_clk_mngr *mngr,
 {
 	int rc = 0;
 
-	if (mngr->core_clk_state == DSI_CLK_OFF) {
+	if (mngr->core_clk_state == DSI_CLK_OFF && mngr->pre_clkon_cb) {
 		rc = mngr->pre_clkon_cb(mngr->priv_data,
 					DSI_CORE_CLK,
 					DSI_LINK_NONE,
@@ -1159,10 +1167,14 @@ static int dsi_update_clk_state(struct dsi_clk_mngr *mngr,
 				}
 
 				rc = dsi_display_link_clk_enable(l_clks,
-					(DSI_LINK_LP_CLK & DSI_LINK_HS_CLK),
+					(DSI_LINK_LP_CLK | DSI_LINK_HS_CLK),
 					mngr->dsi_ctrl_count, mngr->master_ndx);
 				if (rc) {
 					DSI_ERR("LP Link clks did not start\n");
+					dsi_display_core_clk_disable(
+						mngr->core_clks,
+						mngr->dsi_ctrl_count,
+						mngr->master_ndx);
 					goto error;
 				}
 				l_c_on = true;
@@ -1695,7 +1707,7 @@ void *dsi_register_clk_handle(void *clk_mngr, char *client)
 	struct dsi_clk_mngr *mngr = clk_mngr;
 	struct dsi_clk_client_info *c;
 
-	if (!mngr) {
+	if (!mngr || !client) {
 		DSI_ERR("bad params\n");
 		return ERR_PTR(-EINVAL);
 	}
@@ -1729,7 +1741,7 @@ int dsi_deregister_clk_handle(void *client)
 	struct list_head *tmp = NULL;
 	struct dsi_clk_client_info *node = NULL;
 
-	if (!client) {
+	if (!client || !c->mngr) {
 		DSI_ERR("Invalid params\n");
 		return -EINVAL;
 	}
@@ -1833,7 +1845,8 @@ void *dsi_display_clk_mngr_register(struct dsi_clk_info *info, enum msm_disp_op 
 
 	mngr->disp_op = disp_op;
 
-	if (mngr->dsi_ctrl_count > MAX_DSI_CTRL) {
+	if (!mngr->dsi_ctrl_count || mngr->dsi_ctrl_count > MAX_DSI_CTRL ||
+	    mngr->master_ndx >= mngr->dsi_ctrl_count) {
 		kfree(mngr);
 		return ERR_PTR(-EINVAL);
 	}
@@ -1860,7 +1873,7 @@ void *dsi_display_clk_mngr_register(struct dsi_clk_info *info, enum msm_disp_op 
 	mngr->phy_pll_toggle_cb = info->phy_pll_toggle_cb;
 	mngr->priv_data = info->priv_data;
 	mngr->phy_pll_bypass = info->phy_pll_bypass;
-	memcpy(mngr->name, info->name, MAX_STRING_LEN);
+	strscpy(mngr->name, info->name, MAX_STRING_LEN);
 
 error:
 	DSI_DEBUG("EXIT, rc = %ld\n", PTR_ERR(mngr));
