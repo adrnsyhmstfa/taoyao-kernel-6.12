@@ -128,6 +128,7 @@ static int sde_power_parse_dt_supply(struct platform_device *pdev,
 
 	if (mp->num_vreg == 0) {
 		pr_debug("no vreg\n");
+		of_node_put(supply_root_node);
 		return rc;
 	}
 
@@ -135,6 +136,7 @@ static int sde_power_parse_dt_supply(struct platform_device *pdev,
 	mp->vreg_config = devm_kzalloc(&pdev->dev, sizeof(struct dss_vreg) *
 						mp->num_vreg, GFP_KERNEL);
 	if (!mp->vreg_config) {
+		of_node_put(supply_root_node);
 		rc = -ENOMEM;
 		return rc;
 	}
@@ -147,6 +149,7 @@ static int sde_power_parse_dt_supply(struct platform_device *pdev,
 						"qcom,supply-name", &st);
 		if (rc) {
 			pr_err("error reading name. rc=%d\n", rc);
+			of_node_put(supply_node);
 			goto error;
 		}
 
@@ -157,6 +160,7 @@ static int sde_power_parse_dt_supply(struct platform_device *pdev,
 					"qcom,supply-min-voltage", &tmp);
 		if (rc) {
 			pr_err("error reading min volt. rc=%d\n", rc);
+			of_node_put(supply_node);
 			goto error;
 		}
 		mp->vreg_config[i].min_voltage = tmp;
@@ -165,6 +169,7 @@ static int sde_power_parse_dt_supply(struct platform_device *pdev,
 					"qcom,supply-max-voltage", &tmp);
 		if (rc) {
 			pr_err("error reading max volt. rc=%d\n", rc);
+			of_node_put(supply_node);
 			goto error;
 		}
 		mp->vreg_config[i].max_voltage = tmp;
@@ -173,6 +178,7 @@ static int sde_power_parse_dt_supply(struct platform_device *pdev,
 					"qcom,supply-enable-load", &tmp);
 		if (rc) {
 			pr_err("error reading enable load. rc=%d\n", rc);
+			of_node_put(supply_node);
 			goto error;
 		}
 		mp->vreg_config[i].enable_load = tmp;
@@ -181,6 +187,7 @@ static int sde_power_parse_dt_supply(struct platform_device *pdev,
 					"qcom,supply-disable-load", &tmp);
 		if (rc) {
 			pr_err("error reading disable load. rc=%d\n", rc);
+			of_node_put(supply_node);
 			goto error;
 		}
 		mp->vreg_config[i].disable_load = tmp;
@@ -232,10 +239,13 @@ static int sde_power_parse_dt_supply(struct platform_device *pdev,
 		rc = 0;
 	}
 
+	of_node_put(supply_root_node);
 	return rc;
 
 error:
+	of_node_put(supply_root_node);
 	if (mp->vreg_config) {
+		devm_kfree(&pdev->dev, mp->vreg_config);
 		mp->vreg_config = NULL;
 		mp->num_vreg = 0;
 	}
@@ -246,8 +256,9 @@ error:
 static int sde_power_parse_dt_clock(struct platform_device *pdev,
 					struct dss_module_power *mp)
 {
-	u32 i = 0, rc = 0;
-	const char *clock_name;
+	u32 i = 0;
+	int rc = 0;
+	const char *clock_name = NULL;
 	u32 clock_rate = 0;
 	u32 clock_mmrm = 0;
 	u32 clock_max_rate = 0;
@@ -279,11 +290,18 @@ static int sde_power_parse_dt_clock(struct platform_device *pdev,
 				MMRM_CLIENT_DOMAIN_DISPLAY);
 
 	for (i = 0; i < num_clk; i++) {
-		of_property_read_string_index(pdev->dev.of_node, "clock-names",
+		rc = of_property_read_string_index(pdev->dev.of_node, "clock-names",
 							i, &clock_name);
+		if (rc || !clock_name) {
+			devm_kfree(&pdev->dev, mp->clk_config);
+			mp->clk_config = NULL;
+			mp->num_clk = 0;
+			goto clk_err;
+		}
 		strscpy(mp->clk_config[i].clk_name, clock_name,
 				sizeof(mp->clk_config[i].clk_name));
 
+		clock_rate = 0;
 		of_property_read_u32_index(pdev->dev.of_node, "clock-rate",
 							i, &clock_rate);
 		mp->clk_config[i].rate = clock_rate;
@@ -450,7 +468,7 @@ static int sde_power_reg_bus_parse(struct platform_device *pdev,
 		return -EINVAL;
 	}
 
-	if (len / sizeof(*vec_arr) != VOTE_INDEX_MAX * 2) {
+	if (len <= 0 || (size_t)len != sizeof(*vec_arr) * VOTE_INDEX_MAX * 2) {
 		pr_err("wrong size for %s vector table\n", bus_name);
 		return -EINVAL;
 	}
@@ -573,6 +591,9 @@ static int sde_power_reg_bus_update(struct sde_power_reg_bus_handle *reg_bus,
 	int rc = 0;
 	u64 ab_quota, ib_quota;
 
+	if (usecase_ndx >= VOTE_INDEX_MAX)
+		return -EINVAL;
+
 	ab_quota = reg_bus->scale_table[usecase_ndx].ab;
 	ib_quota = reg_bus->scale_table[usecase_ndx].ib;
 
@@ -663,7 +684,7 @@ u64 sde_power_mmrm_get_requested_clk(struct sde_power_handle *phandle,
 	u64 rate = -EINVAL;
 	int i;
 
-	if (!phandle) {
+	if (!phandle || !clock_name) {
 		pr_err("invalid input power handle\n");
 		return -EINVAL;
 	}
@@ -1042,7 +1063,7 @@ void sde_power_resource_deinit(struct platform_device *pdev,
 				curr_event->event_type,
 				curr_event->client_name);
 		curr_event->active = false;
-		list_del(&curr_event->list);
+		list_del_init(&curr_event->list);
 	}
 	mutex_unlock(&phandle->phandle_lock);
 
@@ -1102,6 +1123,12 @@ int sde_power_scale_reg_bus(struct sde_power_handle *phandle,
 	u32 usecase_ndx, bool skip_lock)
 {
 	int rc = 0;
+
+	if (!phandle)
+		return -EINVAL;
+
+	if (usecase_ndx >= VOTE_INDEX_MAX)
+		return -EINVAL;
 
 	if (!phandle->reg_bus_handle.reg_bus_hdl)
 		return 0;
@@ -1281,11 +1308,13 @@ cesta_err:
 core_gdsc_err:
 	sde_power_enable_power_domain(phandle, SDE_POWER_PD_ID_GDSC, false);
 bus_err:
-	for (i-- ; i >= 0 && phandle->data_bus_handle[i].data_paths_cnt > 0; i--)
-		_sde_power_data_bus_set_quota(
-			&phandle->data_bus_handle[i],
-			SDE_POWER_HANDLE_DISABLE_BUS_AB_QUOTA,
-			SDE_POWER_HANDLE_DISABLE_BUS_IB_QUOTA);
+	for (i--; i >= 0; i--) {
+		if (phandle->data_bus_handle[i].data_paths_cnt > 0)
+			_sde_power_data_bus_set_quota(
+				&phandle->data_bus_handle[i],
+				SDE_POWER_HANDLE_DISABLE_BUS_AB_QUOTA,
+				SDE_POWER_HANDLE_DISABLE_BUS_IB_QUOTA);
+	}
 
 	SDE_ATRACE_END("sde_power_resource_enable");
 	mutex_unlock(&phandle->phandle_lock);
@@ -1294,7 +1323,7 @@ bus_err:
 
 int sde_power_clk_reserve_rate(struct sde_power_handle *phandle, char *clock_name, u64 rate)
 {
-	if (!phandle) {
+	if (!phandle || !clock_name) {
 		pr_err("invalid input power handle\n");
 		return -EINVAL;
 	} else if (!phandle->mmrm_enable) {
@@ -1317,7 +1346,7 @@ int sde_power_clk_set_rate(struct sde_power_handle *phandle, char *clock_name,
 	int i, rc = -EINVAL;
 	struct dss_module_power *mp;
 
-	if (!phandle) {
+	if (!phandle || !clock_name) {
 		pr_err("invalid input power handle\n");
 		return -EINVAL;
 	}
@@ -1371,7 +1400,7 @@ u64 sde_power_clk_get_rate(struct sde_power_handle *phandle, char *clock_name)
 	struct dss_module_power *mp;
 	u64 rate = -EINVAL;
 
-	if (!phandle) {
+	if (!phandle || !clock_name) {
 		pr_err("invalid input power handle\n");
 		return -EINVAL;
 	}
@@ -1394,7 +1423,7 @@ u64 sde_power_clk_get_max_rate(struct sde_power_handle *phandle,
 	struct dss_module_power *mp;
 	u64 rate = 0;
 
-	if (!phandle) {
+	if (!phandle || !clock_name) {
 		pr_err("invalid input power handle\n");
 		return 0;
 	}
@@ -1417,9 +1446,9 @@ struct clk *sde_power_clk_get_clk(struct sde_power_handle *phandle,
 	struct dss_module_power *mp;
 	struct clk *clk = NULL;
 
-	if (!phandle) {
+	if (!phandle || !clock_name) {
 		pr_err("invalid input power handle\n");
-		return 0;
+		return NULL;
 	}
 	mp = &phandle->mp;
 
@@ -1479,7 +1508,8 @@ struct sde_power_event *sde_power_handle_register_event(
 	event->event_type = event_type;
 	event->cb_fnc = cb_fnc;
 	event->usr = usr;
-	strscpy(event->client_name, client_name, MAX_CLIENT_NAME_LEN);
+	strscpy(event->client_name, client_name ? client_name : "",
+			MAX_CLIENT_NAME_LEN);
 	event->active = true;
 
 	mutex_lock(&phandle->phandle_lock);
@@ -1495,15 +1525,17 @@ void sde_power_handle_unregister_event(
 {
 	if (!phandle || !event) {
 		pr_err("invalid phandle or event\n");
-	} else if (!event->active) {
-		pr_err("power handle deinit already done\n");
-		kfree(event);
-	} else {
-		mutex_lock(&phandle->phandle_lock);
-		list_del_init(&event->list);
-		mutex_unlock(&phandle->phandle_lock);
-		kfree(event);
+		return;
 	}
+	mutex_lock(&phandle->phandle_lock);
+	if (event->active) {
+		event->active = false;
+		list_del_init(&event->list);
+	} else {
+		pr_err("power handle deinit already done\n");
+	}
+	mutex_unlock(&phandle->phandle_lock);
+	kfree(event);
 }
 
 int sde_power_wakelock_ctrl(struct sde_power_handle *phandle, bool enable)
