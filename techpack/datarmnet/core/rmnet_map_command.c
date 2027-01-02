@@ -87,7 +87,8 @@ static void rmnet_map_send_ack(struct sk_buff *skb,
 	struct rmnet_map_control_command *cmd;
 	struct net_device *dev = skb->dev;
 
-	if (port->data_format & RMNET_FLAGS_INGRESS_MAP_CKSUMV4)
+	if ((port->data_format & RMNET_FLAGS_INGRESS_MAP_CKSUMV4) &&
+	    skb->len >= sizeof(struct rmnet_map_dl_csum_trailer)) /* COS17_RMNET_CMD_BOUNDS_FIX */
 		pskb_trim(skb,
 			  skb->len - sizeof(struct rmnet_map_dl_csum_trailer));
 
@@ -269,6 +270,11 @@ void rmnet_map_command(struct sk_buff *skb, struct rmnet_port *port)
 	struct rmnet_map_control_command *cmd;
 	unsigned char command_name;
 	unsigned char rc = 0;
+
+	if (skb->len < sizeof(struct rmnet_map_header) + sizeof(*cmd)) {
+		kfree_skb(skb);
+		return;
+	}
 
 	cmd = rmnet_map_get_cmd_start(skb);
 	command_name = cmd->command_name;
