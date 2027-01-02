@@ -284,7 +284,10 @@ static int __init ion_system_heap_init(void)
 	if (ret)
 		return ret;
 
-	return ion_device_add_heap(&system_heap.heap);
+	ret = ion_device_add_heap(&system_heap.heap); /* COS17_R4_ION_SYS_HEAP_INIT_FIX */
+	if (ret)
+		ion_system_heap_destroy_pools(system_heap.pools);
+	return ret;
 }
 
 static void __exit ion_system_heap_exit(void)
