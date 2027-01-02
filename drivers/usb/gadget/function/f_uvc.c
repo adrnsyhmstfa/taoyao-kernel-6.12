@@ -360,7 +360,9 @@ uvc_function_set_alt(struct usb_function *f, unsigned interface, unsigned alt)
 				&(uvc->func), uvc->video.ep);
 		if (ret)
 			return ret;
-		usb_ep_enable(uvc->video.ep);
+		ret = usb_ep_enable(uvc->video.ep);
+		if (ret)
+			return ret;
 
 		uvc->video.max_req_size = uvc->video.ep->maxpacket
 			* max_t(unsigned int, uvc->video.ep->maxburst, 1)
@@ -555,7 +557,8 @@ uvc_copy_descriptors(struct uvc_device *uvc, enum usb_device_speed speed)
 		break;
 	}
 
-	if (!uvc_control_desc || !uvc_streaming_cls)
+	if (!uvc_control_desc || !uvc_control_desc[0] ||
+	    !uvc_streaming_cls || !uvc_streaming_cls[0])
 		return ERR_PTR(-ENODEV);
 
 	/*
@@ -616,7 +619,7 @@ uvc_copy_descriptors(struct uvc_device *uvc, enum usb_device_speed speed)
 
 	mem = kmalloc((n_desc + 1) * sizeof(*src) + bytes, GFP_KERNEL);
 	if (mem == NULL)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 
 	hdr = mem;
 	dst = mem;
@@ -865,7 +868,8 @@ uvc_function_bind(struct usb_configuration *c, struct usb_function *f)
 	uvc->control_req->complete = uvc_function_ep0_complete;
 	uvc->control_req->context = uvc;
 
-	if (v4l2_device_register(&cdev->gadget->dev, &uvc->v4l2_dev)) {
+	ret = v4l2_device_register(&cdev->gadget->dev, &uvc->v4l2_dev);
+	if (ret) {
 		uvcg_err(f, "failed to register V4L2 device\n");
 		goto error;
 	}
@@ -997,10 +1001,8 @@ static struct usb_function_instance *uvc_alloc_inst(void)
 	snprintf(opts->function_name, sizeof(opts->function_name), "UVC Camera");
 
 	ret = uvcg_attach_configfs(opts);
-	if (ret < 0) {
-		kfree(opts);
+	if (ret < 0)
 		return ERR_PTR(ret);
-	}
 
 	return &opts->func_inst;
 }
