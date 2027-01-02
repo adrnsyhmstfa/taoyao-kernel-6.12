@@ -1085,6 +1085,8 @@ entity_fail:
 	media_device_unregister(sync_dev->v4l2_dev.mdev);
 register_fail:
 	media_device_cleanup(sync_dev->v4l2_dev.mdev);
+	kfree(sync_dev->v4l2_dev.mdev);
+	sync_dev->v4l2_dev.mdev = NULL;
 	return rc;
 }
 
