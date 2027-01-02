@@ -8863,14 +8863,15 @@ int q6asm_memory_unmap(struct audio_client *ac, phys_addr_t buf_add, int dir)
 	}
 
 	rc = 0;
-fail_cmd:
+fail_cmd: /* COS17_R2_Q6ASM_MEM_MAP_NODES_FIX */
 	list_for_each_safe(ptr, next, &ac->port[dir].mem_map_handle) {
 		buf_node = list_entry(ptr, struct asm_buffer_node,
 						list);
-		if (buf_node->buf_phys_addr == buf_add) {
+		if ((mem_unmap.mem_map_handle &&
+		     buf_node->mmap_hdl == mem_unmap.mem_map_handle) ||
+		    buf_node->buf_phys_addr == buf_add) {
 			list_del(&buf_node->list);
 			kfree(buf_node);
-			break;
 		}
 	}
 	return rc;
@@ -8899,7 +8900,7 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 	struct audio_buffer *ab = NULL;
 	void	*mmap_region_cmd = NULL;
 	void	*payload = NULL;
-	struct asm_buffer_node *buffer_node = NULL;
+	struct asm_buffer_node **buffer_nodes = NULL;
 	int	rc = 0;
 	int    i = 0;
 	uint32_t cmd_size = 0;
@@ -8945,16 +8946,26 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 		return -EINVAL;
 	}
 
-	buffer_node = kzalloc(sizeof(struct asm_buffer_node) * bufcnt,
-				GFP_KERNEL);
-	if (!buffer_node)
+	buffer_nodes = kcalloc(bufcnt, sizeof(*buffer_nodes), GFP_KERNEL);
+	if (!buffer_nodes)
 		return -ENOMEM;
+	for (i = 0; i < bufcnt; i++) {
+		buffer_nodes[i] = kzalloc(sizeof(struct asm_buffer_node),
+					  GFP_KERNEL);
+		if (!buffer_nodes[i]) {
+			while (--i >= 0)
+				kfree(buffer_nodes[i]);
+			kfree(buffer_nodes);
+			return -ENOMEM;
+		}
+	}
 
 	mmap_region_cmd = kzalloc(cmd_size, GFP_KERNEL);
 	if (mmap_region_cmd == NULL) {
 		rc = -EINVAL;
-		kfree(buffer_node);
-		buffer_node = NULL;
+		for (i = 0; i < bufcnt; i++)
+			kfree(buffer_nodes[i]);
+		kfree(buffer_nodes);
 		return rc;
 	}
 	mmap_regions = (struct avs_cmd_shared_mem_map_regions *)
@@ -8992,9 +9003,7 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 		pr_err("%s: mmap_regions op[0x%x]rc[%d]\n", __func__,
 					mmap_regions->hdr.opcode, rc);
 		rc = -EINVAL;
-		kfree(buffer_node);
-		buffer_node = NULL;
-		goto fail_cmd;
+		goto fail_nodes;
 	}
 
 	rc = wait_event_timeout(ac->mem_wait,
@@ -9004,9 +9013,7 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 	if (!rc) {
 		pr_err("%s: timeout. waited for memory_map\n", __func__);
 		rc = -ETIMEDOUT;
-		kfree(buffer_node);
-		buffer_node = NULL;
-		goto fail_cmd;
+		goto fail_nodes;
 	}
 	if (atomic_read(&ac->mem_state) > 0) {
 		pr_err("%s DSP returned error for memory_map [%s]\n",
@@ -9014,23 +9021,27 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 			atomic_read(&ac->mem_state)));
 		rc = adsp_err_get_lnx_err_code(
 			atomic_read(&ac->mem_state));
-		kfree(buffer_node);
-		buffer_node = NULL;
-		goto fail_cmd;
+		goto fail_nodes;
 	}
 
 	for (i = 0; i < bufcnt; i++) {
 		ab = &port->buf[i];
-		buffer_node[i].buf_phys_addr = ab->phys;
-		buffer_node[i].mmap_hdl = ac->port[dir].tmp_hdl;
-		list_add_tail(&buffer_node[i].list,
+		buffer_nodes[i]->buf_phys_addr = ab->phys;
+		buffer_nodes[i]->mmap_hdl = ac->port[dir].tmp_hdl;
+		list_add_tail(&buffer_nodes[i]->list,
 			&ac->port[dir].mem_map_handle);
 		pr_debug("%s: i=%d, bufadd[i] = 0x%pK, maphdl[i] = 0x%x\n",
-			__func__, i, &buffer_node[i].buf_phys_addr,
-			buffer_node[i].mmap_hdl);
+			__func__, i, &buffer_nodes[i]->buf_phys_addr,
+			buffer_nodes[i]->mmap_hdl);
 	}
 	ac->port[dir].tmp_hdl = 0;
+	kfree(buffer_nodes);
 	rc = 0;
+	goto fail_cmd;
+fail_nodes:
+	for (i = 0; i < bufcnt; i++)
+		kfree(buffer_nodes[i]);
+	kfree(buffer_nodes);
 fail_cmd:
 	mutex_unlock(&ac->cmd_lock);
 	kfree(mmap_region_cmd);
@@ -9127,11 +9138,12 @@ fail_cmd:
 	list_for_each_safe(ptr, next, &ac->port[dir].mem_map_handle) {
 		buf_node = list_entry(ptr, struct asm_buffer_node,
 						list);
-		if (buf_node->buf_phys_addr == buf_add) {
+		if ((mem_unmap.mem_map_handle &&
+		     buf_node->mmap_hdl == mem_unmap.mem_map_handle) ||
+		    buf_node->buf_phys_addr == buf_add) {
 			list_del(&buf_node->list);
 			kfree(buf_node);
 			buf_node = NULL;
-			break;
 		}
 	}
 	return rc;
