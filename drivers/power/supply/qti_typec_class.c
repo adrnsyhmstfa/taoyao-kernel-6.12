@@ -10,6 +10,7 @@
 
 int qti_typec_partner_register(struct typec_role_class *chip, int mode)
 {
+	int ret; /* COS17_R5_QTI_TYPEC_CLASS_FIX */
 
 	if (!chip || !chip->typec_port)
 		return -ENODEV;
@@ -17,8 +18,12 @@ int qti_typec_partner_register(struct typec_role_class *chip, int mode)
 	if (!chip->typec_partner) {
 		chip->typec_partner = typec_register_partner(chip->typec_port,
 						&chip->typec_partner_desc);
-		if (IS_ERR_OR_NULL(chip->typec_partner))
-			return PTR_ERR(chip->typec_partner);
+		if (IS_ERR_OR_NULL(chip->typec_partner)) {
+			ret = chip->typec_partner ?
+				PTR_ERR(chip->typec_partner) : -ENODEV;
+			chip->typec_partner = NULL;
+			return ret;
+		}
 	}
 
 	if (mode == TYPEC_DEVICE) {
@@ -58,18 +63,23 @@ struct typec_role_class *qti_typec_class_init(struct device *dev)
 	chip->typec_partner_desc.accessory = TYPEC_ACCESSORY_NONE;
 
 	chip->typec_port = typec_register_port(dev, &chip->typec_caps);
-	if (IS_ERR_OR_NULL(chip->typec_port))
+	if (IS_ERR_OR_NULL(chip->typec_port)) {
+		kfree(chip);
 		return ERR_PTR(-ENODEV);
+	}
 
 	return chip;
 }
 
 void qti_typec_class_deinit(struct typec_role_class *chip)
 {
-	if (!chip || !chip->typec_port)
+	if (!chip)
 		return;
 
-	qti_typec_partner_unregister(chip);
-	typec_unregister_port(chip->typec_port);
-	chip->typec_port = NULL;
+	if (chip->typec_port) {
+		qti_typec_partner_unregister(chip);
+		typec_unregister_port(chip->typec_port);
+		chip->typec_port = NULL;
+	}
+	kfree(chip);
 }
