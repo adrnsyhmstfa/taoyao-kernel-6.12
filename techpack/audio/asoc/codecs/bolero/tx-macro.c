@@ -3915,21 +3915,22 @@ static int tx_macro_remove(struct platform_device *pdev)
 		rc = -EINVAL;
 		goto exit;
         }
-	if (tx_priv->is_used_tx_swr_gpio) {
-		if (tx_priv->swr_ctrl_data)
-			kfree(tx_priv->swr_ctrl_data);
+	if (tx_priv->is_used_tx_swr_gpio) { /* COS17_R2_TX_MACRO_REMOVE_FIX */
+		cancel_work_sync(&tx_priv->tx_macro_add_child_devices_work);
 		for (count = 0; count < tx_priv->child_count &&
 			count < TX_MACRO_CHILD_DEVICES_MAX; count++)
 			platform_device_unregister(
 				tx_priv->pdev_child_devices[count]);
+		kfree(tx_priv->swr_ctrl_data);
+		tx_priv->swr_ctrl_data = NULL;
 	}
 
 	pm_runtime_disable(&pdev->dev);
 	pm_runtime_set_suspended(&pdev->dev);
+	bolero_unregister_macro(&pdev->dev, TX_MACRO);
 	mutex_destroy(&tx_priv->mclk_lock);
 	if (tx_priv->is_used_tx_swr_gpio)
 		mutex_destroy(&tx_priv->swr_clk_lock);
-	bolero_unregister_macro(&pdev->dev, TX_MACRO);
 exit:
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 	return;
