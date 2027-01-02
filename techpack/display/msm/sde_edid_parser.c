@@ -136,7 +136,8 @@ static const u8 *_sde_edid_find_block(const u8 *in_buf, u32 start_offset,
 	 *   collection present and no DTD data present.
 	 */
 
-	if ((dbc_offset == 0) || (dbc_offset == 4)) {
+	if ((dbc_offset <= DBC_START_OFFSET) ||
+	    (dbc_offset >= EDID_LENGTH)) { /* COS17_R8_W3_SDE_EDID_PARSER_FIX */
 		SDE_EDID_DEBUG("EDID: no DTD or non-DTD data present\n");
 		return NULL;
 	}
@@ -144,7 +145,7 @@ static const u8 *_sde_edid_find_block(const u8 *in_buf, u32 start_offset,
 	while (offset < dbc_offset) {
 		u8 block_len = in_buf[offset] & 0x1F;
 
-		if ((offset + block_len <= dbc_offset) &&
+		if ((offset + 1 + block_len <= dbc_offset) &&
 		    (in_buf[offset] >> 5) == type) {
 			*len = block_len;
 			SDE_EDID_DEBUG("block=%d found @ 0x%x w/ len=%d\n",
@@ -211,13 +212,19 @@ static void _sde_edid_extract_audio_data_blocks(
 		adb = _sde_edid_find_block(cea, offset, AUDIO_DATA_BLOCK,
 			&len);
 
-		if ((adb == NULL) || (len > MAX_AUDIO_DATA_BLOCK_SIZE ||
-			adb_max >= MAX_NUMBER_ADB)) {
+		if (!adb || adb_max >= MAX_NUMBER_ADB) {
 			if (!edid_ctrl->adb_size) {
 				SDE_DEBUG("No/Invalid Audio Data Block\n");
 				return;
 			}
 
+			break;
+		}
+
+		if (len > MAX_AUDIO_DATA_BLOCK_SIZE ||
+		    edid_ctrl->adb_size + len >
+		    sizeof(edid_ctrl->audio_data_block)) {
+			offset = (adb - cea) + 1 + len;
 			continue;
 		}
 
@@ -288,6 +295,8 @@ sde_edid_parse_hdr_db(struct drm_connector *connector, const u8 *db)
 		return;
 
 	len = db[0] & 0x1f;
+	if (len < NO_LUMINANCE_DATA)
+		return;
 	/* Byte 3: Electro-Optical Transfer Functions */
 	c_conn->hdr_eotf = db[2] & 0x3F;
 
@@ -330,7 +339,7 @@ sde_parse_clrmetry_db(struct drm_connector *connector, const u8 *db)
 
 	c_conn = to_sde_connector(connector);
 
-	if (!db) {
+	if (!db || sde_cea_db_payload_len(db) < 3) {
 		DRM_ERROR("invalid db\n");
 		return;
 	}
@@ -388,7 +397,8 @@ sde_edid_parse_extended_blk_info(struct drm_connector *connector,
 		sde_for_each_cea_db(cea, i, start, end) {
 			db = &cea[i];
 
-			if (sde_cea_db_tag(db) == USE_EXTENDED_TAG) {
+			if (sde_cea_db_tag(db) == USE_EXTENDED_TAG &&
+			    sde_cea_db_payload_len(db) >= 1) {
 				SDE_EDID_DEBUG("found ext tag block = %d\n",
 						db[1]);
 				switch (db[1]) {
@@ -618,6 +628,9 @@ bool sde_detect_hdmi_monitor(void *input)
 {
 	struct sde_edid_ctrl *edid_ctrl = (struct sde_edid_ctrl *)(input);
 
+	if (!edid_ctrl || !edid_ctrl->edid)
+		return false;
+
 	return drm_detect_hdmi_monitor(edid_ctrl->edid);
 }
 
@@ -644,8 +657,12 @@ void sde_parse_edid(void *input)
 void sde_get_edid(struct drm_connector *connector,
 				  struct i2c_adapter *adapter, void **input)
 {
-	struct sde_edid_ctrl *edid_ctrl = (struct sde_edid_ctrl *)(*input);
+	struct sde_edid_ctrl *edid_ctrl;
 
+	if (!connector || !adapter || !input || !(*input))
+		return;
+
+	edid_ctrl = (struct sde_edid_ctrl *)(*input);
 	edid_ctrl->edid = drm_get_edid(connector, adapter);
 	SDE_EDID_DEBUG("%s +\n", __func__);
 
