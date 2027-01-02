@@ -31,6 +31,11 @@ static int qcom_smd_qrtr_callback(struct rpmsg_device *rpdev,
 		return -EAGAIN;
 	}
 
+	if (!data || len <= 0) { /* COS17_R11_W3_QRTR_SMD_FIX */
+		dev_err(qdev->dev, "invalid ipcrouter packet len=%d\n", len);
+		return 0;
+	}
+
 	rc = qrtr_endpoint_post(&qdev->ep, data, len);
 	if (rc == -EINVAL) {
 		dev_err(qdev->dev, "invalid ipcrouter packet\n");
@@ -119,6 +124,8 @@ static void qcom_smd_qrtr_remove(struct rpmsg_device *rpdev)
 {
 	struct qrtr_smd_dev *qdev = dev_get_drvdata(&rpdev->dev);
 
+	if (!qdev)
+		return;
 	qrtr_endpoint_unregister(&qdev->ep);
 
 	dev_set_drvdata(&rpdev->dev, NULL);
