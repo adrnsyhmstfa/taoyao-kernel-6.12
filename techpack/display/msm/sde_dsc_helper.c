@@ -341,6 +341,9 @@ int sde_dsc_populate_dsc_config(struct drm_dsc_config *dsc, int scr_ver) {
 	u32 slice_width_mod;
 	int i, ratio_idx;
 
+	if (!dsc || !dsc->slice_width || dsc->slice_height <= 1)
+		return -EINVAL;
+
 	dsc->rc_model_size = 8192;
 
 	if ((dsc->dsc_version_major == 0x1) &&
@@ -445,6 +448,9 @@ int sde_dsc_populate_dsc_config(struct drm_dsc_config *dsc, int scr_ver) {
 	data = dsc->initial_xmit_delay * bpp;
 	final_value =  dsc->rc_model_size - data + num_extra_mux_bits;
 
+	if (dsc->rc_model_size <= final_value)
+		return -EINVAL;
+
 	final_scale = 8 * dsc->rc_model_size /
 		(dsc->rc_model_size - final_value);
 
@@ -452,10 +458,17 @@ int sde_dsc_populate_dsc_config(struct drm_dsc_config *dsc, int scr_ver) {
 
 	data = (final_scale - 9) * (dsc->nfl_bpg_offset +
 		dsc->slice_bpg_offset);
-	dsc->scale_increment_interval = (2048 * dsc->final_offset) / data;
+	if (data > 0)
+		dsc->scale_increment_interval =
+			(2048 * dsc->final_offset) / data;
+	else
+		dsc->scale_increment_interval = 0;
 
-	dsc->scale_decrement_interval = groups_per_line /
-		(dsc->initial_scale_value - 8);
+	if (dsc->initial_scale_value > 8)
+		dsc->scale_decrement_interval = groups_per_line /
+			(dsc->initial_scale_value - 8);
+	else
+		dsc->scale_decrement_interval = 4095;
 
 	return 0;
 }
@@ -517,6 +530,9 @@ int sde_dsc_populate_dsc_private_params(struct msm_display_dsc_info *dsc_info,
 		break;
 	}
 
+	if (dsc_info->config.bits_per_component < 8)
+		return -EINVAL;
+
 	dsc_info->det_thresh_flatness =
 		2 << (dsc_info->config.bits_per_component - 8);
 
@@ -528,7 +544,7 @@ int sde_dsc_populate_dsc_private_params(struct msm_display_dsc_info *dsc_info,
 	 * If slice_per_pkt is greater than slice_per_intf then default to 1.
 	 * This can happen during partial update.
 	 */
-	if (slice_per_pkt > slice_per_intf)
+	if (slice_per_pkt <= 0 || slice_per_pkt > slice_per_intf)
 		slice_per_pkt = 1;
 
 	bpp = DSC_BPP(dsc_info->config);
@@ -581,13 +597,15 @@ int sde_dsc_populate_dsc_private_params(struct msm_display_dsc_info *dsc_info,
 int sde_dsc_create_pps_buf_cmd(struct msm_display_dsc_info *dsc_info,
 		char *buf, int pps_id, u32 len)
 {
-	struct drm_dsc_config *dsc = &dsc_info->config;
+	struct drm_dsc_config *dsc;
 	char *bp = buf;
 	char data;
 	u32 i, bpp;
 
-	if (len < SDE_DSC_PPS_SIZE)
+	if (!dsc_info || !buf || len < SDE_DSC_PPS_SIZE)
 		return -EINVAL;
+
+	dsc = &dsc_info->config;
 
 	memset(buf, 0, len);
 	/* pps0 */
@@ -687,6 +705,7 @@ int sde_dsc_create_pps_buf_cmd(struct msm_display_dsc_info *dsc_info,
 	}
 
 	if (dsc->dsc_version_minor == 0x2) {
+		data = 0;
 		if (dsc->native_422)
 			data = BIT(0);
 		else if (dsc->native_420)
