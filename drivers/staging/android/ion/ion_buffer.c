@@ -312,6 +312,8 @@ void *ion_buffer_kmap_get(struct ion_buffer *buffer)
 
 void ion_buffer_kmap_put(struct ion_buffer *buffer)
 {
+	if (WARN_ON_ONCE(buffer->kmap_cnt <= 0))
+		return;
 	buffer->kmap_cnt--;
 	if (!buffer->kmap_cnt) {
 		ion_heap_unmap_kernel(buffer->heap, buffer);
