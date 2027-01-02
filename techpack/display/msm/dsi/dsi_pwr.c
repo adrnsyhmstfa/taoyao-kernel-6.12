@@ -31,7 +31,7 @@ static int dsi_pwr_parse_supply_node(struct dsi_parser_utils *utils,
 		rc = utils->read_string(node, "qcom,supply-name", &st);
 		if (rc) {
 			DSI_ERR("failed to read name, rc = %d\n", rc);
-			goto error;
+			goto error_put;
 		}
 
 		snprintf(regs->vregs[i].vreg_name,
@@ -41,28 +41,28 @@ static int dsi_pwr_parse_supply_node(struct dsi_parser_utils *utils,
 		rc = utils->read_u32(node, "qcom,supply-min-voltage", &tmp);
 		if (rc) {
 			DSI_ERR("failed to read min voltage, rc = %d\n", rc);
-			goto error;
+			goto error_put;
 		}
 		regs->vregs[i].min_voltage = tmp;
 
 		rc = utils->read_u32(node, "qcom,supply-max-voltage", &tmp);
 		if (rc) {
 			DSI_ERR("failed to read max voltage, rc = %d\n", rc);
-			goto error;
+			goto error_put;
 		}
 		regs->vregs[i].max_voltage = tmp;
 
 		rc = utils->read_u32(node, "qcom,supply-enable-load", &tmp);
 		if (rc) {
 			DSI_ERR("failed to read enable load, rc = %d\n", rc);
-			goto error;
+			goto error_put;
 		}
 		regs->vregs[i].enable_load = tmp;
 
 		rc = utils->read_u32(node, "qcom,supply-disable-load", &tmp);
 		if (rc) {
 			DSI_ERR("failed to read disable load, rc = %d\n", rc);
-			goto error;
+			goto error_put;
 		}
 		regs->vregs[i].disable_load = tmp;
 
@@ -126,7 +126,9 @@ static int dsi_pwr_parse_supply_node(struct dsi_parser_utils *utils,
 		++i;
 	}
 
-error:
+error_put:
+	if (utils->get_next_child == of_get_next_available_child)
+		of_node_put(node);
 	return rc;
 }
 
@@ -239,14 +241,14 @@ static int dsi_pwr_enable_vregs(struct dsi_regulator_info *regs, bool enable)
 	}
 
 	return 0;
-error_disable_opt_mode:
-	(void)regulator_set_load(regs->vregs[i].vreg,
-				 regs->vregs[i].disable_load);
-
 error_disable_voltage:
 	if (num_of_v > 0)
 		(void)regulator_set_voltage(regs->vregs[i].vreg,
 					    0, regs->vregs[i].max_voltage);
+
+error_disable_opt_mode:
+	(void)regulator_set_load(regs->vregs[i].vreg,
+				 regs->vregs[i].disable_load);
 error:
 	for (i--; i >= 0; i--) {
 		vreg = &regs->vregs[i];
@@ -307,6 +309,8 @@ int dsi_pwr_of_get_vreg_data(struct dsi_parser_utils *utils,
 					supply_name);
 			return -EINVAL;
 		}
+		put_node = true;
+	} else if (utils->get_child_by_name == of_get_child_by_name) {
 		put_node = true;
 	}
 
@@ -375,7 +379,7 @@ int dsi_pwr_get_dt_vreg_data(struct device *dev,
 		}
 	}
 
-	for_each_child_of_node(supply_root_node, supply_node)
+	for_each_available_child_of_node(supply_root_node, supply_node)
 		regs->count++;
 
 	if (regs->count == 0) {
@@ -420,6 +424,9 @@ int dsi_pwr_enable_regulator(struct dsi_regulator_info *regs, bool enable)
 {
 	int rc = 0;
 
+	if (!regs)
+		return -EINVAL;
+
 	if (regs->count == 0) {
 		DSI_DEBUG("No valid regulators to enable\n");
 		return 0;
@@ -436,7 +443,8 @@ int dsi_pwr_enable_regulator(struct dsi_regulator_info *regs, bool enable)
 			if (rc)
 				DSI_ERR("failed to enable regulators\n");
 		}
-		regs->refcount++;
+		if (!rc)
+			regs->refcount++;
 	} else {
 		if (regs->refcount == 0) {
 			DSI_ERR("Unbalanced regulator off:%s\n",
@@ -475,6 +483,9 @@ int dsi_pwr_panel_regulator_mode_set(struct dsi_regulator_info *regs,
 {
 	int i = 0, rc = 0;
 	struct dsi_vreg *vreg;
+
+	if (!regs || !reg_name)
+		return -EINVAL;
 
 	if (regs->count == 0)
 		return -EINVAL;
