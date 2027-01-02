@@ -643,8 +643,9 @@ EXPORT_SYMBOL_GPL(devm_usb_put_phy);
  */
 void usb_put_phy(struct usb_phy *x)
 {
-	if (x) {
-		struct module *owner = x->dev->driver->owner;
+	if (x) { /* COS17_R5_USB_PHY_CORE_FIX */
+		struct module *owner = (x->dev && x->dev->driver) ?
+					x->dev->driver->owner : NULL;
 
 		put_device(x->dev);
 		module_put(owner);
@@ -753,10 +754,14 @@ void usb_remove_phy(struct usb_phy *x)
 {
 	unsigned long	flags;
 
+	if (!x)
+		return;
+
 	spin_lock_irqsave(&phy_lock, flags);
-	if (x)
-		list_del(&x->head);
+	list_del(&x->head);
 	spin_unlock_irqrestore(&phy_lock, flags);
+
+	cancel_work_sync(&x->chg_work);
 }
 EXPORT_SYMBOL_GPL(usb_remove_phy);
 
