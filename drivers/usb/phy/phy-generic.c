@@ -139,8 +139,11 @@ int usb_gen_phy_init(struct usb_phy *phy)
 
 	if (!IS_ERR(nop->clk)) {
 		ret = clk_prepare_enable(nop->clk);
-		if (ret)
+		if (ret) { /* COS17_R5_USB_PHY_GENERIC_FIX */
+			if (!IS_ERR(nop->vcc))
+				regulator_disable(nop->vcc);
 			return ret;
+		}
 	}
 
 	nop_reset(nop);
@@ -293,7 +296,13 @@ static int usb_phy_generic_probe(struct platform_device *pdev)
 	err = usb_phy_gen_create_phy(dev, nop);
 	if (err)
 		return err;
+	nop->phy.init		= usb_gen_phy_init;
+	nop->phy.shutdown	= usb_gen_phy_shutdown;
+	platform_set_drvdata(pdev, nop);
+
 	if (nop->gpiod_vbus) {
+		nop->phy.otg->state = gpiod_get_value(nop->gpiod_vbus) ?
+			OTG_STATE_B_PERIPHERAL : OTG_STATE_B_IDLE;
 		err = devm_request_threaded_irq(&pdev->dev,
 						gpiod_to_irq(nop->gpiod_vbus),
 						NULL, nop_gpio_vbus_thread,
@@ -304,12 +313,7 @@ static int usb_phy_generic_probe(struct platform_device *pdev)
 				gpiod_to_irq(nop->gpiod_vbus), err);
 			return err;
 		}
-		nop->phy.otg->state = gpiod_get_value(nop->gpiod_vbus) ?
-			OTG_STATE_B_PERIPHERAL : OTG_STATE_B_IDLE;
 	}
-
-	nop->phy.init		= usb_gen_phy_init;
-	nop->phy.shutdown	= usb_gen_phy_shutdown;
 
 	err = usb_add_phy_dev(&nop->phy);
 	if (err) {
@@ -317,8 +321,6 @@ static int usb_phy_generic_probe(struct platform_device *pdev)
 			err);
 		return err;
 	}
-
-	platform_set_drvdata(pdev, nop);
 
 	device_set_wakeup_capable(&pdev->dev,
 				  of_property_read_bool(dn, "wakeup-source"));
