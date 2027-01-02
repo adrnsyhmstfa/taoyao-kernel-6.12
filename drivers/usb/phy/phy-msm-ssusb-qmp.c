@@ -810,8 +810,7 @@ static int msm_ssphy_qmp_reset(struct usb_phy *uphy)
 	return 0;
 
 deassert_phy_phy_reset:
-	ret = reset_control_deassert(phy->phy_phy_reset);
-	if (ret)
+	if (reset_control_deassert(phy->phy_phy_reset))
 		dev_err(uphy->dev, "phy_phy_reset deassert failed\n");
 exit:
 	phy->in_suspend = false;
@@ -1333,8 +1332,9 @@ static int msm_ssphy_qmp_probe(struct platform_device *pdev)
 			goto err;
 	}
 
-	of_get_property(dev->of_node, "qcom,qmp-phy-reg-offset", &size);
-	if (size) {
+	size = 0;
+	if (of_get_property(dev->of_node, "qcom,qmp-phy-reg-offset", &size) &&
+	    size > 0) {
 		phy->phy_reg = devm_kzalloc(dev, PHY_REG_SIZE, GFP_KERNEL);
 		if (phy->phy_reg) {
 			phy->reg_offset_cnt = (size / sizeof(*phy->phy_reg));
@@ -1343,9 +1343,11 @@ static int msm_ssphy_qmp_probe(struct platform_device *pdev)
 				return -EINVAL;
 			}
 
-			of_property_read_u32_array(dev->of_node,
+			ret = of_property_read_u32_array(dev->of_node,
 				"qcom,qmp-phy-reg-offset",
 				phy->phy_reg, phy->reg_offset_cnt);
+			if (ret)
+				return ret;
 		} else {
 			dev_err(dev, "err mem alloc for qmp_phy_reg_offset\n");
 			return -ENOMEM;
