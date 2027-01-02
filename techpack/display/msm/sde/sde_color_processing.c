@@ -4237,7 +4237,7 @@ static void _sde_cp_notify_ad_event(struct drm_crtc *crtc_drm, void *arg)
 			break;
 	}
 
-	if (!hw_dspp || !hw_dspp->ops.ad_read_intr_resp)
+	if (!hw_dspp || !hw_dspp->ops.ad_read_intr_resp[hw_dspp->hw.disp_op])
 		return;
 
 	kms = get_kms(crtc_drm);
