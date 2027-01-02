@@ -6421,7 +6421,7 @@ static int cam_isp_context_debug_register(void)
 	dbgfileptr = debugfs_create_dir("camera_isp_ctx", NULL);
 	if (IS_ERR_OR_NULL(dbgfileptr)) {
 		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV)
-			CAM_WARN(CAM_ISP, "DebugFS not enabled in kernel!");
+			CAM_DBG(CAM_ISP, "DebugFS not enabled in kernel!");
 		else
 			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
 		goto end;
