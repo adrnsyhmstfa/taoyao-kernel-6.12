@@ -873,7 +873,8 @@ static int ncm_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 			if (config_ep_by_speed(cdev->gadget, f, ncm->notify))
 				goto fail;
 		}
-		usb_ep_enable(ncm->notify);
+		if (usb_ep_enable(ncm->notify)) /* COS17_R5_F_NCM_FIX */
+			goto fail;
 
 	/* Data interface has two altsettings, 0 and 1 */
 	} else if (intf == ncm->data_id) {
@@ -1079,8 +1080,7 @@ static struct sk_buff *ncm_wrap_ntb(struct gether *port,
 				goto err;
 
 			ncm->skb_tx_ndp->dev = ncm->netdev;
-			ntb_ndp = skb_put(ncm->skb_tx_ndp, opts->ndp_size);
-			memset(ntb_ndp, 0, ncb_len);
+			ntb_ndp = skb_put_zero(ncm->skb_tx_ndp, opts->ndp_size);
 			/* dwSignature */
 			put_unaligned_le32(ncm->ndp_sign, ntb_ndp);
 			ntb_ndp += 2;
@@ -1105,12 +1105,18 @@ static struct sk_buff *ncm_wrap_ntb(struct gether *port,
 		/* (d)wDatagramIndex */
 		put_ncm(&ntb_ndp, opts->dgram_item_len, ncb_len);
 		/* (d)wDatagramLength */
-		put_ncm(&ntb_ndp, opts->dgram_item_len, skb->len);
+		put_ncm(&ntb_ndp, opts->dgram_item_len, dgram_len);
 		ncm->ndp_dgram_count++;
 
 		/* Add the new data to the skb */
 		skb_put_zero(ncm->skb_tx_data, dgram_pad);
 		skb_put_data(ncm->skb_tx_data, skb->data, skb->len);
+		if (ncm->is_crc) {
+			uint32_t crc = ~crc32_le(~0, skb->data, skb->len);
+			__le16 *crc_pos = skb_put(ncm->skb_tx_data,
+						  sizeof(uint32_t));
+			put_unaligned_le32(crc, crc_pos);
+		}
 		dev_consume_skb_any(skb);
 		skb = NULL;
 
@@ -1253,7 +1259,8 @@ parse_ntb:
 		 */
 		if ((ndp_len < opts->ndp_size
 				+ 2 * 2 * (opts->dgram_item_len * 2)) ||
-				(ndp_len % opts->ndplen_align != 0)) {
+				(ndp_len % opts->ndplen_align != 0) ||
+				(ndp_len > block_len - cur_ndp_index)) {
 			INFO(port->func.config->cdev, "Bad NDP length: %#X\n",
 			     ndp_len);
 			goto err;
@@ -1284,7 +1291,8 @@ parse_ntb:
 			 * ethernet hdr + crc or larger than max frame size
 			 */
 			if ((dg_len < 14 + crc_len) ||
-					(dg_len > frame_max)) {
+					(dg_len > frame_max) ||
+					(dg_len > block_len - index)) {
 				INFO(port->func.config->cdev,
 				     "Bad dgram length: %#X\n", dg_len);
 				goto err;
@@ -1730,8 +1738,13 @@ static void ncm_unbind(struct usb_configuration *c, struct usb_function *f)
 	ncm_opts = container_of(f->fi, struct f_ncm_opts, func_inst);
 
 	hrtimer_cancel(&ncm->task_timer);
+	dev_kfree_skb_any(ncm->skb_tx_data);
+	ncm->skb_tx_data = NULL;
+	dev_kfree_skb_any(ncm->skb_tx_ndp);
+	ncm->skb_tx_ndp = NULL;
 
 	kfree(f->os_desc_table);
+	f->os_desc_table = NULL;
 	f->os_desc_n = 0;
 
 	ncm_string_defs[0].id = 0;
@@ -1769,8 +1782,9 @@ static struct usb_function *ncm_alloc(struct usb_function_instance *fi)
 	status = gether_get_host_addr_cdc(opts->net, ncm->ethaddr,
 				      sizeof(ncm->ethaddr));
 	if (status < 12) { /* strlen("01234567890a") */
-		kfree(ncm);
+		opts->refcnt--;
 		mutex_unlock(&opts->lock);
+		kfree(ncm);
 		return ERR_PTR(-EINVAL);
 	}
 
