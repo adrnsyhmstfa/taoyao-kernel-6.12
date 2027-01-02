@@ -141,11 +141,17 @@ static void process_one_prefetch(struct ion_heap *sys_heap,
 
 out:
 	sys_heap->ops->free(&buffer);
+	return;
 out1:
 	/*
 	 * The security state of the pages is unknown after a failure;
 	 * They can neither be added back to the secure pool nor buddy system.
 	 */
+	if (buffer.sg_table) {
+		sg_free_table(buffer.sg_table);
+		kfree(buffer.sg_table);
+	}
+	kfree(buffer.priv_virt);
 	return;
 }
 
@@ -162,12 +168,13 @@ size_t ion_system_secure_heap_page_pool_total(struct ion_heap *heap,
 
 	sys_heap = to_msm_system_heap(heap);
 	vmid = get_secure_vmid(vmid_flags);
-	if (vmid < 0)
+	if (vmid < 0 || vmid >= VMID_LAST || !is_secure_vmid_valid(vmid))
 		return 0;
 
 	for (i = 0; i < NUM_ORDERS; i++) {
 		pool = sys_heap->secure_pools[vmid][i];
-		total += ion_msm_page_pool_total(pool, true);
+		if (pool)
+			total += ion_msm_page_pool_total(pool, true);
 	}
 
 	return total << PAGE_SHIFT;
@@ -182,6 +189,7 @@ static void process_one_shrink(struct ion_system_secure_heap *secure_heap,
 	int ret;
 
 	memset(&buffer, 0, sizeof(struct ion_buffer));
+	mutex_init(&buffer.lock);
 	buffer.heap = &secure_heap->heap.ion_heap;
 	buffer.flags = info->vmid;
 
@@ -230,8 +238,9 @@ static int alloc_prefetch_info(struct ion_prefetch_region *region,
 			       bool shrink, struct list_head *items)
 {
 	struct prefetch_info *info;
+	int vmid = get_secure_vmid(region->vmid);
 
-	if (!is_secure_vmid_valid(get_secure_vmid(region->vmid)))
+	if (vmid < 0 || vmid >= VMID_LAST || !is_secure_vmid_valid(vmid))
 		return -EINVAL;
 
 	info = kmalloc(sizeof(*info), GFP_KERNEL);
@@ -258,7 +267,7 @@ static int __ion_system_secure_heap_resize(struct ion_heap *heap,
 	unsigned long flags;
 	LIST_HEAD(items);
 
-	if (nr_regions > MAX_NR_PREFETCH_REGIONS)
+	if (nr_regions < 0 || nr_regions > MAX_NR_PREFETCH_REGIONS)
 		return -EINVAL;
 
 	for (i = 0; i < nr_regions; i++) {
@@ -357,7 +366,7 @@ struct page *alloc_from_secure_pool_order(struct ion_msm_system_heap *heap,
 	int vmid = get_secure_vmid(buffer->flags);
 	struct ion_msm_page_pool *pool;
 
-	if (!is_secure_vmid_valid(vmid))
+	if (vmid < 0 || vmid >= VMID_LAST || !is_secure_vmid_valid(vmid))
 		return ERR_PTR(-EINVAL);
 
 	pool = heap->secure_pools[vmid][order_to_index(order)];
