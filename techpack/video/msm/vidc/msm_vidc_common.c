@@ -7321,9 +7321,13 @@ void handle_release_buffer_reference(struct msm_vidc_inst *inst,
 		found = false;
 	}
 	/* clear required flags as the buffer is going to be queued */
-	if (found) {
-		mbuf->flags &= ~MSM_VIDC_FLAG_DEFERRED;
-		mbuf->flags &= ~MSM_VIDC_FLAG_RBR_PENDING;
+	if (found) { /* COS17_R2_VIDC_RBR_KREF_FIX */
+		if (kref_get_unless_zero(&mbuf->kref)) {
+			mbuf->flags &= ~MSM_VIDC_FLAG_DEFERRED;
+			mbuf->flags &= ~MSM_VIDC_FLAG_RBR_PENDING;
+		} else {
+			found = false;
+		}
 	}
 
 unlock:
@@ -7334,6 +7338,7 @@ unlock:
 		if (rc)
 			print_vidc_buffer(VIDC_ERR,
 				"rbr qbuf failed", inst, mbuf);
+		kref_put_mbuf(mbuf);
 	}
 	mutex_unlock(&inst->bufq[OUTPUT_PORT].lock);
 }
