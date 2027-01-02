@@ -78,22 +78,25 @@ struct sde_cdev *backlight_cdev_register(struct device *dev,
 	else
 		disp_cdev->cdev_sf = 1;
 
+	BLOCKING_INIT_NOTIFIER_HEAD(&disp_cdev->notifier_head); /* COS17_R8_W3_MSM_COOLING_DEVICE_FIX */
+	blocking_notifier_chain_register(&disp_cdev->notifier_head, n);
+
 	disp_cdev->cdev = thermal_of_cooling_device_register(dev->of_node,
 				(char *)dev_name(&bd->dev), disp_cdev,
 				&sde_cdev_ops);
 	if (IS_ERR_OR_NULL(disp_cdev->cdev)) {
 		pr_err("cooling device register failed\n");
+		blocking_notifier_chain_unregister(&disp_cdev->notifier_head,
+				n);
 		return (void *)disp_cdev->cdev;
 	}
-	BLOCKING_INIT_NOTIFIER_HEAD(&disp_cdev->notifier_head);
-	blocking_notifier_chain_register(&disp_cdev->notifier_head, n);
 
 	return disp_cdev;
 }
 
 void backlight_cdev_unregister(struct sde_cdev *cdev)
 {
-	if (!cdev)
+	if (IS_ERR_OR_NULL(cdev))
 		return;
 
 	thermal_cooling_device_unregister(cdev->cdev);
