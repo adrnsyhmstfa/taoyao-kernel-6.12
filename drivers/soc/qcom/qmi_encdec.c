@@ -301,6 +301,7 @@ static int qmi_encode(const struct qmi_elem_info *ei_array, void *out_buf,
 	u32 tlv_len;
 	u8 tlv_type;
 	u32 encoded_bytes = 0;
+	u32 hdr_sz = (enc_level == 1) ? (TLV_LEN_SIZE + TLV_TYPE_SIZE) : 0;
 	const void *buf_src;
 	int encode_tlv = 0;
 	int rc;
@@ -311,7 +312,7 @@ static int qmi_encode(const struct qmi_elem_info *ei_array, void *out_buf,
 	tlv_pointer = buf_dst;
 	tlv_len = 0;
 	if (enc_level == 1)
-		buf_dst = buf_dst + (TLV_LEN_SIZE + TLV_TYPE_SIZE);
+		buf_dst = buf_dst + hdr_sz;
 
 	while (temp_ei->data_type != QMI_EOTI) {
 		buf_src = in_c_struct + temp_ei->offset;
@@ -343,8 +344,7 @@ static int qmi_encode(const struct qmi_elem_info *ei_array, void *out_buf,
 			data_len_sz = temp_ei->elem_size == sizeof(u8) ?
 					sizeof(u8) : sizeof(u16);
 			/* Check to avoid out of range buffer access */
-			if ((data_len_sz + encoded_bytes + TLV_LEN_SIZE +
-			    TLV_TYPE_SIZE) > out_buf_len) {
+			if ((data_len_sz + encoded_bytes + hdr_sz) > out_buf_len) {
 				pr_err("%s: Too Small Buffer @DATA_LEN\n",
 				       __func__);
 				return -ETOOSMALL;
@@ -368,8 +368,7 @@ static int qmi_encode(const struct qmi_elem_info *ei_array, void *out_buf,
 		case QMI_SIGNED_4_BYTE_ENUM:
 			/* Check to avoid out of range buffer access */
 			if (((data_len_value * temp_ei->elem_size) +
-			    encoded_bytes + TLV_LEN_SIZE + TLV_TYPE_SIZE) >
-			    out_buf_len) {
+			    encoded_bytes + hdr_sz) > out_buf_len) {
 				pr_err("%s: Too Small Buffer @data_type:%d\n",
 				       __func__, temp_ei->data_type);
 				return -ETOOSMALL;
