@@ -1390,6 +1390,8 @@ static void gpi_ring_recycle_ev_element(struct gpi_ring *ring)
 static void gpi_free_ring(struct gpi_ring *ring,
 			  struct gpii *gpii)
 {
+	if (!ring->pre_aligned)
+		return;
 	dma_free_coherent(gpii->gpi_dev->dev, ring->alloc_size,
 			  ring->pre_aligned, ring->dma_handle);
 	memset(ring, 0, sizeof(*ring));
@@ -1399,8 +1401,11 @@ static void gpi_free_ring(struct gpi_ring *ring,
 static int gpi_alloc_ring(struct gpi_ring *ring, u32 elements,
 			  u32 el_size, struct gpii *gpii)
 {
-	u64 len = elements * el_size;
+	u64 len = (u64)elements * el_size;
 	int bit;
+
+	if (!elements || !el_size)
+		return -EINVAL;
 
 	/* ring len must be power of 2 */
 	bit = find_last_bit((unsigned long *)&len, 32);
@@ -2012,18 +2017,17 @@ static void gpi_free_chan_resources(struct dma_chan *chan)
 	gpii->pm_state = PREPARE_TERMINATE;
 	write_unlock_irq(&gpii->pm_lock);
 
+	/* send command to de allocate event ring */
+	if (cur_state == ACTIVE_STATE) {
+		gpi_send_cmd(gpii, NULL, GPI_EV_CMD_DEALLOC);
+		/* disable interrupts before freeing ev_ring */
+		gpi_disable_interrupts(gpii);
+	}
+
 	/* wait for threads to complete out */
 	tasklet_kill(&gpii->ev_task);
 
-	/* send command to de allocate event ring */
-	if (cur_state == ACTIVE_STATE)
-		gpi_send_cmd(gpii, NULL, GPI_EV_CMD_DEALLOC);
-
 	gpi_free_ring(&gpii->ev_ring, gpii);
-
-	/* disable interrupts */
-	if (cur_state == ACTIVE_STATE)
-		gpi_disable_interrupts(gpii);
 
 	/* set final state to disable */
 	write_lock_irq(&gpii->pm_lock);
