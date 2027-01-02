@@ -840,6 +840,9 @@ static void sde_encoder_phys_cmd_mode_set(
 
 	instance = phys_enc->split_role == ENC_ROLE_SLAVE ? 1 : 0;
 
+	if (!phys_enc->parent) /* COS17_R8_W2A_SDE_ENC_PHYS_CMD_FIX */
+		return;
+
 	/* Retrieve previously allocated HW Resources. Shouldn't fail */
 	sde_rm_init_hw_iter(&iter, phys_enc->parent->base.id, SDE_HW_BLK_CTL);
 	for (i = 0; i <= instance; i++) {
@@ -1324,7 +1327,8 @@ static void sde_encoder_phys_cmd_irq_control(struct sde_encoder_phys *phys_enc,
 
 	cmd_enc = to_sde_encoder_phys_cmd(phys_enc);
 
-	SDE_EVT32(DRMID(phys_enc->parent), phys_enc->hw_pp->idx - PINGPONG_0,
+	SDE_EVT32(DRMID(phys_enc->parent),
+			phys_enc->hw_pp ? phys_enc->hw_pp->idx - PINGPONG_0 : -1,
 			enable, atomic_read(&phys_enc->vblank_refcount));
 
 	ctl_done_supported = sde_encoder_check_ctl_done_support(phys_enc->parent);
@@ -2138,9 +2142,10 @@ static int _sde_encoder_phys_cmd_wait_for_wr_ptr(
 				&phys_enc->pending_retire_fence_cnt, -1, 0)) {
 				spin_lock_irqsave(phys_enc->enc_spinlock,
 					lock_flags);
-				phys_enc->parent_ops.handle_frame_done(
-				 phys_enc->parent, phys_enc,
-				 SDE_ENCODER_FRAME_EVENT_SIGNAL_RETIRE_FENCE);
+				if (phys_enc->parent_ops.handle_frame_done)
+					phys_enc->parent_ops.handle_frame_done(
+					 phys_enc->parent, phys_enc,
+					 SDE_ENCODER_FRAME_EVENT_SIGNAL_RETIRE_FENCE);
 				spin_unlock_irqrestore(phys_enc->enc_spinlock,
 					lock_flags);
 			}
@@ -2239,9 +2244,10 @@ static int _sde_encoder_phys_cmd_handle_wr_ptr_timeout(
 			atomic_add_unless(
 			&phys_enc->pending_retire_fence_cnt, -1, 0)) {
 			spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
-			phys_enc->parent_ops.handle_frame_done(
-				phys_enc->parent, phys_enc,
-				SDE_ENCODER_FRAME_EVENT_SIGNAL_RETIRE_FENCE);
+			if (phys_enc->parent_ops.handle_frame_done)
+				phys_enc->parent_ops.handle_frame_done(
+					phys_enc->parent, phys_enc,
+					SDE_ENCODER_FRAME_EVENT_SIGNAL_RETIRE_FENCE);
 			spin_unlock_irqrestore(phys_enc->enc_spinlock,
 				lock_flags);
 		}
@@ -2315,13 +2321,13 @@ wait_for_idle:
 				MSM_ENC_TX_COMPLETE);
 	if (rc) {
 		SDE_EVT32(DRMID(phys_enc->parent),
-			phys_enc->hw_pp->idx - PINGPONG_0,
+			phys_enc->hw_pp ? phys_enc->hw_pp->idx - PINGPONG_0 : -1,
 			phys_enc->frame_trigger_mode,
 			atomic_read(&phys_enc->pending_kickoff_cnt),
 			phys_enc->enable_state,
 			cmd_enc->wr_ptr_wait_success, scheduler_status, rc);
 		SDE_ERROR("pp:%d failed wait_for_idle: %d\n",
-				phys_enc->hw_pp->idx - PINGPONG_0, rc);
+				phys_enc->hw_pp ? phys_enc->hw_pp->idx - PINGPONG_0 : -1, rc);
 	}
 
 	return rc;
@@ -2846,6 +2852,11 @@ struct sde_encoder_phys *sde_encoder_phys_cmd_init(
 	struct sde_hw_mdp *hw_mdp;
 	int i, ret = 0;
 
+	if (!p || !p->sde_kms) {
+		ret = -EINVAL;
+		goto fail;
+	}
+
 	SDE_DEBUG("intf %d\n", p->intf_idx - INTF_0);
 
 	cmd_enc = kzalloc(sizeof(*cmd_enc), GFP_KERNEL);
@@ -2858,7 +2869,7 @@ struct sde_encoder_phys *sde_encoder_phys_cmd_init(
 
 	hw_mdp = sde_rm_get_mdp(&p->sde_kms->rm);
 	if (IS_ERR_OR_NULL(hw_mdp)) {
-		ret = PTR_ERR(hw_mdp);
+		ret = hw_mdp ? PTR_ERR(hw_mdp) : -EINVAL;
 		SDE_ERROR("failed to get mdptop\n");
 		goto fail_mdp_init;
 	}
