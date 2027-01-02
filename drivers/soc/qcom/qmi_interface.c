@@ -716,9 +716,12 @@ int qmi_handle_init(struct qmi_handle *qmi, size_t recv_buf_size,
 	return 0;
 
 err_destroy_wq:
+	qmi->sock = NULL;
 	destroy_workqueue(qmi->wq);
+	qmi->wq = NULL;
 err_free_recv_buf:
 	kfree(qmi->recv_buf);
+	qmi->recv_buf = NULL;
 
 	return ret;
 }
@@ -741,10 +744,12 @@ void qmi_handle_release(struct qmi_handle *qmi)
 			qmi->svc_id, qmi->sq.sq_node, qmi->sq.sq_port);
 	mutex_lock(&qmi->sock_lock);
 	sock = qmi->sock;
-	rcu_assign_sk_user_data(sock->sk, NULL);
-	synchronize_rcu();
-	sock_release(sock);
-	qmi->sock = NULL;
+	if (sock) {
+		rcu_assign_sk_user_data(sock->sk, NULL);
+		synchronize_rcu();
+		sock_release(sock);
+		qmi->sock = NULL;
+	}
 	mutex_unlock(&qmi->sock_lock);
 
 	cancel_work_sync(&qmi->work);
