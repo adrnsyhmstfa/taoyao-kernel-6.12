@@ -35,10 +35,12 @@ static ssize_t qfprom_sys_cell_read(struct file *filp, struct kobject *kobj,
 	if (IS_ERR(data))
 		return -EINVAL;
 
-	len = min(len, count);
-	memcpy(buf, data, len);
-	kfree(data);
-	return len;
+	{
+		ssize_t rc = memory_read_from_buffer(buf, count, &pos, data, len); /* COS17_R4_QFPROM_SYS_FIX */
+
+		kfree(data);
+		return rc;
+	}
 }
 
 static int qfprom_sys_probe(struct platform_device *pdev)
@@ -76,11 +78,13 @@ static int qfprom_sys_probe(struct platform_device *pdev)
 
 	ret = of_property_read_string_array(dev->of_node, "nvmem-cell-names",
 						cells, cell_count);
+	if (ret < 0)
+		return ret;
 
 	for (i = 0; i < cell_count; i++) {
 		cell = nvmem_cell_get(dev, cells[i]);
 		if (IS_ERR_OR_NULL(cell)) {
-			ret = PTR_ERR(cell);
+			ret = cell ? PTR_ERR(cell) : -EINVAL;
 			dev_err(dev, "cell corresponding to %s not found\n",
 					cells[i]);
 			goto remove_cells;
@@ -128,8 +132,8 @@ static void qfprom_sys_remove(struct platform_device *pdev)
 
 	priv = dev_get_platdata(&pdev->dev);
 	for (i = 0; i < priv->cell_count; i++) {
-		nvmem_cell_put(priv->cells[i]);
 		sysfs_remove_bin_file(&pdev->dev.kobj, priv->attrs[i]);
+		nvmem_cell_put(priv->cells[i]);
 	}
 }
 
