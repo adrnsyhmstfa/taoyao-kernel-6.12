@@ -119,11 +119,16 @@ static void sde_hw_set_mem_type_v1(struct sde_hw_vbif *vbif,
 static void sde_hw_set_limit_conf(struct sde_hw_vbif *vbif,
 		u32 xin_id, bool rd, u32 limit)
 {
-	struct sde_hw_blk_reg_map *c = &vbif->hw;
+	struct sde_hw_blk_reg_map *c;
 	u32 reg_val;
 	u32 reg_off;
 	u32 bit_off;
 
+	/* COS17_R8_W2B_SDE_HW_VBIF_FIX */
+	if (!vbif || xin_id >= MAX_XIN_COUNT)
+		return;
+
+	c = &vbif->hw;
 	if (rd)
 		reg_off = VBIF_IN_RD_LIM_CONF0;
 	else
@@ -133,19 +138,23 @@ static void sde_hw_set_limit_conf(struct sde_hw_vbif *vbif,
 	bit_off = (xin_id % 4) * 8;
 	reg_val = SDE_REG_READ(c, reg_off);
 	reg_val &= ~(0xFF << bit_off);
-	reg_val |= (limit) << bit_off;
+	reg_val |= (limit & 0xFF) << bit_off;
 	SDE_REG_WRITE(c, reg_off, reg_val);
 }
 
 static u32 sde_hw_get_limit_conf(struct sde_hw_vbif *vbif,
 		u32 xin_id, bool rd)
 {
-	struct sde_hw_blk_reg_map *c = &vbif->hw;
+	struct sde_hw_blk_reg_map *c;
 	u32 reg_val;
 	u32 reg_off;
 	u32 bit_off;
 	u32 limit;
 
+	if (!vbif || xin_id >= MAX_XIN_COUNT)
+		return 0;
+
+	c = &vbif->hw;
 	if (rd)
 		reg_off = VBIF_IN_RD_LIM_CONF0;
 	else
@@ -162,9 +171,13 @@ static u32 sde_hw_get_limit_conf(struct sde_hw_vbif *vbif,
 static void sde_hw_set_xin_halt(struct sde_hw_vbif *vbif,
 		u32 xin_id, bool enable)
 {
-	struct sde_hw_blk_reg_map *c = &vbif->hw;
+	struct sde_hw_blk_reg_map *c;
 	u32 reg_val;
 
+	if (!vbif || xin_id >= MAX_XIN_COUNT)
+		return;
+
+	c = &vbif->hw;
 	reg_val = SDE_REG_READ(c, VBIF_XIN_HALT_CTRL0);
 
 	if (enable)
@@ -179,9 +192,13 @@ static void sde_hw_set_xin_halt(struct sde_hw_vbif *vbif,
 static bool sde_hw_get_xin_halt_status(struct sde_hw_vbif *vbif,
 		u32 xin_id)
 {
-	struct sde_hw_blk_reg_map *c = &vbif->hw;
+	struct sde_hw_blk_reg_map *c;
 	u32 reg_val;
 
+	if (!vbif || xin_id >= MAX_XIN_COUNT)
+		return false;
+
+	c = &vbif->hw;
 	reg_val = SDE_REG_READ(c, VBIF_XIN_HALT_CTRL1);
 
 	return ((reg_val >> 16) & BIT(xin_id)) ? true : false;
@@ -306,6 +323,9 @@ struct sde_hw_vbif *sde_hw_vbif_init(enum sde_vbif idx,
 {
 	struct sde_hw_vbif *c;
 	const struct sde_vbif_cfg *cfg;
+
+	if (!addr || !m)
+		return ERR_PTR(-EINVAL);
 
 	c = kzalloc(sizeof(*c), GFP_KERNEL);
 	if (!c)
