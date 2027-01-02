@@ -10,13 +10,20 @@
 int msm_register_vm_event(struct device *dev, struct device *client_dev,
 			  struct msm_vm_ops *ops, void *priv_data)
 {
-	struct platform_device *pdev = to_platform_device(dev);
-	struct drm_device *ddev = platform_get_drvdata(pdev);
-	struct msm_drm_private *priv = ddev->dev_private;
+	struct platform_device *pdev; /* COS17_R8_W3_SDE_VM_EVENT_FIX */
+	struct drm_device *ddev;
+	struct msm_drm_private *priv;
 	struct msm_vm_client_entry *client_entry;
 
-	if (!client_dev || !ops)
+	if (!dev || !client_dev || !ops)
 		return -EINVAL;
+
+	pdev = to_platform_device(dev);
+	ddev = platform_get_drvdata(pdev);
+	if (!ddev || !ddev->dev_private)
+		return -EINVAL;
+
+	priv = ddev->dev_private;
 
 	client_entry = kzalloc(sizeof(*client_entry), GFP_KERNEL);
 	if (!client_entry)
@@ -38,11 +45,20 @@ EXPORT_SYMBOL_GPL(msm_register_vm_event);
 
 void msm_unregister_vm_event(struct device *dev, struct device *client_dev)
 {
-	struct platform_device *pdev = to_platform_device(dev);
-	struct drm_device *ddev = platform_get_drvdata(pdev);
-	struct msm_drm_private *priv = ddev->dev_private;
+	struct platform_device *pdev;
+	struct drm_device *ddev;
+	struct msm_drm_private *priv;
 	struct msm_vm_client_entry *client_entry, *tmp;
 
+	if (!dev || !client_dev)
+		return;
+
+	pdev = to_platform_device(dev);
+	ddev = platform_get_drvdata(pdev);
+	if (!ddev || !ddev->dev_private)
+		return;
+
+	priv = ddev->dev_private;
 	mutex_lock(&priv->vm_client_lock);
 
 	list_for_each_entry_safe(client_entry, tmp, &priv->vm_client_list,
