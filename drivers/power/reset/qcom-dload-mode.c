@@ -405,6 +405,7 @@ static void __iomem *map_prop_mem(const char *propname)
 	}
 
 	addr = of_iomap(np, 0);
+	of_node_put(np);
 	if (!addr)
 		pr_err("Unable to map memory for DT property: %s\n", propname);
 	return addr;
@@ -435,6 +436,7 @@ static int qcom_dload_probe(struct platform_device *pdev)
 	if (ret) {
 		pr_err("%s: Error in creation sysfs_create_group\n", __func__);
 		kobject_del(&poweroff->kobj);
+		kobject_put(&poweroff->kobj);
 		return ret;
 	}
 
