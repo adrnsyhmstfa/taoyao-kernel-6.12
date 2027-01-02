@@ -3310,13 +3310,14 @@ static int va_macro_remove(struct platform_device *pdev)
 		rc = -EINVAL;
 		goto exit;
 	}
-	if (va_priv->is_used_va_swr_gpio) {
-		if (va_priv->swr_ctrl_data)
-			kfree(va_priv->swr_ctrl_data);
+	if (va_priv->is_used_va_swr_gpio) { /* COS17_R2_VA_MACRO_REMOVE_FIX */
+		cancel_work_sync(&va_priv->va_macro_add_child_devices_work);
 		for (count = 0; count < va_priv->child_count &&
 			count < VA_MACRO_CHILD_DEVICES_MAX; count++)
 			platform_device_unregister(
 				va_priv->pdev_child_devices[count]);
+		kfree(va_priv->swr_ctrl_data);
+		va_priv->swr_ctrl_data = NULL;
 	}
 
 	pm_runtime_disable(&pdev->dev);
