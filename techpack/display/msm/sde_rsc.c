@@ -166,7 +166,7 @@ void sde_rsc_client_destroy(struct sde_rsc_client *client)
 	mutex_unlock(&rsc->client_lock);
 
 	if (state != SDE_RSC_IDLE_STATE) {
-		int wait_vblank_crtc_id;
+		int wait_vblank_crtc_id = SDE_RSC_INVALID_CRTC_ID;
 
 		sde_rsc_client_state_update(client, SDE_RSC_IDLE_STATE, NULL,
 				SDE_RSC_INVALID_CRTC_ID, &wait_vblank_crtc_id);
@@ -182,6 +182,8 @@ void sde_rsc_client_destroy(struct sde_rsc_client *client)
 		}
 	}
 	mutex_lock(&rsc->client_lock);
+	if (rsc->primary_client == client)
+		rsc->primary_client = NULL;
 	list_del_init(&client->list);
 	mutex_unlock(&rsc->client_lock);
 
@@ -1813,7 +1815,9 @@ static int sde_rsc_probe(struct platform_device *pdev)
 	ret = sde_power_resource_init(pdev, &rsc->phandle);
 	if (ret) {
 		pr_err("sde rsc:power resource init failed ret:%d\n", ret);
-		goto sde_rsc_fail;
+		platform_set_drvdata(pdev, NULL);
+		kfree(rsc);
+		goto rsc_alloc_fail;
 	}
 
 	rsc->rpmh_dev = rpmh_dev[index];
@@ -1890,10 +1894,10 @@ static int sde_rsc_probe(struct platform_device *pdev)
 		goto sde_rsc_fail;
 	}
 
-	if (sde_rsc_timer_calculate(rsc, NULL, SDE_RSC_IDLE_STATE))
-		goto sde_rsc_fail;
-
+	ret = sde_rsc_timer_calculate(rsc, NULL, SDE_RSC_IDLE_STATE);
 	sde_rsc_resource_disable(rsc);
+	if (ret)
+		goto sde_rsc_fail;
 
 	INIT_LIST_HEAD(&rsc->client_list);
 	INIT_LIST_HEAD(&rsc->event_list);
@@ -1915,6 +1919,7 @@ static int sde_rsc_probe(struct platform_device *pdev)
 	return ret;
 
 sde_rsc_fail:
+	platform_set_drvdata(pdev, NULL);
 	sde_rsc_deinit(pdev, rsc);
 rsc_alloc_fail:
 	return ret;
@@ -1927,7 +1932,14 @@ static int sde_rsc_remove(struct platform_device *pdev)
 #endif
 {
 	struct sde_rsc_priv *rsc = platform_get_drvdata(pdev);
+	int i;
 
+	component_del(&pdev->dev, &sde_rsc_comp_ops);
+	for (i = 0; i < MAX_RSC_COUNT; i++) {
+		if (rsc_prv_list[i] == rsc)
+			rsc_prv_list[i] = NULL;
+	}
+	platform_set_drvdata(pdev, NULL);
 	sde_rsc_deinit(pdev, rsc);
 #if (KERNEL_VERSION(6, 10, 0) > LINUX_VERSION_CODE)
 	return 0;
