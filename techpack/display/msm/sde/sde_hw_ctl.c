@@ -344,10 +344,13 @@ static int _mixer_stages(const struct sde_lm_cfg *mixer, int count,
 		enum sde_lm lm)
 {
 	int i;
-	int stages = -EINVAL;
+	int stages = -EINVAL; /* COS17_R8_W2A_SDE_HW_CTL_FIX */
+
+	if (!mixer)
+		return -EINVAL;
 
 	for (i = 0; i < count; i++) {
-		if (lm == mixer[i].id) {
+		if (lm == mixer[i].id && mixer[i].sblk) {
 			stages = mixer[i].sblk->maxblendstages;
 			break;
 		}
@@ -703,7 +706,7 @@ static inline int sde_hw_ctl_update_bitmask_intf(struct sde_hw_ctl *ctx,
 	if (!ctx)
 		return -EINVAL;
 
-	if (!(intf > SDE_NONE) || !(intf < INTF_MAX) || (intf > INTF_4)) {
+	if (!(intf > SDE_NONE) || !(intf < INTF_MAX) || (intf > INTF_3)) {
 		SDE_ERROR("Unsupported intf %d\n", intf);
 		return -EINVAL;
 	}
@@ -1578,7 +1581,7 @@ static int sde_hw_ctl_intf_cfg(struct sde_hw_ctl *ctx,
 	struct sde_hw_blk_reg_map *c;
 	u32 intf_cfg = 0;
 
-	if (!ctx)
+	if (!ctx || !cfg)
 		return -EINVAL;
 
 	c = &ctx->hw;
@@ -1613,11 +1616,12 @@ static int sde_hw_ctl_intf_cfg(struct sde_hw_ctl *ctx,
 static void sde_hw_ctl_update_wb_cfg(struct sde_hw_ctl *ctx,
 		struct sde_hw_intf_cfg *cfg, bool enable)
 {
-	struct sde_hw_blk_reg_map *c = &ctx->hw;
+	struct sde_hw_blk_reg_map *c;
 	u32 intf_cfg = 0;
 
-	if (!cfg->wb)
+	if (!ctx || !cfg || !cfg->wb)
 		return;
+	c = &ctx->hw;
 
 	intf_cfg = SDE_REG_READ(c, CTL_TOP);
 	if (enable)
@@ -1633,7 +1637,7 @@ static inline u32 sde_hw_ctl_read_ctl_layers(struct sde_hw_ctl *ctx, int index)
 	struct sde_hw_blk_reg_map *c;
 	u32 ctl_top;
 
-	if (!ctx) {
+	if (!ctx || index < LM_0 || index >= LM_MAX) {
 		pr_err("Invalid input argument\n");
 		return 0;
 	}
@@ -1657,18 +1661,28 @@ static inline bool sde_hw_ctl_read_active_status(struct sde_hw_ctl *ctx,
 
 	switch (blk) {
 	case SDE_HW_BLK_MERGE_3D:
+		if (index < MERGE_3D_0 || index >= MERGE_3D_MAX)
+			return false;
 		return (SDE_REG_READ(c, CTL_MERGE_3D_ACTIVE) &
 			BIT(index - MERGE_3D_0)) ? true : false;
 	case SDE_HW_BLK_DSC:
+		if (index < DSC_0 || index >= DSC_MAX)
+			return false;
 		return (SDE_REG_READ(c, CTL_DSC_ACTIVE) &
 			BIT(index - DSC_0)) ? true : false;
 	case SDE_HW_BLK_WB:
+		if (index < WB_0 || index >= WB_MAX)
+			return false;
 		return (SDE_REG_READ(c, CTL_WB_ACTIVE) &
 			BIT(index - WB_0)) ? true : false;
 	case SDE_HW_BLK_CDM:
+		if (index < CDM_0 || index >= CDM_MAX)
+			return false;
 		return (SDE_REG_READ(c, CTL_CDM_ACTIVE) &
 			BIT(index - CDM_0)) ? true : false;
 	case SDE_HW_BLK_INTF:
+		if (index < INTF_0 || index >= INTF_MAX)
+			return false;
 		return (SDE_REG_READ(c, CTL_INTF_ACTIVE) &
 			BIT(index - INTF_0)) ? true : false;
 	default:
