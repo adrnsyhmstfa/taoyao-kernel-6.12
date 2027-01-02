@@ -279,7 +279,8 @@ static int sde_hw_get_clk_ctrl_status(struct sde_hw_mdp *mdp,
 	struct sde_hw_blk_reg_map *c;
 	u32 reg_off, bit_off;
 
-	if (!mdp)
+	/* COS17_R8_W2B_SDE_HW_TOP_FIX */
+	if (!mdp || !mdp->caps || !status)
 		return -EINVAL;
 
 	c = &mdp->hw;
@@ -531,6 +532,9 @@ struct sde_hw_sid *sde_hw_sid_init(void __iomem *addr,
 {
 	struct sde_hw_sid *c;
 
+	if (!addr || !m)
+		return ERR_PTR(-EINVAL);
+
 	c = kzalloc(sizeof(*c), GFP_KERNEL);
 	if (!c)
 		return ERR_PTR(-ENOMEM);
@@ -594,6 +598,9 @@ static void sde_hw_program_cwb_ppb_ctrl(struct sde_hw_mdp *mdp,
 {
 	u32 value = dspp_out ? 0x4 : 0x0;
 
+	if (!mdp)
+		return;
+
 	SDE_REG_WRITE(&mdp->hw, PPB2_CNTL, value);
 	if (dual) {
 		value |= 0x1;
@@ -608,15 +615,18 @@ static void sde_hw_set_hdr_plus_metadata(struct sde_hw_mdp *mdp,
 	u32 length = len - 1;
 	u32 d_offset, nb_offset, data = 0;
 	const u32 dword_size = sizeof(u32);
-	bool is_4k_aligned = mdp->caps->features &
-			BIT(SDE_MDP_DHDR_MEMPOOL_4K);
-	bool is_4k_aligned_ext = mdp->caps->features &
-			BIT(SDE_MDP_DHDR_MEMPOOL_4K_EXT);
+	bool is_4k_aligned;
+	bool is_4k_aligned_ext;
 
-	if (!payload || !len) {
+	if (!mdp || !mdp->caps || !payload || !len) {
 		SDE_ERROR("invalid payload with length: %d\n", len);
 		return;
 	}
+
+	is_4k_aligned = mdp->caps->features &
+			BIT(SDE_MDP_DHDR_MEMPOOL_4K);
+	is_4k_aligned_ext = mdp->caps->features &
+			BIT(SDE_MDP_DHDR_MEMPOOL_4K_EXT);
 
 	if (stream_id) {
 		if (is_4k_aligned) {
