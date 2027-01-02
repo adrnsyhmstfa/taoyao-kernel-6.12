@@ -124,7 +124,7 @@ static int32_t cam_actuator_power_down(struct cam_actuator_ctrl_t *a_ctrl)
 {
 	int32_t rc = 0;
 	struct cam_sensor_power_ctrl_t *power_info;
-	struct cam_hw_soc_info *soc_info = &a_ctrl->soc_info;
+	struct cam_hw_soc_info *soc_info = NULL; /* COS17_CAM_ACTUATOR_NULL_ORDER_FIX */
 	struct cam_actuator_soc_private  *soc_private;
 
 	if (!a_ctrl) {
