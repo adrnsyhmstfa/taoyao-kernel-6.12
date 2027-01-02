@@ -3631,8 +3631,9 @@ static int cam_ife_mgr_acquire_dev(void *hw_mgr_priv, void *acquire_hw_args)
 			    sizeof(struct cam_isp_in_port_generic_info),
 			    GFP_KERNEL);
 
-	if (!gen_port_info) {
+	if (!gen_port_info) { /* COS17_R2_CAM_IFE_LEAK_FIX */
 		CAM_ERR(CAM_ISP, "No memory available");
+		cam_ife_hw_mgr_put_ctx(&ife_hw_mgr->free_ctx_list, &ife_ctx);
 		rc = -ENOMEM;
 		goto err;
 	}
@@ -3685,6 +3686,7 @@ static int cam_ife_mgr_acquire_dev(void *hw_mgr_priv, void *acquire_hw_args)
 				GFP_KERNEL);
 			if (gen_port_info[i].data == NULL) {
 				rc = -ENOMEM;
+				kfree(in_port);
 				goto free_res;
 			}
 
@@ -3705,7 +3707,7 @@ static int cam_ife_mgr_acquire_dev(void *hw_mgr_priv, void *acquire_hw_args)
 				"Copy from user failed with in_port = %pK",
 				in_port);
 			rc = -EFAULT;
-			goto free_mem;
+			goto free_res;
 		}
 	}
 
@@ -7717,6 +7719,7 @@ static int cam_ife_mgr_process_recovery_cb(void *priv, void *data)
 			rc = cam_ife_mgr_stop_hw_in_overflow(&stop_args);
 			if (rc) {
 				CAM_ERR(CAM_ISP, "CTX stop failed(%d)", rc);
+				kfree(recovery_data);
 				return rc;
 			}
 		}
@@ -7733,6 +7736,7 @@ static int cam_ife_mgr_process_recovery_cb(void *priv, void *data)
 				if (rc) {
 					CAM_ERR(CAM_ISP, "Failed RESET (%d)",
 						hw_mgr_res->res_id);
+					kfree(recovery_data);
 					return rc;
 				}
 			}
@@ -7757,6 +7761,7 @@ static int cam_ife_mgr_process_recovery_cb(void *priv, void *data)
 			rc = cam_ife_mgr_restart_hw(&start_args);
 			if (rc) {
 				CAM_ERR(CAM_ISP, "CTX start failed(%d)", rc);
+				kfree(recovery_data);
 				return rc;
 			}
 			CAM_DBG(CAM_ISP, "Started resources rc (%d)", rc);
@@ -7809,6 +7814,8 @@ static int cam_ife_hw_mgr_do_error_recovery(
 	rc = cam_req_mgr_workq_enqueue_task(task,
 		recovery_data->affected_ctx[0]->hw_mgr,
 		CRM_TASK_PRIORITY_0);
+	if (rc)
+		kfree(recovery_data);
 
 	return rc;
 }
