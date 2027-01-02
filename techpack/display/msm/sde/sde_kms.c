@@ -729,7 +729,7 @@ static int sde_kms_prepare_secure_transition(struct msm_kms *kms,
 	struct drm_plane_state *plane_state;
 	struct sde_kms *sde_kms = to_sde_kms(kms);
 	struct drm_device *dev = sde_kms->dev;
-	int i, ops = 0, ret = 0;
+	int i, j, ops = 0, ret = 0;
 	bool old_valid_fb = false;
 	struct sde_kms_smmu_state_data *smmu_state = &sde_kms->smmu_state;
 
@@ -789,7 +789,7 @@ static int sde_kms_prepare_secure_transition(struct msm_kms *kms,
 			SDE_DEBUG("cleanup planes\n");
 			drm_atomic_helper_cleanup_planes(dev, state);
 			for_each_oldnew_plane_in_state(state, plane,
-					old_plane_state, new_plane_state, i)
+					old_plane_state, new_plane_state, j)
 				sde_plane_destroy_fb(old_plane_state);
 		}
 		if (ops & SDE_KMS_OPS_SECURE_STATE_CHANGE) {
@@ -808,16 +808,13 @@ static int sde_kms_prepare_secure_transition(struct msm_kms *kms,
 
 				SDE_DEBUG("psde:%d FB[%u]\n",
 						plane->base.id,
-						plane->fb->base.id);
-				if (!funcs)
+						plane->fb ? plane->fb->base.id : 0);
+				if (!funcs || !funcs->prepare_fb)
 					continue;
 
-				if (funcs->prepare_fb(plane, plane_state)) {
-					ret = funcs->prepare_fb(plane,
-							plane_state);
-					if (ret)
-						return ret;
-				}
+				ret = funcs->prepare_fb(plane, plane_state);
+				if (ret)
+					return ret;
 			}
 		}
 		SDE_EVT32(DRMID(crtc), SDE_EVTLOG_FUNC_EXIT);
@@ -928,8 +925,10 @@ static int _sde_kms_splash_mem_get(struct sde_kms *sde_kms,
 				splash->splash_buf_base,
 				splash->splash_buf_size,
 				IOMMU_READ | IOMMU_NOEXEC);
-		if (ret)
+		if (ret) {
 			SDE_ERROR("splash memory smmu map failed:%d\n", ret);
+			return ret;
+		}
 	}
 
 	splash->ref_cnt++;
@@ -2194,6 +2193,10 @@ static void _sde_kms_release_displays(struct sde_kms *sde_kms)
 	kfree(sde_kms->dsi_displays);
 	sde_kms->dsi_displays = NULL;
 	sde_kms->dsi_display_count = 0;
+
+	kfree(sde_kms->dp_displays);
+	sde_kms->dp_displays = NULL;
+	sde_kms->dp_display_count = 0;
 }
 
 static int setup_hdmi_displays(struct drm_device *dev,
@@ -3221,6 +3224,12 @@ static void _sde_kms_hw_destroy(struct sde_kms *sde_kms,
 		sde_hw_catalog_deinit(sde_kms->catalog);
 	sde_kms->catalog = NULL;
 
+	kfree(sde_kms->hw_uidle);
+	sde_kms->hw_uidle = NULL;
+
+	kfree(sde_kms->hw_sid);
+	sde_kms->hw_sid = NULL;
+
 	if (sde_kms->sid)
 		msm_iounmap(pdev, sde_kms->sid);
 	sde_kms->sid = NULL;
@@ -3354,6 +3363,8 @@ static void sde_kms_helper_clear_dim_layers(struct drm_atomic_state *state, stru
 	}
 
 	crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
+	if (!crtc_state)
+		return;
 	c_state = to_sde_crtc_state(crtc_state);
 
 	_sde_crtc_clear_dim_layers_v1(crtc_state);
@@ -3372,7 +3383,7 @@ static int sde_kms_set_crtc_for_conn(struct drm_device *dev,
 
 	drm_connector_list_iter_begin(dev, &conn_iter);
 	drm_for_each_connector_iter(tmp_conn, &conn_iter) {
-		if (enc == tmp_conn->state->best_encoder) {
+		if (tmp_conn->state && enc == tmp_conn->state->best_encoder) {
 			conn = tmp_conn;
 			break;
 		}
@@ -3670,7 +3681,7 @@ static int _sde_kms_helper_reset_custom_properties(struct sde_kms *sde_kms,
 			ret = PTR_ERR(conn_state);
 			SDE_ERROR("error %d getting connector %d state\n",
 					ret, DRMID(conn));
-			return ret;
+			break;
 		}
 
 		ret = sde_connector_helper_reset_custom_properties(conn,
@@ -3678,7 +3689,7 @@ static int _sde_kms_helper_reset_custom_properties(struct sde_kms *sde_kms,
 		if (ret) {
 			SDE_ERROR("error %d resetting connector props %d\n",
 					ret, DRMID(conn));
-			return ret;
+			break;
 		}
 	}
 	drm_connector_list_iter_end(&conn_iter);
@@ -4284,6 +4295,8 @@ static void sde_kms_vm_res_release(struct msm_kms *kms,
 		return;
 
 	new_cstate = drm_atomic_get_new_crtc_state(state, crtc);
+	if (!new_cstate)
+		return;
 	cstate = to_sde_crtc_state(new_cstate);
 	vm_req = sde_crtc_get_property(cstate, CRTC_PROP_VM_REQ_STATE);
 	if (vm_req != VM_REQ_ACQUIRE)
@@ -5104,12 +5117,16 @@ static int sde_kms_get_dsc_count(const struct msm_kms *kms,
 	}
 
 	*num_dsc = 0;
-	if (!kms || !hdisplay) {
+	if (!kms || !hdisplay || !num_dsc) {
 		SDE_ERROR("invalid input args\n");
 		return -EINVAL;
 	}
 
 	sde_kms = to_sde_kms(kms);
+	if (!sde_kms->catalog || !sde_kms->catalog->max_dsc_width) {
+		SDE_ERROR("invalid max_dsc_width\n");
+		return -EINVAL;
+	}
 	max_dsc_width = sde_kms->catalog->max_dsc_width;
 	*num_dsc = DIV_ROUND_UP(hdisplay, max_dsc_width);
 
@@ -5157,6 +5174,7 @@ retry:
 
 	state = drm_atomic_state_alloc(dev);
 	if (!state) {
+		ret = -ENOMEM;
 		DRM_ERROR("failed to allocate atomic state, %d\n", ret);
 		goto end;
 	}
@@ -5348,11 +5366,13 @@ static void _sde_kms_pm_suspend_idle_helper(struct sde_kms *sde_kms,
 		if (lp != SDE_MODE_DPMS_LP2)
 			continue;
 
-		if (sde_encoder_in_clone_mode(conn->encoder))
+		if (!conn->encoder || !conn->state || !conn->state->crtc ||
+				sde_encoder_in_clone_mode(conn->encoder))
 			continue;
 
 		crtc_id = drm_crtc_index(conn->state->crtc);
-		if (priv->disp_thread[crtc_id].thread)
+		if (crtc_id < ARRAY_SIZE(priv->disp_thread) &&
+				priv->disp_thread[crtc_id].thread)
 			kthread_flush_worker(
 				&priv->disp_thread[crtc_id].worker);
 
@@ -6823,7 +6843,12 @@ static int _sde_kms_hw_init_blocks(struct sde_kms *sde_kms,
 	for (i = 0; i < sde_kms->catalog->vbif_count; i++) {
 		u32 vbif_idx = sde_kms->catalog->vbif[i].id;
 
-		sde_kms->hw_vbif[i] = sde_hw_vbif_init(vbif_idx,
+		if (vbif_idx >= VBIF_MAX) {
+			rc = -EINVAL;
+			SDE_ERROR("invalid vbif_idx %u\n", vbif_idx);
+			goto power_error;
+		}
+		sde_kms->hw_vbif[vbif_idx] = sde_hw_vbif_init(vbif_idx,
 				sde_kms->vbif[vbif_idx], sde_kms->catalog);
 		if (IS_ERR_OR_NULL(sde_kms->hw_vbif[vbif_idx])) {
 			rc = PTR_ERR(sde_kms->hw_vbif[vbif_idx]);
@@ -6910,11 +6935,11 @@ static int _sde_kms_hw_init_blocks(struct sde_kms *sde_kms,
 
 	return 0;
 
-genpd_err:
 drm_obj_init_err:
 	sde_core_perf_destroy(&sde_kms->perf);
 hw_intr_init_err:
 perf_err:
+genpd_err:
 power_error:
 	return rc;
 }
