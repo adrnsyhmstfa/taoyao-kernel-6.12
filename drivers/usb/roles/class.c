@@ -74,15 +74,16 @@ static const struct component_ops connector_ops = {
  */
 int usb_role_switch_set_role(struct usb_role_switch *sw, enum usb_role role)
 {
-	int ret;
+	int ret; /* COS17_R5_USB_ROLES_FIX */
 
 	if (IS_ERR_OR_NULL(sw))
 		return 0;
 
-	if (!sw->registered)
-		return -EOPNOTSUPP;
-
 	mutex_lock(&sw->lock);
+	if (!sw->registered) {
+		mutex_unlock(&sw->lock);
+		return -EOPNOTSUPP;
+	}
 
 	ret = sw->set(sw, role);
 	if (!ret) {
@@ -107,10 +108,14 @@ enum usb_role usb_role_switch_get_role(struct usb_role_switch *sw)
 {
 	enum usb_role role;
 
-	if (IS_ERR_OR_NULL(sw) || !sw->registered)
+	if (IS_ERR_OR_NULL(sw))
 		return USB_ROLE_NONE;
 
 	mutex_lock(&sw->lock);
+	if (!sw->registered) {
+		mutex_unlock(&sw->lock);
+		return USB_ROLE_NONE;
+	}
 
 	if (sw->get)
 		role = sw->get(sw);
