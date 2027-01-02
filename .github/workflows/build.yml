@@ -22,9 +22,9 @@ on:
           - release
           - debug
       ksu_ref:
-        description: 'Pinned BakaSU commit SHA or branch/tag'
+        description: 'Pinned BakaSU commit SHA or branch/tag (empty = DEFAULT_KSU_SHA)'
         required: false
-        default: '177b01445693d697d8d0bfb03b9a07debbdd9053'
+        default: ''
         type: string
       runner:
         description: 'Runner target (self-hosted is restricted to repository owner)'
