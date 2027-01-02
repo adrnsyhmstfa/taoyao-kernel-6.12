@@ -199,19 +199,25 @@ static void rmnet_create_pid_bps_resp(struct rmnet_core_pid_bps_resp
 				continue;
 			}
 
-			/* Compute bits per second */
+			/* Compute bits per second */ /* COS17_RMNET_GENL_DIV0_SKB_FIX */
 			byte_diff = (node_p->tx_bytes -
 				     node_p->tx_bytes_last_query);
-			time_diff_ns = (pid_bps_resp_ptr->timestamp -
-					node_p->timstamp_last_query);
+			if (pid_bps_resp_ptr->timestamp >
+			    node_p->timstamp_last_query) {
+				u64 time_diff_sec;
 
-			tmp_bits = RMNET_GENL_BYTES_TO_BITS(byte_diff);
-			/* Note that do_div returns remainder and the */
-			/* numerator gets assigned the quotient */
-			/* Since do_div takes the numerator as a reference, */
-			/* a tmp_bits is used*/
-			do_div(tmp_bits, RMNET_GENL_NSEC_TO_SEC(time_diff_ns));
-			node_p->tx_bps = tmp_bits;
+				time_diff_ns = pid_bps_resp_ptr->timestamp -
+					       node_p->timstamp_last_query;
+				time_diff_sec =
+					RMNET_GENL_NSEC_TO_SEC(time_diff_ns);
+				if (!time_diff_sec)
+					time_diff_sec = 1;
+				tmp_bits = RMNET_GENL_BYTES_TO_BITS(byte_diff);
+				do_div(tmp_bits, time_diff_sec);
+				node_p->tx_bps = tmp_bits;
+			} else {
+				node_p->tx_bps = 0;
+			}
 
 			if (node_p->sched_boost_remaining_ms >=
 			    RMNET_GENL_SEC_TO_MSEC(RMNET_QUERY_PERIOD_SEC)) {
@@ -268,13 +274,16 @@ int rmnet_core_genl_send_resp(struct genl_info *info,
 			       0, RMNET_CORE_GENL_CMD_PID_BPS_REQ);
 	if (!msg_head) {
 		rc = -ENOMEM;
+		nlmsg_free(skb);
 		goto out;
 	}
 	rc = nla_put(skb, RMNET_CORE_GENL_ATTR_PID_BPS,
 		     sizeof(struct rmnet_core_pid_bps_resp),
 		     pid_bps_resp);
-	if (rc != 0)
+	if (rc != 0) {
+		nlmsg_free(skb);
 		goto out;
+	}
 
 	genlmsg_end(skb, msg_head);
 
