@@ -474,6 +474,8 @@ static int calc_clk_post(struct dsi_phy_hw *phy,
 	rec_cal2 = cal_clk_pulse_time(input1, 0, clk_params->bitclk_mbps);
 	rec_cal2 += t->mipi_min;
 
+	if (!rec_cal1)
+		return -EINVAL;
 	t->rec_min = div_s64(rec_cal2, rec_cal1) - 1;
 
 	/* recommended max */
@@ -522,6 +524,8 @@ static int calc_clk_pre(struct dsi_phy_hw *phy,
 	clk_zero = cal_clk_pulse_time(input1, 0, clk_params->bitclk_mbps);
 
 	clk_16 = cal_clk_pulse_time(16, 0, clk_params->bitclk_mbps);
+	if (!clk_16)
+		return -EINVAL;
 
 	rec_temp1 = 52 + clk_prepare + clk_zero + 54;
 	t->rec_min = div_s64(rec_temp1, clk_16) - 1;
@@ -878,9 +882,16 @@ int dsi_phy_hw_calculate_timing_params(struct dsi_phy_hw *phy,
 	u64 x, y;
 	struct phy_timing_desc desc;
 	struct phy_clk_params clk_params = {0};
-	struct phy_timing_ops *ops = phy->ops.timing_ops;
+	struct phy_timing_ops *ops;
+	u32 phy_type;
 
-	u32 phy_type = host->phy_type;
+	if (!phy || !mode || !host || !timing || !phy->ops.timing_ops)
+		return -EINVAL;
+	if (host->dst_format >= DSI_PIXEL_FORMAT_MAX)
+		return -EINVAL;
+
+	ops = phy->ops.timing_ops;
+	phy_type = host->phy_type;
 
 	memset(&desc, 0x0, sizeof(desc));
 	h_total = dsi_h_total_dce(mode);
@@ -900,9 +911,11 @@ int dsi_phy_hw_calculate_timing_params(struct dsi_phy_hw *phy,
 		num_of_lanes++;
 
 
-	if (use_mode_bit_clk)
+	if (use_mode_bit_clk) {
 		x = mode->clk_rate_hz;
-	else {
+	} else {
+		if (!num_of_lanes)
+			return -EINVAL;
 		x = mult_frac(v_total * h_total, inter_num, num_of_lanes);
 		if (phy_type == DSI_PHY_TYPE_CPHY)
 			x = mult_frac(x, 7, 16);
@@ -910,6 +923,8 @@ int dsi_phy_hw_calculate_timing_params(struct dsi_phy_hw *phy,
 	y = rounddown(x, 1);
 
 	clk_params.bitclk_mbps = rounddown(DIV_ROUND_UP_ULL(y, 1000000), 1);
+	if (!clk_params.bitclk_mbps)
+		return -EINVAL;
 	clk_params.escclk_numer = esc_clk_mhz;
 	clk_params.escclk_denom = esc_clk_mmss_cc_prediv;
 	clk_params.tlpx_numer_ns = tlpx_numer;
@@ -963,8 +978,11 @@ int dsi_phy_timing_calc_init(struct dsi_phy_hw *phy,
 {
 	struct phy_timing_ops *ops = NULL;
 
+	if (!phy)
+		return -EINVAL;
+
 	if (version == DSI_PHY_VERSION_UNKNOWN ||
-	    version >= DSI_PHY_VERSION_MAX || !phy) {
+	    version >= DSI_PHY_VERSION_MAX) {
 		DSI_PHY_ERR(phy, "Unsupported version: %d\n", version);
 		return -ENOTSUPP;
 	}
@@ -1030,6 +1048,7 @@ int dsi_phy_timing_calc_init(struct dsi_phy_hw *phy,
 			dsi_phy_hw_v4_0_update_timing_params;
 		break;
 	default:
+		phy->ops.timing_ops = NULL;
 		kfree(ops);
 		return -ENOTSUPP;
 	}
