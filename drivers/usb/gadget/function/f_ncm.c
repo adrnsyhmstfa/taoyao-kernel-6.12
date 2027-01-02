@@ -1105,18 +1105,12 @@ static struct sk_buff *ncm_wrap_ntb(struct gether *port,
 		/* (d)wDatagramIndex */
 		put_ncm(&ntb_ndp, opts->dgram_item_len, ncb_len);
 		/* (d)wDatagramLength */
-		put_ncm(&ntb_ndp, opts->dgram_item_len, dgram_len);
+		put_ncm(&ntb_ndp, opts->dgram_item_len, skb->len);
 		ncm->ndp_dgram_count++;
 
 		/* Add the new data to the skb */
 		skb_put_zero(ncm->skb_tx_data, dgram_pad);
 		skb_put_data(ncm->skb_tx_data, skb->data, skb->len);
-		if (ncm->is_crc) {
-			uint32_t crc = ~crc32_le(~0, skb->data, skb->len);
-			__le16 *crc_pos = skb_put(ncm->skb_tx_data,
-						  sizeof(uint32_t));
-			put_unaligned_le32(crc, crc_pos);
-		}
 		dev_consume_skb_any(skb);
 		skb = NULL;
 
@@ -1260,7 +1254,7 @@ parse_ntb:
 		if ((ndp_len < opts->ndp_size
 				+ 2 * 2 * (opts->dgram_item_len * 2)) ||
 				(ndp_len % opts->ndplen_align != 0) ||
-				(ndp_len > block_len - cur_ndp_index)) {
+				(ndp_len > block_len - ndp_index)) {
 			INFO(port->func.config->cdev, "Bad NDP length: %#X\n",
 			     ndp_len);
 			goto err;
