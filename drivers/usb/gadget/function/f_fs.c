@@ -4201,8 +4201,6 @@ static void ffs_func_unbind(struct usb_configuration *c,
 	if (ffs->func == func) {
 		ffs_func_eps_disable(func);
 		ffs->func = NULL;
-		if (!strcmp(opts->dev->name, "adb") && ffs->gadget)
-			usb_gadget_autopm_put_async(ffs->gadget);
 	}
 
 	/* Drain any pending AIO completions */
