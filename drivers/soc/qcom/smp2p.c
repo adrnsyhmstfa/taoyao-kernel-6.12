@@ -868,6 +868,7 @@ static int qcom_smp2p_restore(struct device *dev)
 	for_each_available_child_of_node(pdev->dev.of_node, node) {
 		entry = kzalloc(sizeof(*entry), GFP_KERNEL);
 		if (!entry) {
+			of_node_put(node);
 			ret = -ENOMEM;
 			goto print_err;
 		}
@@ -876,13 +877,17 @@ static int qcom_smp2p_restore(struct device *dev)
 		spin_lock_init(&entry->lock);
 		ret = of_property_read_string(node, "qcom,entry-name",
 								&entry->name);
-		if (ret < 0)
+		if (ret < 0) {
+			of_node_put(node);
 			goto rel_entry;
+		}
 
 		if (!of_property_read_bool(node, "interrupt-controller")) {
 			ret = qcom_smp2p_outbound_entry(smp2p, entry, node);
-			if (ret < 0)
+			if (ret < 0) {
+				of_node_put(node);
 				goto rel_entry;
+			}
 			list_add(&entry->node, &smp2p->outbound);
 		} else {
 			kfree(entry);
