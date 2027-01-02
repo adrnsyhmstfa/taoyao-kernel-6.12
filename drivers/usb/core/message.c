@@ -1204,8 +1204,8 @@ int usb_get_status(struct usb_device *dev, int recip, int type, int target,
 	if (!status)
 		return -ENOMEM;
 
-	ret = usb_control_msg(dev, usb_rcvctrlpipe(dev, 0),
-		USB_REQ_GET_STATUS, USB_DIR_IN | recip, USB_STATUS_TYPE_STANDARD,
+	ret = usb_control_msg(dev, usb_rcvctrlpipe(dev, 0), /* COS17_R5_USB_CORE_MESSAGE_FIX */
+		USB_REQ_GET_STATUS, USB_DIR_IN | recip, type,
 		target, status, length, USB_CTRL_GET_TIMEOUT);
 
 	switch (ret) {
@@ -2140,6 +2140,7 @@ free_interfaces:
 	if (dev->actconfig && usb_disable_lpm(dev)) {
 		dev_err(&dev->dev, "%s Failed to disable LPM\n", __func__);
 		mutex_unlock(hcd->bandwidth_mutex);
+		usb_autosuspend_device(dev);
 		ret = -ENOMEM;
 		goto free_interfaces;
 	}
