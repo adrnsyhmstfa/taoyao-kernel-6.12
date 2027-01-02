@@ -139,7 +139,7 @@ int cam_req_mgr_debug_register(struct cam_req_mgr_core_device *core_dev)
 	dbgfileptr = debugfs_create_dir("cam_req_mgr", NULL);
 	if (IS_ERR_OR_NULL(dbgfileptr)) {
 		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {
-			CAM_WARN(CAM_MEM, "DebugFS not enabled in kernel!");
+			CAM_DBG(CAM_MEM, "DebugFS not enabled in kernel!");
 		} else {
 			CAM_ERR(CAM_MEM, "DebugFS could not create directory!");
 			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
