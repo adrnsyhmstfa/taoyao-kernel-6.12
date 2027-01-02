@@ -65,18 +65,17 @@ void cam_res_mgr_led_trigger_register(const char *name, struct led_trigger **tp)
 		return;
 	}
 
-	mutex_lock(&cam_res->flash_res_lock);
+	mutex_lock(&cam_res->flash_res_lock); /* COS17_R2_CAM_RES_MGR_FIX */
 	list_for_each_entry(flash_res, &cam_res->flash_res_list, list) {
 		if (!strcmp(flash_res->name, name)) {
 			found = true;
+			*tp = flash_res->trigger;
 			break;
 		}
 	}
 	mutex_unlock(&cam_res->flash_res_lock);
 
-	if (found) {
-		*tp = flash_res->trigger;
-	} else {
+	if (!found) {
 		flash_res = kzalloc(sizeof(struct cam_flash_res), GFP_KERNEL);
 		if (!flash_res) {
 			CAM_ERR(CAM_RES,
@@ -151,10 +150,9 @@ void cam_res_mgr_led_trigger_event(struct led_trigger *trig,
 			break;
 		}
 	}
-	mutex_unlock(&cam_res->flash_res_lock);
-
 	if (found)
 		led_trigger_event(trig, brightness);
+	mutex_unlock(&cam_res->flash_res_lock);
 }
 EXPORT_SYMBOL(cam_res_mgr_led_trigger_event);
 
@@ -461,8 +459,11 @@ int cam_res_mgr_gpio_request(struct device *dev, uint gpio,
 	int                          pctrl_idx = -1;
 	struct cam_gpio_res         *gpio_res = NULL;
 
+	if (!cam_res)
+		return gpio_request_one(gpio, flags, label);
+
 	mutex_lock(&cam_res->gpio_res_lock);
-	if (cam_res && cam_res->shared_gpio_enabled) {
+	if (cam_res->shared_gpio_enabled) {
 		gpio_res = cam_res_mgr_find_if_gpio_in_list(gpio);
 		if (gpio_res == NULL)
 			gpio_found = false;
@@ -613,11 +614,16 @@ static void cam_res_mgr_gpio_free(struct device *dev, uint gpio)
 	bool                   is_shared_pctrl_gpio = false;
 	int                    pctrl_idx = -1;
 
+	if (!cam_res) {
+		gpio_free(gpio);
+		return;
+	}
+
 	is_shared_pctrl_gpio =
 			cam_res_mgr_gpio_is_in_shared_pctrl_gpio(gpio);
 
 	mutex_lock(&cam_res->gpio_res_lock);
-	if (cam_res && cam_res->shared_gpio_enabled) {
+	if (cam_res->shared_gpio_enabled) {
 		list_for_each_entry(gpio_res, &cam_res->gpio_res_list, list) {
 			if (gpio == gpio_res->gpio) {
 				gpio_found = true;
@@ -694,8 +700,13 @@ int cam_res_mgr_gpio_set_value(unsigned int gpio, int value)
 	bool found = false;
 	struct cam_gpio_res *gpio_res = NULL;
 
+	if (!cam_res) {
+		gpio_set_value_cansleep(gpio, value);
+		return 0;
+	}
+
 	mutex_lock(&cam_res->gpio_res_lock);
-	if (cam_res && cam_res->shared_gpio_enabled) {
+	if (cam_res->shared_gpio_enabled) {
 		list_for_each_entry(gpio_res, &cam_res->gpio_res_list, list) {
 			if (gpio == gpio_res->gpio) {
 				found = true;
@@ -774,9 +785,9 @@ static int cam_res_mgr_shared_pinctrl_init(
 		cam_res->pctrl_res[i].suspend =
 			pinctrl_lookup_state(cam_res->pinctrl,
 			pctrl_suspend);
-		if (IS_ERR_OR_NULL(cam_res->pctrl_res[i].active)) {
+		if (IS_ERR_OR_NULL(cam_res->pctrl_res[i].suspend)) {
 			CAM_ERR(CAM_RES,
-				"Failed to get the active state pinctrl handle");
+				"Failed to get the suspend state pinctrl handle");
 			return -EINVAL;
 		}
 		cam_res->pctrl_res[i].pstatus = PINCTRL_STATUS_GOT;
@@ -942,6 +953,7 @@ static int cam_res_mgr_component_bind(struct device *dev,
 		CAM_ERR(CAM_RES,
 			"Error in parsing device tree, rc: %d", rc);
 		kfree(cam_res);
+		cam_res = NULL;
 		return rc;
 	}
 
