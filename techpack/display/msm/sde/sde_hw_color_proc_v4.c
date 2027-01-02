@@ -118,6 +118,11 @@ void sde_setup_dspp_3d_gamutv4(struct sde_hw_dspp *ctx, void *cfg)
 		return;
 	}
 
+	if (hw_cfg->len != sizeof(*payload)) { /* COS17_R8_W2A_SDE_HW_COLOR_PROC_V4_FIX */
+		DRM_ERROR("invalid gamut len %u exp %zu\n",
+				hw_cfg->len, sizeof(*payload));
+		return;
+	}
 	payload = hw_cfg->payload;
 	sde_write_3d_gamut(&ctx->hw, payload, ctx->cap->sblk->gamut.base,
 		&op_mode, DSPP, GAMUT_3D_SCALE_OFF_SZ, GAMUT_3D_SCALEB_OFF_SZ);
@@ -142,6 +147,11 @@ void sde_setup_dspp_3d_gamutv41(struct sde_hw_dspp *ctx, void *cfg)
 		return;
 	}
 
+	if (hw_cfg->len != sizeof(*payload)) {
+		DRM_ERROR("invalid gamut len %u exp %zu\n",
+				hw_cfg->len, sizeof(*payload));
+		return;
+	}
 	payload = hw_cfg->payload;
 	sde_write_3d_gamut(&ctx->hw, payload, ctx->cap->sblk->gamut.base,
 		&op_mode, DSPP, GAMUT_3D_SCALE_OFF_SZ, GAMUT_3D_SCALE_OFF_SZ);
@@ -290,6 +300,11 @@ void sde_setup_dspp_ltm_threshv1(struct sde_hw_dspp *ctx, void *cfg)
 		return;
 	}
 
+	if (hw_cfg->len != sizeof(u64)) {
+		DRM_ERROR("invalid ltm thresh len %u exp %zu\n",
+				hw_cfg->len, sizeof(u64));
+		return;
+	}
 	thresh = *((u64 *)hw_cfg->payload);
 
 	SDE_REG_WRITE(&ctx->hw, ctx->cap->sblk->ltm.base + 0x60,
