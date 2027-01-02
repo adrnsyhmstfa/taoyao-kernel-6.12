@@ -443,7 +443,10 @@ static struct sde_irq_type sde_irq_wb_map[] = {
 static int sde_hw_intr_irqidx_lookup(struct sde_hw_intr *intr,
 	enum sde_intr_type intr_type, u32 instance_idx)
 {
-	int i;
+	int i; /* COS17_R8_W2A_SDE_HW_INTERRUPTS_FIX */
+
+	if (!intr)
+		return -EINVAL;
 
 	for (i = 0; i < intr->sde_irq_map_size; i++) {
 		if (intr_type == intr->sde_irq_map[i].intr_type &&
@@ -567,7 +570,7 @@ static int sde_hw_intr_enable_irq_nolock(struct sde_hw_intr *intr, int irq_idx)
 
 	irq = &intr->sde_irq_map[irq_idx];
 	reg_idx = irq->reg_idx;
-	if (reg_idx < 0 || reg_idx > intr->sde_irq_size) {
+	if (reg_idx < 0 || reg_idx >= intr->sde_irq_size) {
 		pr_err("invalid irq reg:%d irq:%d\n", reg_idx, irq_idx);
 		return -EINVAL;
 	}
@@ -616,7 +619,7 @@ static int sde_hw_intr_disable_irq_nolock(struct sde_hw_intr *intr, int irq_idx)
 
 	irq = &intr->sde_irq_map[irq_idx];
 	reg_idx = irq->reg_idx;
-	if (reg_idx < 0 || reg_idx > intr->sde_irq_size) {
+	if (reg_idx < 0 || reg_idx >= intr->sde_irq_size) {
 		pr_err("invalid irq reg:%d irq:%d\n", reg_idx, irq_idx);
 		return -EINVAL;
 	}
@@ -706,7 +709,7 @@ static void sde_hw_intr_clear_intr_status_nolock(struct sde_hw_intr *intr,
 	}
 
 	reg_idx = intr->sde_irq_map[irq_idx].reg_idx;
-	if (reg_idx < 0 || reg_idx > intr->sde_irq_size) {
+	if (reg_idx < 0 || reg_idx >= intr->sde_irq_size) {
 		pr_err("invalid irq reg:%d irq:%d\n", reg_idx, irq_idx);
 		return;
 	}
@@ -746,7 +749,7 @@ static u32 sde_hw_intr_get_intr_status_nolock(struct sde_hw_intr *intr,
 	}
 
 	reg_idx = intr->sde_irq_map[irq_idx].reg_idx;
-	if (reg_idx < 0 || reg_idx > intr->sde_irq_size) {
+	if (reg_idx < 0 || reg_idx >= intr->sde_irq_size) {
 		pr_err("invalid irq reg:%d irq:%d\n", reg_idx, irq_idx);
 		return 0;
 	}
@@ -780,7 +783,7 @@ static u32 sde_hw_intr_get_interrupt_status(struct sde_hw_intr *intr,
 	}
 
 	reg_idx = intr->sde_irq_map[irq_idx].reg_idx;
-	if (reg_idx < 0 || reg_idx > intr->sde_irq_size) {
+	if (reg_idx < 0 || reg_idx >= intr->sde_irq_size) {
 		pr_err("invalid irq reg:%d irq:%d\n", reg_idx, irq_idx);
 		return 0;
 	}
@@ -903,7 +906,7 @@ static void __setup_intr_ops(struct sde_hw_intr_ops *ops)
 static struct sde_mdss_base_cfg *__intr_offset(struct sde_mdss_cfg *m,
 		void __iomem *addr, struct sde_hw_blk_reg_map *hw)
 {
-	if (!m || !addr || !hw || m->mdp_count == 0)
+	if (!m || !addr || !hw || m->mdp_count == 0 || m->mdss_count == 0)
 		return NULL;
 
 	hw->base_off = addr;
