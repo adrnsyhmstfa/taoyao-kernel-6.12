@@ -2948,7 +2948,7 @@ static int __ffs_data_do_os_desc(enum ffs_os_desc_type type,
 				 unsigned len, void *priv)
 {
 	struct ffs_data *ffs = priv;
-	u8 length;
+	unsigned length;
 
 	switch (type) {
 	case FFS_OS_DESC_EXT_COMPAT: {
@@ -2983,7 +2983,7 @@ static int __ffs_data_do_os_desc(enum ffs_os_desc_type type,
 		if (len < sizeof(*d) || h->interface >= ffs->interfaces_count)
 			return -EINVAL;
 		length = le32_to_cpu(d->dwSize);
-		if (len < length)
+		if (length > INT_MAX || len < length)
 			return -EINVAL;
 		type = le32_to_cpu(d->dwPropertyDataType);
 		if (type < USB_EXT_PROP_UNICODE ||
@@ -2993,14 +2993,14 @@ static int __ffs_data_do_os_desc(enum ffs_os_desc_type type,
 			return -EINVAL;
 		}
 		pnl = le16_to_cpu(d->wPropertyNameLength);
-		if (length < 14 + pnl) {
-			pr_vdebug("invalid os descriptor length: %d pnl:%d (descriptor %d)\n",
+		if (length < 14 || pnl > length - 14) {
+			pr_vdebug("invalid os descriptor length: %u pnl:%u (descriptor %u)\n",
 				  length, pnl, type);
 			return -EINVAL;
 		}
 		pdl = le32_to_cpu(*(__le32 *)((u8 *)data + 10 + pnl));
-		if (length != 14 + pnl + pdl) {
-			pr_vdebug("invalid os descriptor length: %d pnl:%d pdl:%d (descriptor %d)\n",
+		if (pdl != length - 14 - pnl) {
+			pr_vdebug("invalid os descriptor length: %u pnl:%u pdl:%u (descriptor %u)\n",
 				  length, pnl, pdl, type);
 			return -EINVAL;
 		}
@@ -3436,9 +3436,13 @@ static int __ffs_func_bind_do_descs(enum ffs_entity_type type, u8 *valuep,
 
 	ffs_dump_mem(": Original  ep desc", ds, ds->bLength);
 	if (ffs_ep->ep) {
-		ds->bEndpointAddress = ffs_ep->descs[0]->bEndpointAddress;
+		struct usb_endpoint_descriptor *prev =
+			ffs_ep->descs[0] ?: ffs_ep->descs[1];
+		if (!prev)
+			return -EINVAL;
+		ds->bEndpointAddress = prev->bEndpointAddress;
 		if (!ds->wMaxPacketSize)
-			ds->wMaxPacketSize = ffs_ep->descs[0]->wMaxPacketSize;
+			ds->wMaxPacketSize = prev->wMaxPacketSize;
 	} else {
 		struct usb_request *req;
 		struct usb_ep *ep;
@@ -3529,9 +3533,12 @@ static int __ffs_func_bind_do_nums(enum ffs_entity_type type, u8 *valuep,
 			return -EINVAL;
 
 		{
-			struct usb_endpoint_descriptor **descs;
+			struct usb_endpoint_descriptor **descs, *ep_desc;
 			descs = func->eps[idx].descs;
-			newValue = descs[descs[0] ? 0 : 1]->bEndpointAddress;
+			ep_desc = descs[0] ?: (descs[1] ?: descs[2]);
+			if (!ep_desc)
+				return -EINVAL;
+			newValue = ep_desc->bEndpointAddress;
 		}
 		break;
 	}
@@ -3546,7 +3553,7 @@ static int __ffs_func_bind_do_os_desc(enum ffs_os_desc_type type,
 				      unsigned len, void *priv)
 {
 	struct ffs_function *func = priv;
-	u8 length = 0;
+	unsigned length = 0;
 
 	switch (type) {
 	case FFS_OS_DESC_EXT_COMPAT: {
@@ -4194,6 +4201,8 @@ static void ffs_func_unbind(struct usb_configuration *c,
 	if (ffs->func == func) {
 		ffs_func_eps_disable(func);
 		ffs->func = NULL;
+		if (!strcmp(opts->dev->name, "adb") && ffs->gadget)
+			usb_gadget_autopm_put_async(ffs->gadget);
 	}
 
 	/* Drain any pending AIO completions */
