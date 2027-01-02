@@ -470,7 +470,7 @@ static int cam_soc_util_create_clk_lvl_debugfs(struct cam_hw_soc_info *soc_info)
 	dbgfileptr = debugfs_create_dir(debugfs_dir_name, NULL);
 	if (IS_ERR_OR_NULL(dbgfileptr)) {
 		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {
-			CAM_WARN(CAM_UTIL, "DebugFS not enabled in kernel!");
+			CAM_DBG(CAM_UTIL, "DebugFS not enabled in kernel!");
 		} else {
 			CAM_ERR(CAM_UTIL, "DebugFS could not create directory!");
 			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
