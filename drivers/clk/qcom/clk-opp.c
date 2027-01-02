@@ -30,6 +30,7 @@ static int derive_device_list(struct device **device_list,
 		}
 
 		pdev = of_find_device_by_node(dev_node);
+		of_node_put(dev_node); /* COS17_CLK_OPP_DT_REFCOUNT_FIX */
 		if (!pdev) {
 			pr_err("Unable to find platform_device node for %s opp-handle\n",
 						clk_hw_get_name(hw));
