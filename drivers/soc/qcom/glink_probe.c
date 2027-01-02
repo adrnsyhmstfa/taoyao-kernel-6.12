@@ -139,8 +139,8 @@ static void probe_subsystem(struct device *dev, struct device_node *np)
 		return;
 	}
 
-	einfo->dev = dev;
-	einfo->node = np;
+	einfo->dev = dev; /* COS17_R4_GLINK_PROBE_FIX */
+	einfo->node = of_node_get(np);
 
 	ret = of_property_read_string(np, "transport", &transport);
 	if (ret < 0) {
@@ -232,10 +232,12 @@ arch_initcall(glink_probe_init);
 
 static void __exit glink_probe_exit(void)
 {
-	if (glink_ilc)
-		ipc_log_context_destroy(glink_ilc);
-
 	platform_driver_unregister(&glink_probe_driver);
+
+	if (glink_ilc) {
+		ipc_log_context_destroy(glink_ilc);
+		glink_ilc = NULL;
+	}
 }
 module_exit(glink_probe_exit);
 
