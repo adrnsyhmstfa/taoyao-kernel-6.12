@@ -1182,8 +1182,11 @@ static ssize_t os_desc_qw_sign_show(struct config_item *item, char *page)
 	struct gadget_info *gi = os_desc_item_to_gadget_info(item);
 	int res;
 
-	res = utf16s_to_utf8s((wchar_t *) gi->qw_sign, OS_STRING_QW_SIGN_LEN,
+	mutex_lock(&gi->lock);
+	res = utf16s_to_utf8s((wchar_t *) gi->qw_sign,
+			      OS_STRING_QW_SIGN_LEN >> 1,
 			      UTF16_LITTLE_ENDIAN, page, PAGE_SIZE - 1);
+	mutex_unlock(&gi->lock);
 	page[res++] = '\n';
 
 	return res;
@@ -1197,15 +1200,16 @@ static ssize_t os_desc_qw_sign_store(struct config_item *item, const char *page,
 
 	if (!len)
 		return len;
-	l = min((int)len, OS_STRING_QW_SIGN_LEN >> 1);
+	l = min_t(size_t, len, OS_STRING_QW_SIGN_LEN >> 1);
 	if (page[l - 1] == '\n')
 		--l;
 
 	mutex_lock(&gi->lock);
+	memset(gi->qw_sign, 0, sizeof(gi->qw_sign));
 	res = utf8s_to_utf16s(page, l,
 			      UTF16_LITTLE_ENDIAN, (wchar_t *) gi->qw_sign,
-			      OS_STRING_QW_SIGN_LEN);
-	if (res > 0)
+			      OS_STRING_QW_SIGN_LEN >> 1);
+	if (res >= 0)
 		res = len;
 	mutex_unlock(&gi->lock);
 
@@ -1393,6 +1397,7 @@ static void usb_os_desc_ext_prop_release(struct config_item *item)
 {
 	struct usb_os_desc_ext_prop *ext_prop = to_usb_os_desc_ext_prop(item);
 
+	kfree(ext_prop->data);
 	kfree(ext_prop); /* frees a whole chunk */
 }
 
