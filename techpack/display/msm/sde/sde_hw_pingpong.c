@@ -584,13 +584,13 @@ static void sde_hw_pp_set_ppb_fifo_size(struct sde_hw_pingpong *pp, u32 pixels)
 static void sde_hw_pp_setup_3d_merge_mode(struct sde_hw_pingpong *pp,
 					enum sde_3d_blend_mode cfg)
 {
-	if (pp->merge_3d && pp->merge_3d->ops.setup_blend_mode[pp->hw.disp_op])
+	if (pp && pp->merge_3d && pp->merge_3d->ops.setup_blend_mode[pp->hw.disp_op])
 		pp->merge_3d->ops.setup_blend_mode[pp->hw.disp_op](pp->merge_3d, cfg);
 }
 
 static void sde_hw_pp_reset_3d_merge_mode(struct sde_hw_pingpong *pp)
 {
-	if (pp->merge_3d && pp->merge_3d->ops.reset_blend_mode[pp->hw.disp_op])
+	if (pp && pp->merge_3d && pp->merge_3d->ops.reset_blend_mode[pp->hw.disp_op])
 		pp->merge_3d->ops.reset_blend_mode[pp->hw.disp_op](pp->merge_3d);
 }
 
@@ -667,10 +667,12 @@ struct sde_hw_blk_reg_map *sde_hw_pingpong_init(enum sde_pingpong idx,
 	c->dcwb_idx = cfg->dcwb_id;
 	if (test_bit(SDE_PINGPONG_MERGE_3D, &cfg->features)) {
 		c->merge_3d = _sde_pp_merge_3d_init(cfg->merge_3d_id, addr, m);
-			if (IS_ERR(c->merge_3d)) {
-				SDE_ERROR("invalid merge_3d block %d\n", idx);
-				return ERR_PTR(-ENOMEM);
-			}
+		if (IS_ERR(c->merge_3d)) {
+			int rc = PTR_ERR(c->merge_3d);
+			SDE_ERROR("invalid merge_3d block %d\n", idx);
+			kfree(c);
+			return ERR_PTR(rc);
+		}
 	}
 
 	_setup_pingpong_ops(&c->ops, c->caps);
