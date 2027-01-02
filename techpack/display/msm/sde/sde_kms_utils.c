@@ -78,7 +78,8 @@ void sde_kms_info_append(struct sde_kms_info *info,
 {
 	uint32_t len;
 
-	if (info) {
+	/* COS17_R8_W2B_SDE_KMS_UTILS_FIX */
+	if (info && str && info->staged_len < SDE_KMS_INFO_MAX_SIZE) {
 		len = snprintf(info->data + info->staged_len,
 				SDE_KMS_INFO_MAX_SIZE - info->staged_len,
 				"%s",
@@ -245,7 +246,7 @@ void sde_kms_rect_merge_rectangles(const struct msm_roi_list *rois,
 	clip.y2 = 0;
 
 	/* aggregate all clipping rectangles together for overall roi */
-	for (i = 0; i < rois->num_rects; i++) {
+	for (i = 0; i < rois->num_rects && i < ARRAY_SIZE(rois->roi); i++) {
 		roi_rect = &rois->roi[i];
 
 		clip.x1 = min(clip.x1, roi_rect->x1);
@@ -260,7 +261,7 @@ void sde_kms_rect_merge_rectangles(const struct msm_roi_list *rois,
 				clip.x2, clip.y2);
 	}
 
-	if (clip.x2  && clip.y2) {
+	if (clip.x2 > clip.x1 && clip.y2 > clip.y1) {
 		result->x = clip.x1;
 		result->y = clip.y1;
 		result->w = clip.x2 - clip.x1;
