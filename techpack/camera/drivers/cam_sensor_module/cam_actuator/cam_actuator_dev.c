@@ -41,8 +41,9 @@ int cam_actuator_driver_i2c_remove_common(struct i2c_client *client)
 	power_info = &soc_private->power_info;
 
 	/*Free Allocated Mem */
-	kfree(a_ctrl->i2c_data.per_frame);
+	kfree(a_ctrl->i2c_data.per_frame); /* COS17_R2_CAM_ACTUATOR_SOC_PRIV_FIX */
 	a_ctrl->i2c_data.per_frame = NULL;
+	kfree(soc_private);
 	a_ctrl->soc_info.soc_private = NULL;
 	v4l2_set_subdevdata(&a_ctrl->v4l2_dev_str.sd, NULL);
 	kfree(a_ctrl);
