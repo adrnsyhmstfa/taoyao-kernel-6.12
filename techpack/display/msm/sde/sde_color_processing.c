@@ -1157,12 +1157,15 @@ static int _check_spr_pu_feature(struct sde_hw_dspp *hw_dspp,
 {
 	struct msm_roi_list *roi_list;
 
-	if (!hw_cfg || hw_cfg->len != sizeof(struct sde_drm_roi_v1)) {
+	if (!hw_cfg || !hw_cfg->payload ||
+			hw_cfg->len != sizeof(struct sde_drm_roi_v1)) {
 		SDE_ERROR("invalid payload\n");
 		return -EINVAL;
 	}
 
 	roi_list = hw_cfg->payload;
+	if (!roi_list->num_rects)
+		return 0;
 	if (roi_list->num_rects > 1) {
 		SDE_ERROR("multiple pu regions not supported with spr\n");
 		return -EINVAL;
@@ -4227,14 +4230,14 @@ static void _sde_cp_notify_ad_event(struct drm_crtc *crtc_drm, void *arg)
 	if (!num_mixers)
 		return;
 
-	for (i = 0; i < num_mixers; i++) {
+	for (i = 0; i < num_mixers && i < ARRAY_SIZE(crtc->mixers); i++) {
 		hw_lm = crtc->mixers[i].hw_lm;
 		hw_dspp = crtc->mixers[i].hw_dspp;
-		if (!hw_lm->cfg.right_mixer)
+		if (hw_lm && !hw_lm->cfg.right_mixer)
 			break;
 	}
 
-	if (!hw_dspp)
+	if (!hw_dspp || !hw_dspp->ops.ad_read_intr_resp)
 		return;
 
 	kms = get_kms(crtc_drm);
@@ -4302,10 +4305,10 @@ int sde_cp_ad_interrupt(struct drm_crtc *crtc_drm, bool en,
 		goto exit;
 	}
 
-	for (i = 0; i < num_mixers; i++) {
+	for (i = 0; i < num_mixers && i < ARRAY_SIZE(crtc->mixers); i++) {
 		hw_lm = crtc->mixers[i].hw_lm;
 		hw_dspp = crtc->mixers[i].hw_dspp;
-		if (!hw_lm->cfg.right_mixer)
+		if (hw_lm && !hw_lm->cfg.right_mixer)
 			break;
 	}
 
@@ -4961,6 +4964,12 @@ static void _sde_cp_crtc_set_ltm_buffer(struct sde_crtc *sde_crtc, void *cfg)
 		return;
 	}
 
+	if (!hw_cfg->payload || hw_cfg->len != sizeof(*buf_cfg)) {
+		DRM_ERROR("invalid ltm buffer payload %pK len %u\n",
+				hw_cfg->payload, hw_cfg->len);
+		return;
+	}
+
 	buf_cfg = hw_cfg->payload;
 	num = buf_cfg->num_of_buffers;
 	if (num == 0 || num > LTM_BUFFER_SIZE) {
@@ -4993,16 +5002,20 @@ static void _sde_cp_crtc_set_ltm_buffer(struct sde_crtc *sde_crtc, void *cfg)
 
 	return;
 exit:
-	for (j = 0; j < i; j++) {
-		if (sde_crtc->ltm_buffers[i]->aspace)
-			msm_gem_put_iova(sde_crtc->ltm_buffers[i]->gem,
-				sde_crtc->ltm_buffers[i]->aspace);
-		if (sde_crtc->ltm_buffers[i]->gem)
-			msm_gem_put_vaddr(sde_crtc->ltm_buffers[i]->gem);
-		if (sde_crtc->ltm_buffers[i]->fb)
-			drm_framebuffer_put(sde_crtc->ltm_buffers[i]->fb);
-		kfree(sde_crtc->ltm_buffers[i]);
-		sde_crtc->ltm_buffers[i] = NULL;
+	for (j = 0; j <= i && j < num; j++) {
+		if (!sde_crtc->ltm_buffers[j])
+			continue;
+		if (sde_crtc->ltm_buffers[j]->gem &&
+				sde_crtc->ltm_buffers[j]->iova)
+			msm_gem_put_iova(sde_crtc->ltm_buffers[j]->gem,
+				sde_crtc->ltm_buffers[j]->aspace);
+		if (sde_crtc->ltm_buffers[j]->gem &&
+				!IS_ERR_OR_NULL(sde_crtc->ltm_buffers[j]->kva))
+			msm_gem_put_vaddr(sde_crtc->ltm_buffers[j]->gem);
+		if (sde_crtc->ltm_buffers[j]->fb)
+			drm_framebuffer_put(sde_crtc->ltm_buffers[j]->fb);
+		kfree(sde_crtc->ltm_buffers[j]);
+		sde_crtc->ltm_buffers[j] = NULL;
 	}
 }
 
@@ -5141,6 +5154,9 @@ static int _sde_cp_crtc_get_ltm_buffer(struct sde_crtc *sde_crtc, u64 *addr)
 		DRM_DEBUG_DRIVER("ltm_buf_busy list already has a buffer\n");
 		return 0;
 	}
+
+	if (list_empty(&sde_crtc->ltm_buf_free))
+		return -ENOENT;
 
 	buf = list_first_entry(&sde_crtc->ltm_buf_free, struct sde_ltm_buffer,
 				node);
@@ -5281,10 +5297,11 @@ static void _sde_cp_ltm_hist_interrupt_cb(void *arg, int irq_idx)
 		return;
 	}
 
-	/* if no free buffer available, the same buffer is used by HW */
-	if (list_empty(&sde_crtc->ltm_buf_free)) {
+	/* if no free or busy buffer available, the same buffer is used by HW */
+	if (list_empty(&sde_crtc->ltm_buf_free) ||
+			list_empty(&sde_crtc->ltm_buf_busy)) {
 		spin_unlock_irqrestore(&sde_crtc->ltm_lock, irq_flags);
-		DRM_DEBUG_DRIVER("no free buffer available\n");
+		DRM_DEBUG_DRIVER("no free or busy buffer available\n");
 		return;
 	}
 
@@ -5352,7 +5369,8 @@ static void _sde_cp_ltm_hist_interrupt_cb(void *arg, int irq_idx)
 	hw_cfg.displayh = num_mixers * hw_lm->cfg.out_width;
 	hw_cfg.displayv = hw_lm->cfg.out_height;
 
-	sde_ltm_get_phase_info(&hw_cfg, &phase);
+	if (hw_cfg.displayh > 1 && hw_cfg.displayv > 1)
+		sde_ltm_get_phase_info(&hw_cfg, &phase);
 	ltm_data->display_h = hw_cfg.displayh;
 	ltm_data->display_v = hw_cfg.displayv;
 	ltm_tail->init_h[0] = phase.init_h[LTM_0];
@@ -6057,8 +6075,10 @@ void sde_cp_crtc_enable(struct drm_crtc *drm_crtc)
 	mutex_lock(&crtc->crtc_cp_lock);
 	info = vzalloc(sizeof(struct sde_kms_info));
 	if (info) {
-		for (i = 0; i < ARRAY_SIZE(dspp_cap_update_func); i++)
-			dspp_cap_update_func[i](crtc, info);
+		for (i = 0; i < ARRAY_SIZE(dspp_cap_update_func); i++) {
+			if (dspp_cap_update_func[i])
+				dspp_cap_update_func[i](crtc, info);
+		}
 		msm_property_set_blob(&crtc->property_info,
 				&crtc->dspp_blob_info,
 			info->data, SDE_KMS_INFO_DATALEN(info),
