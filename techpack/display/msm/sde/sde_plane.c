@@ -312,7 +312,7 @@ static void _sde_plane_set_qos_lut(struct drm_plane *plane,
 	u32 fl_require0 = 0;
 	enum msm_disp_op disp_op = sde_plane_get_disp_op(plane);
 
-	if (!plane || !fb) {
+	if (!plane || !crtc || !fb) {
 		SDE_ERROR("invalid arguments\n");
 		return;
 	}
@@ -1038,6 +1038,12 @@ static void _sde_plane_setup_scaler3(struct sde_plane *psde,
 	if (inline_rotation)
 		swap(src_w, src_h);
 
+	if (!dst_w || !dst_h || !chroma_subsmpl_h || !chroma_subsmpl_v) {
+		SDE_ERROR_PLANE(psde, "invalid scaler3 dims %ux%u\n",
+				dst_w, dst_h);
+		return;
+	}
+
 	decimated = DECIMATED_DIMENSION(src_w,
 			psde->pipe_cfg.horz_decimation);
 	scale_cfg->phase_step_x[SDE_SSPP_COMP_0] =
@@ -1147,6 +1153,9 @@ static int _sde_plane_setup_scaler2(struct sde_plane *psde,
 		return -EINVAL;
 	}
 
+	if (!dst || !chroma_subsampling)
+		return -EINVAL;
+
 	/* calculate phase steps, leave init phase as zero */
 	phase_steps[SDE_SSPP_COMP_0] =
 		mult_frac(1 << PHASE_STEP_SHIFT, src, dst);
@@ -1211,6 +1220,9 @@ static void _sde_plane_setup_pixel_ext(struct sde_plane *psde,
 			caf = PHASE_STEP_UNIT_SCALE;
 		else
 			caf = 0;
+
+		if (!chroma_subsampling)
+			return;
 
 		for (i = 0; i < SDE_MAX_PLANES; i++) {
 			src_work = decimated_src;
@@ -1621,8 +1633,10 @@ static void _sde_plane_setup_scaler(struct sde_plane *psde,
 		sde_plane_get_property(pstate, PLANE_PROP_V_DECIMATE);
 
 	/* don't chroma subsample if decimating */
-	chroma_subsmpl_h = psde->pipe_cfg.horz_decimation ? 1 : info->hsub;
-	chroma_subsmpl_v = psde->pipe_cfg.vert_decimation ? 1 : info->vsub;
+	chroma_subsmpl_h = (psde->pipe_cfg.horz_decimation || !info) ?
+			1 : info->hsub;
+	chroma_subsmpl_v = (psde->pipe_cfg.vert_decimation || !info) ?
+			1 : info->vsub;
 
 	/* update scaler */
 	if (psde->features & BIT(SDE_SSPP_SCALER_QSEED3) ||
@@ -1896,6 +1910,10 @@ static int sde_plane_rot_atomic_check(struct drm_plane *plane,
 		/* check for valid formats supported by inline rot */
 		sde_kms = to_sde_kms(priv->kms);
 		msm_fmt = msm_framebuffer_format(state->fb);
+		if (!msm_fmt) {
+			ret = -EINVAL;
+			goto exit;
+		}
 		fmt = to_sde_format(msm_fmt);
 		ret = sde_format_validate_fmt(&sde_kms->base, fmt,
 			psde->pipe_sblk->in_rot_format_list);
@@ -2049,15 +2067,22 @@ int sde_plane_validate_multirect_v2(struct sde_multirect_plane_states *plane)
 	const struct msm_format *msm_fmt;
 	bool const_alpha_enable = true;
 
+	if (!plane)
+		return -EINVAL;
+
 	for (i = 0; i < R_MAX; i++) {
 		drm_state[i] = i ? plane->r1 : plane->r0;
-		if (!drm_state[i]) {
+		if (!drm_state[i] || !drm_state[i]->plane) {
 			SDE_ERROR("drm plane state is NULL\n");
 			return -EINVAL;
 		}
 
 		pstate[i] = to_sde_plane_state(drm_state[i]);
 		sde_plane[i] = to_sde_plane(drm_state[i]->plane);
+		if (!sde_plane[i]->pipe_hw || !sde_plane[i]->pipe_hw->cap) {
+			SDE_ERROR("invalid plane pipe_hw\n");
+			return -EINVAL;
+		}
 		xin_id[i] = sde_plane[i]->pipe_hw->cap->xin_id;
 
 		for (j = 0; j < i; j++) {
@@ -2334,9 +2359,19 @@ static void _sde_plane_sspp_atomic_check_mode_changed(struct sde_plane *psde,
 		struct drm_plane_state *state,
 		struct drm_plane_state *old_state)
 {
-	struct sde_plane_state *pstate = to_sde_plane_state(state);
-	struct sde_plane_state *old_pstate = to_sde_plane_state(old_state);
+	struct sde_plane_state *pstate;
+	struct sde_plane_state *old_pstate;
 	struct drm_framebuffer *fb, *old_fb;
+
+	if (!psde || !state)
+		return;
+
+	pstate = to_sde_plane_state(state);
+	if (!old_state) {
+		pstate->dirty |= SDE_PLANE_DIRTY_ALL;
+		return;
+	}
+	old_pstate = to_sde_plane_state(old_state);
 
 	/* no need to check it again */
 	if (pstate->dirty == SDE_PLANE_DIRTY_ALL)
@@ -3530,8 +3565,14 @@ static void _sde_plane_map_prop_to_dirty_bits(void)
 static inline bool _sde_plane_allow_uidle(struct sde_plane *psde,
 	struct sde_rect *src, struct sde_rect *dst)
 {
-	u32 max_downscale = psde->catalog->uidle_cfg.max_dwnscale;
-	u32 downscale = (src->h * 1000)/dst->h;
+	u32 max_downscale;
+	u32 downscale;
+
+	if (!dst || !dst->h)
+		return false;
+
+	max_downscale = psde->catalog->uidle_cfg.max_dwnscale;
+	downscale = (src->h * 1000) / dst->h;
 
 	return (downscale > max_downscale) ? false : true;
 }
@@ -3736,8 +3777,10 @@ static void _sde_plane_update_roi_config(struct drm_plane *plane,
 	 * of a partial update to the active lm origin
 	 */
 	sde_crtc_get_crtc_roi(crtc->state, &crtc_roi);
-	dst.x -= crtc_roi->x;
-	dst.y -= crtc_roi->y;
+	if (crtc_roi) {
+		dst.x -= crtc_roi->x;
+		dst.y -= crtc_roi->y;
+	}
 
 	/* check for UIDLE */
 	if (psde->pipe_hw->ops.setup_uidle[disp_op])
@@ -4114,6 +4157,8 @@ static int sde_plane_sspp_atomic_update(struct drm_plane *plane,
 	mutex_lock(&psde->property_info.property_lock);
 	while ((idx = msm_property_pop_dirty(&psde->property_info,
 				&pstate->property_state)) >= 0) {
+		if (idx >= ARRAY_SIZE(plane_prop_array))
+			continue;
 		dirty_prop_flag = plane_prop_array[idx];
 		pstate->dirty |= dirty_prop_flag;
 	}
@@ -4681,10 +4726,11 @@ static void _sde_plane_setup_capabilities_blob(struct sde_plane *psde,
 
 		sde_kms_info_add_keyint(info, "true_inline_rot_rev",
 				catalog->true_inline_rot_rev);
-		sde_kms_info_add_keyint(info,
-			"true_inline_dwnscale_rt",
-			(int) (psde->pipe_sblk->in_rot_maxdwnscale_rt_num /
-				psde->pipe_sblk->in_rot_maxdwnscale_rt_denom));
+		if (psde->pipe_sblk->in_rot_maxdwnscale_rt_denom)
+			sde_kms_info_add_keyint(info,
+				"true_inline_dwnscale_rt",
+				(int) (psde->pipe_sblk->in_rot_maxdwnscale_rt_num /
+					psde->pipe_sblk->in_rot_maxdwnscale_rt_denom));
 		sde_kms_info_add_keyint(info,
 				"true_inline_dwnscale_rt_numerator",
 				psde->pipe_sblk->in_rot_maxdwnscale_rt_num);
@@ -5335,6 +5381,12 @@ static void _sde_plane_set_excl_rect_v1(struct sde_plane *psde,
 		return;
 	}
 
+	if (excl_rect_v1.x2 < excl_rect_v1.x1 ||
+			excl_rect_v1.y2 < excl_rect_v1.y1) {
+		memset(&pstate->excl_rect, 0, sizeof(pstate->excl_rect));
+		return;
+	}
+
 	/* populate from user space */
 	pstate->excl_rect.x = excl_rect_v1.x1;
 	pstate->excl_rect.y = excl_rect_v1.y1;
@@ -5551,7 +5603,8 @@ static int sde_plane_atomic_set_property(struct drm_plane *plane,
 	}
 
 	SDE_DEBUG_PLANE(psde, "%s[%d] <= 0x%llx ret=%d\n",
-			property->name, property->base.id, val, ret);
+			property ? property->name : "null",
+			property ? property->base.id : 0, val, ret);
 
 	return ret;
 }
