@@ -254,7 +254,7 @@ static void msm_property_install_enum_helper(struct msm_property_info *info,
 
 	++info->install_request;
 
-	if (!name || !values || !num_values ||
+	if (!name || !values || num_values <= 0 ||
 			(property_idx >= info->property_count)) {
 		DRM_ERROR("invalid argument(s), %s\n", name ? name : "null");
 	} else {
@@ -438,10 +438,13 @@ int msm_property_atomic_set(struct msm_property_info *info,
 			(property_idx < info->blob_count)) {
 
 			/* need to clear previous ref */
-			if (property_state->values[property_idx].blob)
+			if (property_state->values[property_idx].blob) {
 				drm_property_blob_put(
 					property_state->values[
 						property_idx].blob);
+				property_state->values[property_idx].blob =
+					NULL;
+			}
 
 			/* DRM lookup also takes a reference */
 			blob = drm_property_lookup_blob(info->dev,
@@ -493,7 +496,7 @@ int msm_property_atomic_get(struct msm_property_info *info,
 
 	property_idx = msm_property_index(info, property);
 	if (!info || (property_idx == -EINVAL) ||
-			!property_state->values || !val) {
+			!property_state || !property_state->values || !val) {
 		DRM_DEBUG("Invalid argument(s)\n");
 	} else {
 		mutex_lock(&info->property_lock);
@@ -675,7 +678,7 @@ int msm_property_set_blob(struct msm_property_info *info,
 					byte_len,
 					blob_data);
 			if (IS_ERR_OR_NULL(blob)) {
-				rc = PTR_ERR(blob);
+				rc = blob ? PTR_ERR(blob) : -ENOMEM;
 				DRM_ERROR("failed to create blob, %d\n", rc);
 				goto exit;
 			}
@@ -723,6 +726,10 @@ int msm_property_set_property(struct msm_property_info *info,
 
 		/* update the new default value for immutables */
 		drm_prop = info->property_array[property_idx];
+		if (!drm_prop) {
+			mutex_unlock(&info->property_lock);
+			return -EINVAL;
+		}
 		if (drm_prop->flags & DRM_MODE_PROP_IMMUTABLE)
 			info->property_data[property_idx].default_value = val;
 
