@@ -8503,7 +8503,7 @@ static int cam_ife_hw_mgr_debug_register(void)
 	dbgfileptr = debugfs_create_dir("camera_ife", NULL);
 	if (IS_ERR_OR_NULL(dbgfileptr)) {
 		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV)
-			CAM_WARN(CAM_ISP, "DebugFS not enabled in kernel!");
+			CAM_DBG(CAM_ISP, "DebugFS not enabled in kernel!");
 		else
 			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
 		goto end;
@@ -8626,7 +8626,7 @@ int cam_ife_hw_mgr_init(struct cam_hw_mgr_intf *hw_mgr_intf, int *iommu_hdl)
 			j++;
 	}
 	if (!j)
-		CAM_ERR(CAM_ISP, "no valid IFE TPG HW");
+		CAM_DBG(CAM_ISP, "no valid IFE TPG HW");
 
 
 	cam_ife_hw_mgr_sort_dev_with_caps(&g_ife_hw_mgr);
