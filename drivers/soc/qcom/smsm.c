@@ -447,19 +447,21 @@ static int smsm_inbound_entry(struct qcom_smsm *smsm,
 		return -EINVAL;
 	}
 
+	entry->domain = irq_domain_add_linear(node, 32, &smsm_irq_ops, entry); /* COS17_R4_SMSM_FIX */
+	if (!entry->domain) {
+		dev_err(smsm->dev, "failed to add irq_domain\n");
+		return -ENOMEM;
+	}
+
 	ret = devm_request_threaded_irq(smsm->dev, irq,
 					NULL, smsm_intr,
 					IRQF_ONESHOT,
 					"smsm", (void *)entry);
 	if (ret) {
+		irq_domain_remove(entry->domain);
+		entry->domain = NULL;
 		dev_err(smsm->dev, "failed to request interrupt\n");
 		return ret;
-	}
-
-	entry->domain = irq_domain_add_linear(node, 32, &smsm_irq_ops, entry);
-	if (!entry->domain) {
-		dev_err(smsm->dev, "failed to add irq_domain\n");
-		return -ENOMEM;
 	}
 
 	return 0;
@@ -555,6 +557,11 @@ static int qcom_smsm_probe(struct platform_device *pdev)
 	of_property_read_u32(pdev->dev.of_node,
 			     "qcom,local-host",
 			     &smsm->local_host);
+	if (smsm->local_host >= smsm->num_entries ||
+	    smsm->local_host >= smsm->num_hosts) {
+		ret = -EINVAL;
+		goto out_put;
+	}
 
 	smsm->mbox_client.dev = &pdev->dev;
 	smsm->mbox_client.knows_txdone = true;
@@ -587,7 +594,11 @@ static int qcom_smsm_probe(struct platform_device *pdev)
 	}
 
 	/* Acquire the list of interrupt mask vectors */
-	size = smsm->num_entries * smsm->num_hosts * sizeof(u32);
+	if (check_mul_overflow((size_t)smsm->num_entries,
+			       (size_t)smsm->num_hosts * sizeof(u32), &size)) {
+		ret = -EINVAL;
+		goto out_put;
+	}
 	ret = qcom_smem_alloc(QCOM_SMEM_HOST_ANY, SMEM_SMSM_CPU_INTR_MASK, size);
 	if (ret < 0 && ret != -EEXIST) {
 		dev_err(&pdev->dev, "unable to allocate smsm interrupt mask\n");
