@@ -133,7 +133,7 @@ static int cam_mem_mgr_create_debug_fs(void)
 	dbgfileptr = debugfs_create_dir("camera_memmgr", NULL); /* COS17_R10_W1A_CAM_MEM_MGR_FIX */
 	if (IS_ERR_OR_NULL(dbgfileptr)) {
 		if (IS_ERR(dbgfileptr) && PTR_ERR(dbgfileptr) == -ENODEV) {
-			CAM_WARN(CAM_MEM, "DebugFS not enabled in kernel!");
+			CAM_DBG(CAM_MEM, "DebugFS not enabled in kernel!");
 		} else {
 			CAM_ERR(CAM_MEM, "DebugFS could not create directory!");
 			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
