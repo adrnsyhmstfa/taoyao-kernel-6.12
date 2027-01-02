@@ -1950,7 +1950,7 @@ static int cam_jpeg_mgr_create_debugfs_entry(void)
 	dbgfileptr = debugfs_create_dir("camera_jpeg", NULL);
 	if (IS_ERR_OR_NULL(dbgfileptr)) {
 		if (PTR_ERR(dbgfileptr) == -ENODEV) {
-			CAM_WARN(CAM_JPEG, "DebugFS not enabled in kernel!");
+			CAM_DBG(CAM_JPEG, "DebugFS not enabled in kernel!");
 		} else {
 			CAM_ERR(CAM_JPEG, "DebugFS could not create directory!");
 			rc = dbgfileptr ? PTR_ERR(dbgfileptr) : -ENOENT;
