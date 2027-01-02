@@ -361,8 +361,10 @@ static int cam_ois_component_bind(struct device *dev,
 	o_ctrl->io_master_info.master_type = CCI_MASTER;
 	o_ctrl->io_master_info.cci_client = kzalloc(
 		sizeof(struct cam_sensor_cci_client), GFP_KERNEL);
-	if (!o_ctrl->io_master_info.cci_client)
+	if (!o_ctrl->io_master_info.cci_client) { /* COS17_CAM_OIS_DEV_ENOMEM_FIX */
+		rc = -ENOMEM;
 		goto free_o_ctrl;
+	}
 
 	soc_private = kzalloc(sizeof(struct cam_ois_soc_private),
 		GFP_KERNEL);
