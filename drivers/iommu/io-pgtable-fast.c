@@ -262,11 +262,15 @@ static int av8l_fast_map(struct io_pgtable_ops *ops, unsigned long iova,
 	struct io_pgtable *iop = iof_pgtable_ops_to_pgtable(ops);
 	av8l_fast_iopte *ptep = iopte_pmd_offset(data->pmds, data->base, iova);
 	unsigned long i, nptes = size >> AV8L_FAST_PAGE_SHIFT;
+	unsigned long aligned_iova = round_down(iova, SZ_4K);
 	av8l_fast_iopte pte;
 
-	if (IS_ERR(ptep)) {
-		pr_err("Invalid iova : 0x%lx, as it is less than base : 0x%llx\n",
-				iova, data->base);
+	if (IS_ERR(ptep) || iova > data->end || /* COS17_R5_IO_PGTABLE_FAST_FIX */
+	    (nptes &&
+	     ((u64)(nptes - 1) << AV8L_FAST_PAGE_SHIFT) >
+	     data->end - aligned_iova)) {
+		pr_err("Invalid iova: 0x%lx size: 0x%zx range: [0x%llx, 0x%llx]\n",
+		       iova, size, data->base, data->end);
 		return -EINVAL;
 	}
 
@@ -326,9 +330,12 @@ __av8l_fast_unmap(struct io_pgtable_ops *ops, unsigned long iova,
 	ptep = iopte_pmd_offset(data->pmds, data->base, iova);
 	nptes = size >> AV8L_FAST_PAGE_SHIFT;
 
-	if (IS_ERR(ptep)) {
-		pr_err("Invalid iova : 0x%lx, as it is less than base : 0x%llx\n",
-				iova, data->base);
+	if (IS_ERR(ptep) || iova > data->end ||
+	    (nptes &&
+	     ((u64)(nptes - 1) << AV8L_FAST_PAGE_SHIFT) >
+	     data->end - round_down(iova, SZ_4K))) {
+		pr_err("Invalid iova: 0x%lx size: 0x%zx range: [0x%llx, 0x%llx]\n",
+		       iova, size, data->base, data->end);
 		return 0;
 	}
 
@@ -448,9 +455,9 @@ static bool av8l_fast_iova_coherent(struct io_pgtable_ops *ops,
 	struct av8l_fast_io_pgtable *data = iof_pgtable_ops_to_data(ops);
 	av8l_fast_iopte *ptep = iopte_pmd_offset(data->pmds, data->base, iova);
 
-	if (IS_ERR(ptep)) {
-		pr_err("Invalid iova : 0x%lx, as it is less than base : 0x%llx\n",
-				iova, data->base);
+	if (IS_ERR(ptep) || iova > data->end) {
+		pr_err("Invalid iova: 0x%lx range: [0x%llx, 0x%llx]\n",
+		       iova, data->base, data->end);
 		return false;
 	}
 
@@ -526,6 +533,9 @@ av8l_fast_prepopulate_pgtables(struct av8l_fast_io_pgtable *data,
 	int pmd_pg_index;
 	dma_addr_t base = pgtbl_info->iova_base;
 	dma_addr_t end = pgtbl_info->iova_end;
+
+	if (base >= end || end > (SZ_1G * 4ULL))
+		return -EINVAL;
 
 	pages = kmalloc(sizeof(*pages) * NUM_PGTBL_PAGES, __GFP_NOWARN |
 							__GFP_NORETRY);
