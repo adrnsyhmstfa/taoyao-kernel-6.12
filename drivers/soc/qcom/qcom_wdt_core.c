@@ -568,8 +568,11 @@ static __ref int qcom_wdt_kthread(void *arg)
 	while (!kthread_should_stop()) {
 		do {
 			ret = wait_event_interruptible(wdog_dd->pet_complete,
-						wdog_dd->timer_expired);
+						wdog_dd->timer_expired ||
+						kthread_should_stop());
 		} while (ret != 0);
+		if (kthread_should_stop())
+			break;
 
 		wdog_dd->thread_start = sched_clock();
 		for_each_cpu(cpu, cpu_present_mask)
@@ -580,8 +583,11 @@ static __ref int qcom_wdt_kthread(void *arg)
 
 		do {
 			ret = wait_event_interruptible(wdog_dd->pet_complete,
-						wdog_dd->user_pet_complete);
+						wdog_dd->user_pet_complete ||
+						kthread_should_stop());
 		} while (ret != 0);
+		if (kthread_should_stop())
+			break;
 
 		wdog_dd->timer_expired = false;
 		wdog_dd->user_pet_complete = !wdog_dd->user_pet_enabled;
@@ -864,7 +870,8 @@ static void qcom_wdt_dt_to_pdata(struct platform_device *pdev,
 				struct msm_watchdog_data *pdata)
 {
 	pdata->bark_irq = platform_get_irq(pdev, 0);
-	pdata->irq_ppi = irq_is_percpu(pdata->bark_irq);
+	pdata->irq_ppi = (pdata->bark_irq >= 0) ?
+			 irq_is_percpu(pdata->bark_irq) : false;
 	pdata->bark_time = QCOM_WATCHDOG_BARK_TIME;
 	pdata->pet_time = QCOM_WATCHDOG_PET_TIME;
 	pdata->do_ipi_ping = QCOM_WATCHDOG_IPI_PING;
@@ -908,6 +915,9 @@ int qcom_wdt_register(struct platform_device *pdev,
 	}
 	ret = qcom_wdt_init(wdog_dd, pdev);
 	if (ret) {
+		wdog_dd->timer_expired = true;
+		wdog_dd->user_pet_complete = true;
+		wake_up(&wdog_dd->pet_complete);
 		kthread_stop(wdog_dd->watchdog_task);
 		goto err;
 	}
@@ -922,6 +932,7 @@ int qcom_wdt_register(struct platform_device *pdev,
 
 	return 0;
 err:
+	wdog_data = NULL;
 	return ret;
 }
 EXPORT_SYMBOL(qcom_wdt_register);
