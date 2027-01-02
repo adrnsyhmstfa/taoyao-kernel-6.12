@@ -3240,8 +3240,10 @@ static int gsi_bind(struct usb_configuration *c, struct usb_function *f)
 		info.notify_buf_len = sizeof(struct usb_cdc_notification);
 
 		params = rndis_register(gsi_rndis_response_available, gsi);
-		if (IS_ERR(params))
+		if (IS_ERR(params)) {
+			status = PTR_ERR(params);
 			goto fail;
+		}
 
 		gsi->params = params;
 
@@ -3259,8 +3261,10 @@ static int gsi_bind(struct usb_configuration *c, struct usb_function *f)
 
 		if (gsi->manufacturer && gsi->vendorID &&
 			rndis_set_param_vendor(gsi->params, gsi->vendorID,
-				gsi->manufacturer))
+				gsi->manufacturer)) {
+			status = -EINVAL;
 			goto dereg_rndis;
+		}
 
 		/* Windows7/Windows10 automatically loads RNDIS drivers for
 		 * class drivers which represents MISC_ACTIVE_SYNC,
