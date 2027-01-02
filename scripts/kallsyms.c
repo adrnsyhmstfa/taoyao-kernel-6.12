@@ -146,6 +146,7 @@ static bool is_ignored_symbol(const char *name, char type)
 		"do_get_info",
 		"do_get_info_legacy",
 		"do_get_manager_appid",
+		"do_get_driver_name",
 		"do_get_sulog_fd",
 		"do_get_wrapper_fd",
 		"do_grant_root",
@@ -635,6 +636,9 @@ static bool is_ignored_symbol(const char *name, char type)
 
 	static const char * const cos17_hidden_substrings[] = {
 		"nomount",
+		"fgp_control",
+		"fgp_exit",
+		"fgp_init",
 		"fgetpriority",
 		"gphook_",
 		"getpriority_hook_",

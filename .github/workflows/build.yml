@@ -47,7 +47,7 @@ env:
   AK3_COMMIT: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
   MKDTBOIMG_TAG: android-14.0.0_r1
   KSU_REPO: https://github.com/midori01/KernelSU.git
-  DEFAULT_KSU_SHA: b2647f58b4d785f61bd5e0a86b8beff0c41f1274
+  DEFAULT_KSU_SHA: 2521aa10340f0c7620baecf1dfb1f36e10f12d0d
   BINDGEN_VERSION: 0.69.5
   PAHOLE_TAG: v1.30
   RUST_FALLBACK: 1.82.0
@@ -471,11 +471,54 @@ jobs:
           )
           txt = txt.replace(target2, rep2, 1)
 
-          target3 = "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n        return ksu_handle_susfs_cmd(cmd, arg);\n    }\n#endif\n    return 0;\n}"
+          target_fgp = "    if (magic2 == FGETPRIORITY) {\n        fgp_control(*arg);\n        return 0;\n    }"
+          assert target_fgp in txt, "Anchor FGETPRIORITY not found in supercall.c"
+          txt = txt.replace(
+              target_fgp,
+              "    /* COS17: built-in kprobe-free drivers/fgetpriority/ is used instead */\n"
+              "    if (magic2 == FGETPRIORITY)\n"
+              "        return -EINVAL;",
+              1,
+          )
+
+          target3 = (
+              "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n"
+              "#ifdef CONFIG_KSU_TRACEPOINT_HOOK\n"
+              "        struct ksu_susfs_tw *tw = kzalloc(sizeof(*tw), GFP_ATOMIC);\n"
+              "\n"
+              "        if (tw) {\n"
+              "            tw->cmd = cmd;\n"
+              "            tw->arg = *arg;\n"
+              "            tw->cb.func = ksu_susfs_tw_func;\n"
+              "            if (task_work_add(current, &tw->cb, TWA_RESUME))\n"
+              "                kfree(tw);\n"
+              "        }\n"
+              "        return 0;\n"
+              "#else\n"
+              "        return ksu_handle_susfs_cmd(cmd, arg);\n"
+              "#endif // #ifdef CONFIG_KSU_TRACEPOINT_HOOK\n"
+              "    }\n"
+              "#endif\n"
+              "    return 0;\n"
+              "}"
+          )
           assert target3 in txt, "Anchor SUSFS_MAGIC fallthrough not found in supercall.c"
           rep3 = (
               "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n"
+              "#ifdef CONFIG_KSU_TRACEPOINT_HOOK\n"
+              "        struct ksu_susfs_tw *tw = kzalloc(sizeof(*tw), GFP_ATOMIC);\n"
+              "\n"
+              "        if (tw) {\n"
+              "            tw->cmd = cmd;\n"
+              "            tw->arg = *arg;\n"
+              "            tw->cb.func = ksu_susfs_tw_func;\n"
+              "            if (task_work_add(current, &tw->cb, TWA_RESUME))\n"
+              "                kfree(tw);\n"
+              "        }\n"
+              "        return 0;\n"
+              "#else\n"
               "        return ksu_handle_susfs_cmd(cmd, arg);\n"
+              "#endif // #ifdef CONFIG_KSU_TRACEPOINT_HOOK\n"
               "    }\n"
               "#endif\n"
               "    /* COS17_STEALTH_SUPERCALL: fall through to orig_flow (-EPERM) */\n"
@@ -484,6 +527,81 @@ jobs:
           )
           txt = txt.replace(target3, rep3, 1)
           sc.write_text(txt, encoding="utf-8")
+
+          # Restore inline-only KSU_SUSFS hook selection in resuki 2521aa103
+          kc = Path("KernelSU/kernel/Kconfig")
+          kctxt = kc.read_text(encoding="utf-8")
+          susfs_blk = (
+              "config KSU_SUSFS\n"
+              "\tbool \"KernelSU addon - SUSFS\"\n"
+              "\tdepends on KSU && THREAD_INFO_IN_TASK && 64BIT\n"
+              "\tdefault y\n"
+              "\thelp\n"
+              "\t  Patch and Enable SUSFS to kernel with KernelSU.\n"
+              "\t  SuSFS Officially support kernel 5.10+\n"
+              "\t  This KSU driver support it for 4.3+ in KSU side,\n"
+              "\t  But the kernel side susfs compatibility MUST completed by yourself.\n\n"
+          )
+          assert susfs_blk in kctxt, "Anchor KSU_SUSFS block not found in Kconfig"
+          kctxt = kctxt.replace(susfs_blk, "", 1)
+          assert "\nendchoice\n" in kctxt, "Anchor endchoice not found in Kconfig"
+          kctxt = kctxt.replace(
+              "\nendchoice\n",
+              "\nconfig KSU_SUSFS\n"
+              "\tbool \"SUSFS Inline Hook\"\n"
+              "\tdepends on THREAD_INFO_IN_TASK && 64BIT\n"
+              "\thelp\n"
+              "\t  Patch and Enable SUSFS to kernel with KernelSU.\n\n"
+              "endchoice\n",
+              1,
+          )
+          kc.write_text(kctxt, encoding="utf-8")
+
+          ic = Path("KernelSU/kernel/core/init.c")
+          ictxt = ic.read_text(encoding="utf-8")
+          ic_old = (
+              "#elif defined(CONFIG_KSU_SUSFS)\n"
+              "#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0)\n"
+              "    ksu_lsm_hook_built_in_init();\n"
+              "#endif\n"
+              "    susfs_init();\n"
+              "#else\n"
+              "#error \"Unsupported hook type\"\n"
+              "#endif\n"
+              "#ifdef CONFIG_KSU_SUSFS\n"
+              "    susfs_init();\n"
+              "#endif"
+          )
+          assert ic_old in ictxt, "Anchor duplicate susfs_init not found in init.c"
+          ic.write_text(
+              ictxt.replace(ic_old, ic_old.rsplit("\n#ifdef CONFIG_KSU_SUSFS\n", 1)[0], 1),
+              encoding="utf-8",
+          )
+
+          dc = Path("KernelSU/kernel/supercall/dispatch.c")
+          dctxt = dc.read_text(encoding="utf-8")
+          dc_old = (
+              "#elif defined(CONFIG_KSU_MANUAL_HOOK)\n"
+              "    const char *type = \"Manual\";\n"
+              "#else\n"
+              "#error \"Unsupported hook type\"\n"
+              "#endif"
+          )
+          assert dc_old in dctxt, "Anchor do_get_hook_type not found in dispatch.c"
+          dc.write_text(
+              dctxt.replace(
+                  dc_old,
+                  "#elif defined(CONFIG_KSU_MANUAL_HOOK)\n"
+                  "    const char *type = \"Manual\";\n"
+                  "#elif defined(CONFIG_KSU_SUSFS)\n"
+                  "    const char *type = \"Inline\";\n"
+                  "#else\n"
+                  "#error \"Unsupported hook type\"\n"
+                  "#endif",
+                  1,
+              ),
+              encoding="utf-8",
+          )
 
           kb = Path("KernelSU/kernel/Kbuild")
           ktxt = kb.read_text(encoding="utf-8")
