@@ -21,16 +21,26 @@
  */
 static void sde_core_irq_callback_handler(void *arg, int irq_idx)
 {
-	struct sde_kms *sde_kms = arg;
-	struct sde_irq *irq_obj = &sde_kms->irq_obj;
+	struct sde_kms *sde_kms = arg; /* COS17_R8_W2A_SDE_CORE_IRQ_FIX */
+	struct sde_irq *irq_obj;
 	struct sde_irq_callback *cb;
 	unsigned long irq_flags;
 	bool cb_tbl_error = false;
 	int enable_counts = 0;
 
+	if (!sde_kms)
+		return;
+	irq_obj = &sde_kms->irq_obj;
+
 	pr_debug("irq_idx=%d\n", irq_idx);
 
 	spin_lock_irqsave(&sde_kms->irq_obj.cb_lock, irq_flags);
+	if (!irq_obj->irq_cb_tbl || !irq_obj->enable_counts ||
+			!irq_obj->irq_counts || irq_idx < 0 ||
+			irq_idx >= irq_obj->total_irqs) {
+		spin_unlock_irqrestore(&sde_kms->irq_obj.cb_lock, irq_flags);
+		return;
+	}
 	if (list_empty(&irq_obj->irq_cb_tbl[irq_idx])) {
 		/* print error outside lock */
 		cb_tbl_error = true;
@@ -237,7 +247,7 @@ int sde_core_irq_disable_nolock(struct sde_kms *sde_kms, int irq_idx)
 
 	SDE_EVT32(irq_idx,
 			atomic_read(&sde_kms->irq_obj.enable_counts[irq_idx]));
-	if (atomic_dec_return(&sde_kms->irq_obj.enable_counts[irq_idx]) == 0 &&
+	if (atomic_dec_if_positive(&sde_kms->irq_obj.enable_counts[irq_idx]) == 0 &&
 		sde_kms->hw_intr->ops.disable_irq_nolock[sde_kms->hw_intr->hw.disp_op]) {
 		ret = sde_kms->hw_intr->ops.disable_irq_nolock[
 			sde_kms->hw_intr->hw.disp_op](sde_kms->hw_intr, irq_idx);
@@ -271,7 +281,7 @@ int sde_core_irq_register_callback(struct sde_kms *sde_kms, int irq_idx,
 {
 	unsigned long irq_flags;
 
-	if (!sde_kms || !sde_kms->irq_obj.irq_cb_tbl) {
+	if (!sde_kms || !sde_kms->hw_intr || !sde_kms->irq_obj.irq_cb_tbl) {
 		SDE_ERROR("invalid params\n");
 		return -EINVAL;
 	}
@@ -306,7 +316,8 @@ int sde_core_irq_unregister_callback(struct sde_kms *sde_kms, int irq_idx,
 {
 	unsigned long irq_flags;
 
-	if (!sde_kms || !sde_kms->irq_obj.irq_cb_tbl) {
+	if (!sde_kms || !sde_kms->hw_intr || !sde_kms->irq_obj.irq_cb_tbl ||
+			!sde_kms->irq_obj.enable_counts) {
 		SDE_ERROR("invalid params\n");
 		return -EINVAL;
 	}
@@ -459,6 +470,9 @@ void sde_core_irq_preinstall(struct sde_kms *sde_kms)
 
 	spin_lock_init(&sde_kms->irq_obj.cb_lock);
 
+	if (!sde_kms->hw_intr)
+		return;
+
 	/* Create irq callbacks for all possible irq_idx */
 	sde_kms->irq_obj.total_irqs = sde_kms->hw_intr->sde_irq_map_size;
 	sde_kms->irq_obj.irq_cb_tbl = kcalloc(sde_kms->irq_obj.total_irqs,
@@ -468,8 +482,16 @@ void sde_core_irq_preinstall(struct sde_kms *sde_kms)
 	sde_kms->irq_obj.irq_counts = kcalloc(sde_kms->irq_obj.total_irqs,
 			sizeof(atomic_t), GFP_KERNEL);
 	if (!sde_kms->irq_obj.irq_cb_tbl || !sde_kms->irq_obj.enable_counts
-			|| !sde_kms->irq_obj.irq_counts)
+			|| !sde_kms->irq_obj.irq_counts) {
+		kfree(sde_kms->irq_obj.irq_cb_tbl);
+		kfree(sde_kms->irq_obj.enable_counts);
+		kfree(sde_kms->irq_obj.irq_counts);
+		sde_kms->irq_obj.irq_cb_tbl = NULL;
+		sde_kms->irq_obj.enable_counts = NULL;
+		sde_kms->irq_obj.irq_counts = NULL;
+		sde_kms->irq_obj.total_irqs = 0;
 		return;
+	}
 
 	for (i = 0; i < sde_kms->irq_obj.total_irqs; i++) {
 		if (sde_kms->irq_obj.irq_cb_tbl)
@@ -504,10 +526,12 @@ void sde_core_irq_uninstall(struct sde_kms *sde_kms)
 		return;
 	}
 
-	for (i = 0; i < sde_kms->irq_obj.total_irqs; i++)
-		if (atomic_read(&sde_kms->irq_obj.enable_counts[i]) ||
-				!list_empty(&sde_kms->irq_obj.irq_cb_tbl[i]))
-			SDE_ERROR("irq_idx=%d still enabled/registered\n", i);
+	if (sde_kms->irq_obj.enable_counts && sde_kms->irq_obj.irq_cb_tbl) {
+		for (i = 0; i < sde_kms->irq_obj.total_irqs; i++)
+			if (atomic_read(&sde_kms->irq_obj.enable_counts[i]) ||
+					!list_empty(&sde_kms->irq_obj.irq_cb_tbl[i]))
+				SDE_ERROR("irq_idx=%d still enabled/registered\n", i);
+	}
 
 	sde_clear_all_irqs(sde_kms);
 	sde_disable_all_irqs(sde_kms);
