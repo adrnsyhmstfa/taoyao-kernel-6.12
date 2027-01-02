@@ -426,7 +426,8 @@ static int _sde_core_perf_activate_llcc(struct sde_kms *kms,
 	u32 scid;
 	int rc = 0;
 
-	if (!kms || !kms->dev || !kms->dev->dev) {
+	if (!kms || !kms->dev || !kms->dev->dev ||
+			type >= SDE_SYS_CACHE_MAX) { /* COS17_R8_W2A_SDE_CORE_PERF_FIX */
 		SDE_ERROR("wrong params won't activate llcc\n");
 		rc = -EINVAL;
 		goto exit;
@@ -464,6 +465,7 @@ static int _sde_core_perf_activate_llcc(struct sde_kms *kms,
 		llcc_slice_deactivate(slice);
 		kms->perf.llcc_active[type] = false;
 	}
+	llcc_slice_putd(slice);
 
 exit:
 	if (rc)
@@ -524,7 +526,7 @@ void sde_core_perf_crtc_update_llcc(struct drm_crtc *crtc)
 	}
 
 	kms = _sde_crtc_get_kms(crtc);
-	if (!kms || !kms->catalog) {
+	if (!kms || !kms->catalog || !kms->perf.catalog) {
 		SDE_ERROR("invalid kms\n");
 		return;
 	}
@@ -801,7 +803,7 @@ void sde_core_perf_crtc_update_uidle(struct drm_crtc *crtc,
 	kms->perf.catalog->uidle_cfg.dirty = !enable;
 
 	/* If perf counters enabled, set them up now */
-	if (kms->catalog->uidle_cfg.debugfs_perf)
+	if (kms->catalog->uidle_cfg.debugfs_perf && kms->hw_uidle)
 		_sde_core_perf_uidle_setup_cntr(kms, enable);
 
 exit:
@@ -868,9 +870,12 @@ static void _sde_core_perf_crtc_update_bus(struct sde_kms *kms,
 		break;
 
 	case RT_RSC_CLIENT:
-		sde_cstate = to_sde_crtc_state(crtc->state);
-		sde_rsc_client_vote(sde_cstate->rsc_client,
-				bus_id, bus_ab_quota, bus_ib_quota);
+		if (crtc->state) {
+			sde_cstate = to_sde_crtc_state(crtc->state);
+			if (sde_cstate->rsc_client)
+				sde_rsc_client_vote(sde_cstate->rsc_client,
+						bus_id, bus_ab_quota, bus_ib_quota);
+		}
 		SDE_DEBUG("client:%s bus_id=%d ab=%llu ib=%llu\n", "rt_rsc",
 				bus_id, bus_ab_quota, bus_ib_quota);
 		break;
@@ -889,8 +894,8 @@ static void _sde_core_perf_crtc_update_bus(struct sde_kms *kms,
 			break;
 
 		case APPS_RSC_MODE:
-			sde_cstate = to_sde_crtc_state(crtc->state);
-			if (sde_cstate->rsc_client) {
+			sde_cstate = crtc->state ? to_sde_crtc_state(crtc->state) : NULL;
+			if (sde_cstate && sde_cstate->rsc_client) {
 				sde_rsc_client_vote(sde_cstate->rsc_client,
 								bus_id, 0, 0);
 				kms->perf.bw_vote_mode_updated = false;
@@ -1022,7 +1027,12 @@ static u64 _sde_core_perf_get_core_clk_rate(struct sde_kms *kms)
 
 			clk_rate = max(tmp_rate, clk_rate);
 
-			clk_rate = clk_round_rate(kms->perf.core_clk, clk_rate);
+			{
+				long rounded = clk_round_rate(kms->perf.core_clk, clk_rate);
+
+				if (rounded >= 0)
+					clk_rate = (u64)rounded;
+			}
 		}
 	}
 
@@ -1277,7 +1287,7 @@ static ssize_t _sde_core_perf_threshold_high_read(struct file *file,
 	int len = 0;
 	char buf[20] = {'\0'};
 
-	if (!perf)
+	if (!perf || !perf->catalog)
 		return -ENODEV;
 
 	if (*ppos)
