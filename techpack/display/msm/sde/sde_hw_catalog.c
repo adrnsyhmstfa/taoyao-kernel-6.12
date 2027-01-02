@@ -1208,7 +1208,7 @@ static int _parse_dt_u32_handler(struct device_node *np,
 {
 	int rc = -EINVAL;
 
-	if (len > MAX_SDE_HW_BLK) {
+	if (len < 0 || len > MAX_SDE_HW_BLK) { /* COS17_R8_W2A_SDE_HW_CATALOG_FIX */
 		SDE_ERROR(
 			"prop: %s tries out of bound access for u32 array read len: %d\n",
 				prop_name, len);
@@ -1429,9 +1429,10 @@ static int _read_dt_entry(struct device_node *np,
 					sde_prop[i].prop_name);
 				prop_exists[i] = false;
 				goto end;
+			} else if (rc) {
+				prop_exists[i] = false;
+				prop_count[i] = 0;
 			} else {
-				if (rc)
-					prop_exists[i] = false;
 				/* only for debug purpose */
 				SDE_DEBUG(
 					"prop id:%d prop name:%s prop type:%d",
@@ -1454,9 +1455,10 @@ static int _read_dt_entry(struct device_node *np,
 					sde_prop[i].prop_name);
 				prop_exists[i] = false;
 				goto end;
+			} else if (rc) {
+				prop_exists[i] = false;
+				prop_count[i] = 0;
 			} else {
-				if (rc)
-					prop_exists[i] = false;
 				SDE_DEBUG(
 					"prop id:%d prop name:%s prop type:%d",
 					i, sde_prop[i].prop_name,
@@ -2460,6 +2462,9 @@ u32 sde_hw_mixer_set_preference(struct sde_mdss_cfg *sde_cfg, u32 num_lm,
 {
 	u32 i, cnt = 0, sec_cnt = 0, lm_mask = 0;
 
+	if (!sde_cfg)
+		return 0;
+
 	if (disp_type == SDE_CONNECTOR_PRIMARY) {
 		for (i = 0; i < sde_cfg->mixer_count; i++) {
 			/* Check if lm was previously set for secondary */
@@ -2487,8 +2492,9 @@ u32 sde_hw_mixer_set_preference(struct sde_mdss_cfg *sde_cfg, u32 num_lm,
 			 * preference must be set with an lm pair
 			 */
 			if (cnt == num_lm && sec_cnt > 1 &&
+					(i + 1 >= sde_cfg->mixer_count ||
 					!test_bit(sde_cfg->mixer[i+1].id,
-					&sde_cfg->mixer[i].lm_pair_mask))
+					&sde_cfg->mixer[i].lm_pair_mask)))
 				continue;
 
 			/* After primary pref is set, now re apply secondary */
@@ -2508,8 +2514,9 @@ u32 sde_hw_mixer_set_preference(struct sde_mdss_cfg *sde_cfg, u32 num_lm,
 			 * preference must be set with an lm pair
 			 */
 			if (cnt == 0 && num_lm > 1 &&
+					(i + 1 >= sde_cfg->mixer_count ||
 					!test_bit(sde_cfg->mixer[i+1].id,
-					&sde_cfg->mixer[i].lm_pair_mask))
+					&sde_cfg->mixer[i].lm_pair_mask)))
 				continue;
 
 			if (cnt < num_lm && !(sde_cfg->mixer[i].features &
@@ -2560,6 +2567,7 @@ static int sde_mixer_parse_dt(struct device_node *np, struct sde_mdss_cfg *sde_c
 		blocks_props = sde_get_dt_props(snp, MIXER_PROP_MAX,
 				mixer_blocks_prop,
 				ARRAY_SIZE(mixer_blocks_prop), NULL);
+		of_node_put(snp);
 		if (IS_ERR(blocks_props)) {
 			rc = PTR_ERR(blocks_props);
 			goto put_props;
@@ -2805,8 +2813,13 @@ static int sde_intf_parse_dt(struct device_node *np,
 		if (test_bit(SDE_MDP_HW_FLUSH_SYNC, &sde_cfg->mdp[0].features))
 			intf->hw_flush_sync_val = DEFAULT_HW_FLUSH_SYNC_VAL;
 
-		of_property_read_string_index(np,
-				intf_prop[INTF_TYPE].prop_name, i, &type);
+		type = NULL;
+		if (of_property_read_string_index(np,
+				intf_prop[INTF_TYPE].prop_name, i, &type) || !type) {
+			intf->type = INTF_NONE;
+			none_count++;
+			continue;
+		}
 		if (!strcmp(type, "dsi")) {
 			intf->type = INTF_DSI;
 			intf->controller_id = dsi_count;
@@ -3652,6 +3665,7 @@ static int _sde_dspp_sblks_parse_dt(struct device_node *np,
 	props = sde_get_dt_props(snp, DSPP_BLOCKS_PROP_MAX,
 			dspp_blocks_prop, ARRAY_SIZE(dspp_blocks_prop),
 			NULL);
+	of_node_put(snp);
 	if (IS_ERR(props))
 		return PTR_ERR(props);
 
@@ -4029,7 +4043,7 @@ static int sde_dsc_parse_dt(struct device_node *np,
 
 		dsc_pair_mask = PROP_VALUE_ACCESS(prop_value,
 				DSC_PAIR_MASK, i);
-		if (dsc_pair_mask)
+		if (dsc_pair_mask && dsc_pair_mask < DSC_MAX)
 			set_bit(dsc_pair_mask, dsc->dsc_pair_mask);
 
 		if (dsc_rev == SDE_DSC_HW_REV_1_2) {
@@ -4567,13 +4581,14 @@ static int _sde_vbif_populate(struct sde_mdss_cfg *sde_cfg,
 	if (vbif->memtype_count > MAX_XIN_COUNT) {
 		vbif->memtype_count = 0;
 		SDE_ERROR("too many memtype defs, ignoring entries\n");
+	} else {
+		for (j = 0, k = 0; j < prop_count[VBIF_MEMTYPE_0]; j++)
+			vbif->memtype[k++] = PROP_VALUE_ACCESS(
+					prop_value, VBIF_MEMTYPE_0, j);
+		for (j = 0; j < prop_count[VBIF_MEMTYPE_1]; j++)
+			vbif->memtype[k++] = PROP_VALUE_ACCESS(
+					prop_value, VBIF_MEMTYPE_1, j);
 	}
-	for (j = 0, k = 0; j < prop_count[VBIF_MEMTYPE_0]; j++)
-		vbif->memtype[k++] = PROP_VALUE_ACCESS(
-				prop_value, VBIF_MEMTYPE_0, j);
-	for (j = 0; j < prop_count[VBIF_MEMTYPE_1]; j++)
-		vbif->memtype[k++] = PROP_VALUE_ACCESS(
-				prop_value, VBIF_MEMTYPE_1, j);
 	if (test_bit(SDE_FEATURE_VBIF_DISABLE_SHAREABLE, sde_cfg->features))
 		set_bit(SDE_VBIF_DISABLE_SHAREABLE, &vbif->features);
 
@@ -4940,8 +4955,9 @@ static void _sde_top_parse_dt_helper(struct sde_mdss_cfg *cfg,
 	cfg->soccp_ph = PROP_VALUE_ACCESS(props->values, SOCCP_PH, 0);
 	cfg->mdp[0].has_soccp = (cfg->soccp_ph != 0);
 
-	if (props->exists[SEC_SID_MASK]) {
-		cfg->sec_sid_mask_count = props->counts[SEC_SID_MASK];
+	if (props->exists[SEC_SID_MASK] && props->counts[SEC_SID_MASK] > 0) {
+		cfg->sec_sid_mask_count = min_t(u32, props->counts[SEC_SID_MASK],
+				ARRAY_SIZE(cfg->sec_sid_mask));
 		for (i = 0; i < cfg->sec_sid_mask_count; i++)
 			cfg->sec_sid_mask[i] = PROP_VALUE_ACCESS(props->values,
 					SEC_SID_MASK, i);
@@ -5220,8 +5236,9 @@ static int _sde_qos_parse_dt_cfg(struct sde_mdss_cfg *cfg, int *prop_count,
 	int i, j;
 	u32 qos_count = 1;
 
-	if (prop_exists[QOS_REFRESH_RATES]) {
-		qos_count = prop_count[QOS_REFRESH_RATES];
+	if (prop_exists[QOS_REFRESH_RATES] && prop_count[QOS_REFRESH_RATES] > 0) {
+		qos_count = min_t(u32, prop_count[QOS_REFRESH_RATES],
+				MAX_SDE_HW_BLK);
 		cfg->perf.qos_refresh_rate = kvcalloc(qos_count,
 			sizeof(u32), GFP_KERNEL);
 		if (!cfg->perf.qos_refresh_rate)
