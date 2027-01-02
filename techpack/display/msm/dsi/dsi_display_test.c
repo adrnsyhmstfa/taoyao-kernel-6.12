@@ -17,7 +17,7 @@ static void dsi_display_test_work(struct work_struct *work)
 {
 	struct dsi_display_test *test;
 	struct dsi_display *display;
-	struct dsi_display_mode *modes;
+	struct dsi_display_mode *modes = NULL; /* COS17_R8_W1B_DSI_DISPLAY_TEST_FIX */
 	u32 count = 0;
 	int rc = 0;
 
@@ -25,15 +25,15 @@ static void dsi_display_test_work(struct work_struct *work)
 
 	display = test->display;
 	rc = dsi_display_get_mode_count(display, &count);
-	if (rc) {
-		DSI_ERR("failed to get modes count, rc=%d\n", rc);
+	if (rc || !count) {
+		DSI_ERR("failed to get modes count, rc=%d count=%u\n", rc, count);
 		goto test_fail;
 	}
 
 	rc = dsi_display_get_modes(display, &modes);
-	if (rc) {
+	if (rc || !modes) {
 		DSI_ERR("failed to get modes, rc=%d\n", rc);
-		goto test_fail_free_modes;
+		goto test_fail;
 	}
 
 	dsi_display_test_dump_modes(modes, count);
@@ -41,13 +41,13 @@ static void dsi_display_test_work(struct work_struct *work)
 	rc = dsi_display_set_mode(display, &modes[0], 0x0);
 	if (rc) {
 		DSI_ERR("failed to set mode, rc=%d\n", rc);
-		goto test_fail_free_modes;
+		goto test_fail;
 	}
 
 	rc = dsi_display_prepare(display);
 	if (rc) {
 		DSI_ERR("failed to prepare display, rc=%d\n", rc);
-		goto test_fail_free_modes;
+		goto test_fail;
 	}
 
 	rc = dsi_display_enable(display);
@@ -58,13 +58,9 @@ static void dsi_display_test_work(struct work_struct *work)
 	return;
 
 test_fail_unprep_disp:
-	if (rc) {
+	rc = dsi_display_unprepare(display);
+	if (rc)
 		DSI_ERR("failed to unprep display, rc=%d\n", rc);
-		goto test_fail_free_modes;
-	}
-
-test_fail_free_modes:
-	kfree(modes);
 test_fail:
 	return;
 }
@@ -78,7 +74,6 @@ int dsi_display_test_init(struct dsi_display *display)
 	if (done)
 		return rc;
 
-	done = 1;
 	if (!display) {
 		DSI_ERR("Invalid params\n");
 		return -EINVAL;
@@ -88,9 +83,11 @@ int dsi_display_test_init(struct dsi_display *display)
 	if (!test)
 		return -ENOMEM;
 
+	done = 1;
 	test->display = display;
 	INIT_WORK(&test->test_work, dsi_display_test_work);
 
 	dsi_display_test_work(&test->test_work);
+	kfree(test);
 	return rc;
 }
