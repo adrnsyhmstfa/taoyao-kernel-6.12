@@ -665,9 +665,11 @@ bool sde_encoder_is_psr_supported(struct drm_encoder *drm_enc)
 void sde_encoder_helper_report_irq_timeout(struct sde_encoder_phys *phys_enc,
 		enum sde_intr_idx intr_idx)
 {
+	if (!phys_enc)
+		return;
 	SDE_EVT32(DRMID(phys_enc->parent),
 			phys_enc->intf_idx - INTF_0,
-			phys_enc->hw_pp->idx - PINGPONG_0,
+			phys_enc->hw_pp ? phys_enc->hw_pp->idx - PINGPONG_0 : -1,
 			intr_idx);
 	SDE_ERROR_PHYS(phys_enc, "irq %d timeout\n", intr_idx);
 
@@ -775,7 +777,7 @@ int sde_encoder_helper_wait_for_irq(struct sde_encoder_phys *phys_enc,
 	SDE_DEBUG_PHYS(phys_enc, "pending_cnt %d\n",
 			atomic_read(wait_info->atomic_cnt));
 	SDE_EVT32_VERBOSE(DRMID(phys_enc->parent), intr_idx, irq->hw_idx,
-		irq->irq_idx, phys_enc->hw_pp->idx - PINGPONG_0,
+		irq->irq_idx, phys_enc->hw_pp ? phys_enc->hw_pp->idx - PINGPONG_0 : -1,
 		atomic_read(wait_info->atomic_cnt), SDE_EVTLOG_FUNC_ENTRY);
 
 	/*
@@ -1131,7 +1133,8 @@ void sde_encoder_helper_split_config(
 	struct msm_display_info *disp_info;
 	enum msm_disp_op disp_op;
 
-	if (!phys_enc || !phys_enc->hw_mdptop || !phys_enc->parent) {
+	if (!phys_enc || !phys_enc->hw_mdptop || !phys_enc->parent ||
+			!phys_enc->hw_intf) {
 		SDE_ERROR("invalid arg(s), encoder %d\n", !phys_enc);
 		return;
 	}
@@ -1671,7 +1674,7 @@ static void _sde_encoder_get_connector_roi(
 	struct drm_connector *drm_conn;
 	struct sde_connector_state *c_state;
 
-	if (!sde_enc || !merged_conn_roi)
+	if (!sde_enc || !merged_conn_roi || !sde_enc->phys_encs[0])
 		return;
 
 	drm_conn = sde_enc->phys_encs[0]->connector;
@@ -1688,7 +1691,7 @@ static int _sde_encoder_update_roi(struct drm_encoder *drm_enc)
 	struct sde_encoder_virt *sde_enc;
 	struct drm_connector *drm_conn;
 	struct drm_display_mode *adj_mode;
-	struct sde_rect roi;
+	struct sde_rect roi = { 0 };
 
 	if (!drm_enc) {
 		SDE_ERROR("invalid encoder parameter\n");
@@ -1821,8 +1824,13 @@ void sde_encoder_helper_vsync_config(struct sde_encoder_phys *phys_enc, u32 vsyn
 	struct sde_hw_mdp *hw_mdptop;
 	struct sde_encoder_virt *sde_enc;
 	int i;
-	enum msm_disp_op disp_op = sde_encoder_get_disp_op(phys_enc->parent);
+	enum msm_disp_op disp_op;
 
+	if (!phys_enc || !phys_enc->parent) {
+		SDE_ERROR("invalid phys_enc\n");
+		return;
+	}
+	disp_op = sde_encoder_get_disp_op(phys_enc->parent);
 	sde_enc = to_sde_encoder_virt(phys_enc->parent);
 
 	if (!sde_enc) {
@@ -1952,6 +1960,8 @@ static int _sde_encoder_rsc_client_update_vsync_wait(
 	struct drm_crtc *crtc;
 
 	crtc = sde_enc->crtc;
+	if (!crtc)
+		return -EINVAL;
 
 	if (wait_vblank_crtc_id)
 		wait_refcount =
@@ -2089,7 +2099,7 @@ static int _sde_encoder_update_rsc_client(
 
 	crtc = sde_enc->crtc;
 
-	if (!sde_enc->crtc) {
+	if (!sde_enc->crtc || !sde_enc->crtc->state) {
 		SDE_ERROR("invalid crtc parameter\n");
 		return -EINVAL;
 	}
@@ -3093,6 +3103,8 @@ void sde_encoder_rc_restart_delayed(struct sde_encoder_virt *sde_enc,
 	}
 
 	priv = drm_enc->dev->dev_private;
+	if (!sde_enc->crtc || sde_enc->crtc->index >= ARRAY_SIZE(priv->disp_thread))
+		return;
 	disp_thread = &priv->disp_thread[sde_enc->crtc->index];
 
 	kthread_mod_delayed_work(
@@ -4477,7 +4489,7 @@ static void sde_encoder_virt_enable(struct drm_encoder *drm_enc)
 	struct msm_display_mode *msm_mode;
 	enum msm_disp_op disp_op;
 
-	if (!drm_enc || !drm_enc->crtc) {
+	if (!drm_enc || !drm_enc->crtc || !drm_enc->crtc->state) {
 		SDE_ERROR("invalid encoder\n");
 		return;
 	}
@@ -4964,7 +4976,7 @@ static void sde_encoder_perf_uidle_status(struct sde_kms *sde_kms,
 	struct sde_uidle_cntr cntr;
 	struct sde_uidle_status status;
 
-	if (!sde_kms || !crtc || !sde_kms->hw_uidle) {
+	if (!sde_kms || !sde_kms->catalog || !crtc || !sde_kms->hw_uidle) {
 		pr_err("invalid params %d %d\n",
 			!sde_kms, !crtc);
 		return;
@@ -5109,9 +5121,10 @@ static void sde_encoder_empulse_callback(struct drm_encoder *drm_enc,
 static void sde_encoder_underrun_callback(struct drm_encoder *drm_enc,
 		struct sde_encoder_phys *phy_enc)
 {
-	struct sde_encoder_virt *sde_enc = to_sde_encoder_virt(drm_enc);
-	if (!phy_enc)
+	struct sde_encoder_virt *sde_enc;
+	if (!drm_enc || !phy_enc)
 		return;
+	sde_enc = to_sde_encoder_virt(drm_enc);
 
 	SDE_ATRACE_BEGIN("encoder_underrun_callback");
 	atomic_inc(&phy_enc->underrun_cnt);
@@ -5124,7 +5137,7 @@ static void sde_encoder_underrun_callback(struct drm_encoder *drm_enc,
 	trace_sde_encoder_underrun(DRMID(drm_enc),
 		atomic_read(&phy_enc->underrun_cnt));
 
-	if (phy_enc->sde_kms &&
+	if (phy_enc->sde_kms && phy_enc->sde_kms->catalog &&
 			phy_enc->sde_kms->catalog->uidle_cfg.debugfs_perf)
 		sde_encoder_perf_uidle_status(phy_enc->sde_kms, sde_enc->crtc);
 
@@ -5309,7 +5322,7 @@ static void sde_encoder_frame_done_callback(
 
 		/* One of the physical encoders has become idle */
 		for (i = 0; i < sde_enc->num_phys_encs; i++) {
-			if (sde_enc->phys_encs[i] == ready_phys) {
+			if (ready_phys && sde_enc->phys_encs[i] == ready_phys) {
 				SDE_EVT32_VERBOSE(DRMID(drm_enc), i,
 				     atomic_read(&sde_enc->frame_done_cnt[i]));
 				if (!atomic_add_unless(
@@ -5718,8 +5731,8 @@ static inline void _sde_encoder_trigger_start(struct sde_encoder_phys *phys)
 	if (phys->split_role == ENC_ROLE_SKIP) {
 		SDE_DEBUG_ENC(sde_enc,
 				"skip start pp%d ctl%d\n",
-				phys->hw_pp->idx - PINGPONG_0,
-				ctl->idx - CTL_0);
+				phys->hw_pp ? phys->hw_pp->idx - PINGPONG_0 : -1,
+				ctl ? ctl->idx - CTL_0 : -1);
 		return;
 	}
 
@@ -6067,6 +6080,9 @@ static void _sde_encoder_ppsplit_swap_intf_for_right_only_update(
 	 */
 	is_right_only = !test_bit(0, affected_displays) &&
 			test_bit(1, affected_displays);
+
+	if (!sde_enc->phys_encs[0] || !sde_enc->phys_encs[1])
+		return;
 
 	if (is_right_only && !sde_enc->intfs_swapped) {
 		/* right-only update swap interfaces */
@@ -8787,6 +8803,12 @@ static int sde_encoder_setup_display(struct sde_encoder_virt *sde_enc,
 	sde_enc->ctl_done_supported = test_bit(SDE_FEATURE_CTL_DONE,
 						sde_kms->catalog->features);
 
+	if (disp_info->num_of_h_tiles > ARRAY_SIZE(disp_info->h_tile_instance)) {
+		SDE_ERROR_ENC(sde_enc, "invalid num_of_h_tiles %u\n",
+				disp_info->num_of_h_tiles);
+		return -EINVAL;
+	}
+
 	mutex_lock(&sde_enc->enc_lock);
 	for (i = 0; i < disp_info->num_of_h_tiles && !ret; i++) {
 		/*
@@ -9125,8 +9147,31 @@ struct drm_encoder *sde_encoder_init_with_ops(struct drm_device *dev,
 
 fail:
 	SDE_ERROR("failed to create encoder\n");
-	if (drm_enc)
+	if (drm_enc) {
 		sde_encoder_destroy(drm_enc);
+	} else if (sde_enc) {
+		unsigned int n = min_t(unsigned int, sde_enc->num_phys_encs,
+				ARRAY_SIZE(sde_enc->phys_encs));
+
+		for (i = 0; i < n; i++) {
+			if (sde_enc->phys_vid_encs[i]) {
+				if (sde_enc->phys_encs[i] == sde_enc->phys_vid_encs[i])
+					sde_enc->phys_encs[i] = NULL;
+				if (sde_enc->phys_vid_encs[i]->ops.destroy)
+					sde_enc->phys_vid_encs[i]->ops.destroy(sde_enc->phys_vid_encs[i]);
+			}
+			if (sde_enc->phys_cmd_encs[i]) {
+				if (sde_enc->phys_encs[i] == sde_enc->phys_cmd_encs[i])
+					sde_enc->phys_encs[i] = NULL;
+				if (sde_enc->phys_cmd_encs[i]->ops.destroy)
+					sde_enc->phys_cmd_encs[i]->ops.destroy(sde_enc->phys_cmd_encs[i]);
+			}
+			if (sde_enc->phys_encs[i] && sde_enc->phys_encs[i]->ops.destroy)
+				sde_enc->phys_encs[i]->ops.destroy(sde_enc->phys_encs[i]);
+		}
+		mutex_destroy(&sde_enc->enc_lock);
+		kfree(sde_enc);
+	}
 
 	return ERR_PTR(ret);
 }
@@ -9207,6 +9252,9 @@ int sde_encoder_wait_for_event(struct drm_encoder *drm_enc,
 
 	for (i = 0; i < sde_enc->num_phys_encs; i++) {
 		struct sde_encoder_phys *phys = sde_enc->phys_encs[i];
+
+		if (!phys)
+			continue;
 
 		switch (event) {
 		case MSM_ENC_COMMIT_DONE:
@@ -9384,6 +9432,8 @@ static void _sde_encoder_cache_hw_res_cont_splash(
 	 */
 	for (idx = 0; idx < sde_enc->num_phys_encs; idx++) {
 		phys_enc = sde_enc->phys_encs[idx];
+		if (!phys_enc)
+			continue;
 		phys_enc->hw_ctl = NULL;
 
 		sde_rm_init_hw_iter(&ctl_iter, encoder->base.id,
@@ -9401,6 +9451,8 @@ static void _sde_encoder_cache_hw_res_cont_splash(
 	for (i = 0; i < sde_enc->num_phys_encs; i++) {
 		struct sde_encoder_phys *phys = sde_enc->phys_encs[i];
 
+		if (!phys)
+			continue;
 		phys->hw_intf = NULL;
 		if (!sde_rm_get_hw(&sde_kms->rm, &intf_iter))
 			break;
