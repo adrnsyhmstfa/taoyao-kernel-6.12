@@ -447,8 +447,6 @@ int altmode_deregister_client(struct altmode_client *client)
 
 	amdev = client->amdev;
 
-	cancel_work_sync(&client->client_cb_work);
-
 	mutex_lock(&amdev->client_lock);
 	idr_remove(&amdev->client_idr, IDR_KEY(client));
 
@@ -457,6 +455,8 @@ int altmode_deregister_client(struct altmode_client *client)
 			list_del(&pos->c_node);
 	}
 	mutex_unlock(&amdev->client_lock);
+
+	cancel_work_sync(&client->client_cb_work);
 
 	kfree(client->data.name);
 	kfree(client);
