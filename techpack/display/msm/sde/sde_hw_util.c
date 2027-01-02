@@ -226,6 +226,10 @@ void sde_set_scaler_v2(struct sde_hw_scaler3_cfg *cfg,
 {
 	int i;
 
+	/* COS17_R8_W2B_SDE_HW_UTIL_FIX */
+	if (!cfg || !scale_v2)
+		return;
+
 	cfg->enable = scale_v2->enable;
 	cfg->dir_en = scale_v2->dir_en;
 	cfg->dir45_en = scale_v2->dir45_en;
@@ -310,11 +314,13 @@ static void _sde_hw_setup_scaler3_lut(struct sde_hw_blk_reg_map *c,
 
 	lut_flags = (unsigned long) scaler3_cfg->lut_flag;
 	if (test_bit(QSEED3_COEF_LUT_DIR_BIT, &lut_flags) &&
+		scaler3_cfg->dir_lut &&
 		(scaler3_cfg->dir_len == QSEED3_DIR_LUT_SIZE)) {
 		lut[0] = scaler3_cfg->dir_lut;
 		config_lut = 1;
 	}
 	if (test_bit(QSEED3_COEF_LUT_Y_CIR_BIT, &lut_flags) &&
+		scaler3_cfg->cir_lut &&
 		(scaler3_cfg->y_rgb_cir_lut_idx < QSEED3_CIRCULAR_LUTS) &&
 		(scaler3_cfg->cir_len == QSEED3_CIR_LUT_SIZE)) {
 		lut[1] = scaler3_cfg->cir_lut +
@@ -322,6 +328,7 @@ static void _sde_hw_setup_scaler3_lut(struct sde_hw_blk_reg_map *c,
 		config_lut = 1;
 	}
 	if (test_bit(QSEED3_COEF_LUT_UV_CIR_BIT, &lut_flags) &&
+		scaler3_cfg->cir_lut &&
 		(scaler3_cfg->uv_cir_lut_idx < QSEED3_CIRCULAR_LUTS) &&
 		(scaler3_cfg->cir_len == QSEED3_CIR_LUT_SIZE)) {
 		lut[2] = scaler3_cfg->cir_lut +
@@ -329,6 +336,7 @@ static void _sde_hw_setup_scaler3_lut(struct sde_hw_blk_reg_map *c,
 		config_lut = 1;
 	}
 	if (test_bit(QSEED3_COEF_LUT_Y_SEP_BIT, &lut_flags) &&
+		scaler3_cfg->sep_lut &&
 		(scaler3_cfg->y_rgb_sep_lut_idx < QSEED3_SEPARABLE_LUTS) &&
 		(scaler3_cfg->sep_len == QSEED3_SEP_LUT_SIZE)) {
 		lut[3] = scaler3_cfg->sep_lut +
@@ -336,6 +344,7 @@ static void _sde_hw_setup_scaler3_lut(struct sde_hw_blk_reg_map *c,
 		config_lut = 1;
 	}
 	if (test_bit(QSEED3_COEF_LUT_UV_SEP_BIT, &lut_flags) &&
+		scaler3_cfg->sep_lut &&
 		(scaler3_cfg->uv_sep_lut_idx < QSEED3_SEPARABLE_LUTS) &&
 		(scaler3_cfg->sep_len == QSEED3_SEP_LUT_SIZE)) {
 		lut[4] = scaler3_cfg->sep_lut +
@@ -581,6 +590,9 @@ void sde_hw_setup_scaler3(struct sde_hw_blk_reg_map *c,
 	scaler_lut_type setup_lut = NULL;
 	u32 de_lpf_blend = 0;
 
+	if (!c || !scaler3_cfg)
+		return;
+
 	if (!scaler3_cfg->enable)
 		goto end;
 
@@ -804,7 +816,8 @@ uint32_t sde_copy_formats(
 {
 	uint32_t cur_pos, i;
 
-	if (!dst_list || !src_list || (dst_list_pos >= (dst_list_size - 1)))
+	if (!dst_list || !src_list || !dst_list_size ||
+			(dst_list_pos >= (dst_list_size - 1)))
 		return 0;
 
 	for (i = 0, cur_pos = dst_list_pos;
