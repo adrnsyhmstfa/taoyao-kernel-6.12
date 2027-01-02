@@ -51,11 +51,14 @@ static LIST_HEAD(sde_wb_list);
 static int sde_wb_is_format_valid(struct sde_wb_device *wb_dev,
 		u32 pixel_format, u64 format_modifier)
 {
-	const struct sde_format_extended *fmts = wb_dev->wb_cfg->format_list;
+	const struct sde_format_extended *fmts;
 	int i;
 
-	if (!fmts)
+	/* COS17_R8_W2B_SDE_WB_FIX */
+	if (!wb_dev || !wb_dev->wb_cfg || !wb_dev->wb_cfg->format_list)
 		return false;
+
+	fmts = wb_dev->wb_cfg->format_list;
 
 	for (i = 0; fmts[i].fourcc_format; i++)
 		if ((fmts[i].modifier == format_modifier) &&
@@ -139,6 +142,7 @@ int sde_wb_connector_get_modes(struct drm_connector *connector, void *display,
 					&wb_dev->modes[i]);
 			if (ret) {
 				SDE_ERROR("failed to convert mode %d\n", ret);
+				drm_mode_destroy(connector->dev, mode);
 				break;
 			}
 
@@ -1020,6 +1024,8 @@ int sde_wb_config(struct drm_device *drm_dev, void *data,
 	mutex_unlock(&wb_dev->wb_lock);
 	drm_helper_hpd_irq_event(drm_dev);
 fail:
+	if (connector)
+		drm_connector_put(connector);
 	return rc;
 }
 
@@ -1218,8 +1224,12 @@ static int sde_wb_probe(struct platform_device *pdev)
 
 	if (!_sde_wb_dev_init(wb_dev)) {
 		ret = component_add(&pdev->dev, &sde_wb_comp_ops);
-		if (ret)
+		if (ret) {
 			pr_err("component add failed\n");
+			mutex_lock(&sde_wb_list_lock);
+			list_del(&wb_dev->wb_list);
+			mutex_unlock(&sde_wb_list_lock);
+		}
 	}
 
 	return ret;
