@@ -439,10 +439,10 @@ static int acm_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 			if (config_ep_by_speed(cdev->gadget, f, acm->notify))
 				return -EINVAL;
 
-		usb_ep_enable(acm->notify);
+		return usb_ep_enable(acm->notify); /* COS17_R5_F_ACM_FIX */
 
 	} else if (intf == acm->data_id) {
-		if (acm->notify->enabled) {
+		if (acm->port.in->enabled) {
 			dev_dbg(&cdev->gadget->dev,
 				"reset acm ttyGS%d\n", acm->port_num);
 			gserial_disconnect(&acm->port);
@@ -459,12 +459,10 @@ static int acm_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 				return -EINVAL;
 			}
 		}
-		gserial_connect(&acm->port, acm->port_num);
+		return gserial_connect(&acm->port, acm->port_num);
 
 	} else
 		return -EINVAL;
-
-	return 0;
 }
 
 static void acm_disable(struct usb_function *f)
@@ -712,8 +710,10 @@ static void acm_unbind(struct usb_configuration *c, struct usb_function *f)
 
 	acm_string_defs[0].id = 0;
 	usb_free_all_descriptors(f);
-	if (acm->notify_req)
+	if (acm->notify_req) {
 		gs_free_req(acm->notify, acm->notify_req);
+		acm->notify_req = NULL;
+	}
 }
 
 static void acm_free_func(struct usb_function *f)
