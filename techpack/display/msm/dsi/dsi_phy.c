@@ -178,7 +178,7 @@ static int dsi_phy_regmap_init(struct platform_device *pdev,
 	phy->hw.base = ptr;
 
 	ptr = msm_ioremap(pdev, "dyn_refresh_base", phy->name);
-	phy->hw.dyn_pll_base = ptr;
+	phy->hw.dyn_pll_base = IS_ERR(ptr) ? NULL : ptr;
 
 	switch (phy->ver_info->version) {
 	case DSI_PHY_VERSION_2_0:
@@ -547,6 +547,8 @@ static int dsi_phy_driver_probe(struct platform_device *pdev)
 fail_settings:
 	(void)dsi_phy_settings_deinit(dsi_phy);
 fail_supplies:
+	kfree(dsi_phy->hw.ops.timing_ops);
+	dsi_phy->hw.ops.timing_ops = NULL;
 	(void)dsi_phy_supplies_deinit(dsi_phy);
 fail_regmap:
 	(void)dsi_phy_regmap_deinit(dsi_phy);
@@ -599,6 +601,8 @@ static int dsi_phy_driver_remove(struct platform_device *pdev)
 	rc = dsi_phy_regmap_deinit(phy);
 	if (rc)
 		DSI_PHY_ERR(phy, "failed to deinitialize regmap, rc=%d\n", rc);
+	kfree(phy->hw.ops.timing_ops);
+	phy->hw.ops.timing_ops = NULL;
 	mutex_unlock(&phy->phy_lock);
 
 	mutex_destroy(&phy->phy_lock);
@@ -731,6 +735,9 @@ struct msm_dsi_phy *dsi_phy_get(struct device_node *of_node)
  */
 void dsi_phy_put(struct msm_dsi_phy *dsi_phy)
 {
+	if (!dsi_phy)
+		return;
+
 	mutex_lock(&dsi_phy->phy_lock);
 
 	if (dsi_phy->refcount == 0)
@@ -1047,7 +1054,7 @@ int dsi_phy_set_ulps(struct msm_dsi_phy *phy, struct dsi_host_config *config,
 {
 	int rc = 0;
 
-	if (!phy) {
+	if (!phy || !config) {
 		DSI_PHY_ERR(phy, "Invalid params\n");
 		return DSI_PHY_ULPS_ERROR;
 	}
@@ -1357,7 +1364,7 @@ int dsi_phy_conv_phy_to_logical_lane(
 {
 	int i = 0;
 
-	if (phy_lane > DSI_PHYSICAL_LANE_3)
+	if (!lane_map || phy_lane > DSI_PHYSICAL_LANE_3)
 		return -EINVAL;
 
 	for (i = DSI_LOGICAL_LANE_0; i < (DSI_LANE_MAX - 1); i++) {
@@ -1379,7 +1386,7 @@ int dsi_phy_conv_logical_to_phy_lane(
 {
 	int i = 0;
 
-	if (lane > (DSI_LANE_MAX - 1))
+	if (!lane_map || lane >= (DSI_LANE_MAX - 1))
 		return -EINVAL;
 
 	for (i = DSI_LOGICAL_LANE_0; i < (DSI_LANE_MAX - 1); i++) {
