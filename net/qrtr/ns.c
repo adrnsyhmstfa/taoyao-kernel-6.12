@@ -12,6 +12,7 @@
 #include <linux/module.h>
 #include <linux/qrtr.h>
 #include <linux/workqueue.h>
+#include <linux/rcupdate.h> /* COS17_R11_W3_QRTR_NS_FIX */
 #include <linux/xarray.h>
 #include <net/sock.h>
 
@@ -78,6 +79,7 @@ struct qrtr_server {
 	unsigned int port;
 
 	struct list_head qli;
+	struct rcu_head rcu;
 };
 
 struct qrtr_node {
@@ -353,7 +355,7 @@ static struct qrtr_server *server_add(unsigned int service,
 			       srv->service, srv->instance, xa_err(old));
 			goto err;
 		} else {
-			kfree(old);
+			kfree_rcu(old, rcu);
 		}
 	} else {
 		node->server_count++;
