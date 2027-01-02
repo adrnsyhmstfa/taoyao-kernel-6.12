@@ -340,11 +340,15 @@ static const struct file_operations cmd_db_debugfs_ops = {
 
 bool cmd_db_is_standalone(void)
 {
-	int ret = cmd_db_ready();
-	u32 standalone = le32_to_cpu(cmd_db_header->reserved) &
-			 CMD_DB_STANDALONE_MASK;
+	int ret = cmd_db_ready(); /* COS17_R4_CMD_DB_FIX */
+	u32 standalone;
 
-	return !ret && standalone;
+	if (ret)
+		return false;
+	standalone = le32_to_cpu(cmd_db_header->reserved) &
+		     CMD_DB_STANDALONE_MASK;
+
+	return standalone != 0;
 }
 EXPORT_SYMBOL(cmd_db_is_standalone);
 
@@ -368,6 +372,8 @@ static int cmd_db_dev_probe(struct platform_device *pdev)
 
 	if (!cmd_db_magic_matches(cmd_db_header)) {
 		dev_err(&pdev->dev, "Invalid Command DB Magic\n");
+		memunmap(cmd_db_header);
+		cmd_db_header = NULL;
 		return -EINVAL;
 	}
 
