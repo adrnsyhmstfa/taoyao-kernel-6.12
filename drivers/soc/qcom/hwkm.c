@@ -470,6 +470,9 @@ static int qti_hwkm_run_transaction(struct ice_mmio_data *mmio_data,
 		return status;
 	}
 
+	if (!km_device)
+		return -ENODEV;
+
 	switch (dest) {
 	case KM_MASTER:
 		status = qti_hwkm_master_transaction(mmio_data,
@@ -549,6 +552,9 @@ static void reverse_bytes(u8 *bytes, size_t len)
 {
 	size_t left = 0;
 	size_t right = 0;
+
+	if (len < 2)
+		return;
 
 	for (left = 0, right = len - 1; left < right; left++, right--) {
 		bytes[left] ^= bytes[right];
@@ -756,6 +762,9 @@ static int qti_handle_system_kdf(struct ice_mmio_data *mmio_data, const struct h
 			(cmd_in->kdf.bsve.enabled ? BSVE_WORDS : 1)
 	};
 
+	if (cmd_in->kdf.sz > HWKM_MAX_CTX_SIZE)
+		return -EINVAL;
+
 	pr_debug("%s: SYSTEM_KDF start\n", __func__);
 
 	serialize_policy(&policy, &cmd_in->kdf.policy);
@@ -921,6 +930,8 @@ static int qti_handle_keyslot_rdwr(struct ice_mmio_data *mmio_data, const struct
 	memcpy(cmd, &operation, OPERATION_INFO_LENGTH);
 
 	if (cmd_in->rdwr.is_write) {
+		if (cmd_in->rdwr.sz > HWKM_MAX_KEY_SIZE)
+			return -EINVAL;
 		serialize_policy(&policy, &cmd_in->rdwr.policy);
 		memcpy(cmd + COMMAND_KEY_POLICY_IDX, &policy,
 				KEY_POLICY_LENGTH);
@@ -937,6 +948,7 @@ static int qti_handle_keyslot_rdwr(struct ice_mmio_data *mmio_data, const struct
 			KEYSLOT_RDWR_CMD_WORDS, rsp, KEYSLOT_RDWR_RSP_WORDS);
 	if (status) {
 		pr_err("%s: Error running transaction %d\n", __func__, status);
+		memzero_explicit(cmd, sizeof(cmd));
 		return status;
 	}
 
@@ -944,6 +956,7 @@ static int qti_handle_keyslot_rdwr(struct ice_mmio_data *mmio_data, const struct
 	if (rsp_in->status) {
 		pr_err("%s: KEY_SLOT_RDWR error status 0x%x\n",
 				__func__, rsp_in->status);
+		memzero_explicit(cmd, sizeof(cmd));
 		return rsp_in->status;
 	}
 
@@ -1112,6 +1125,13 @@ static int qti_hwkm_enable_disable_clocks(struct ice_mmio_data *hwkm_dev,
 		if (ret) {
 			dev_err(dev, "Unable to %s HWKM clock\n",
 				enable?"enable":"disable");
+			if (enable) {
+				struct hwkm_clk_info *prev = clki;
+
+				list_for_each_entry_continue_reverse(prev, head, list)
+					if (prev->name)
+						clk_disable_unprepare(prev->clk);
+			}
 			goto out;
 		}
 	}
