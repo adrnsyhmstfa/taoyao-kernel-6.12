@@ -122,7 +122,8 @@ static int dsi_display_config_clk_gating(struct dsi_display *display,
 	enum dsi_clk_gate_type clk_selection;
 	enum dsi_clk_gate_type const default_clk_select = PIXEL_CLK | DSI_PHY;
 
-	if (!display) {
+	if (!display || !display->panel ||
+	    display->clk_master_idx >= MAX_DSI_CTRLS_PER_DISPLAY) {
 		DSI_ERR("Invalid params\n");
 		return -EINVAL;
 	}
@@ -133,7 +134,7 @@ static int dsi_display_config_clk_gating(struct dsi_display *display,
 	}
 
 	mctrl = &display->ctrl[display->clk_master_idx];
-	if (!mctrl) {
+	if (!mctrl->ctrl) {
 		DSI_ERR("Invalid controller\n");
 		return -EINVAL;
 	}
@@ -196,7 +197,7 @@ static void dsi_display_set_ctrl_esd_check_flag(struct dsi_display *display,
 
 	display_for_each_ctrl(i, display) {
 		ctrl = &display->ctrl[i];
-		if (!ctrl)
+		if (!ctrl->ctrl)
 			continue;
 		ctrl->ctrl->esd_check_underway = enable;
 	}
@@ -393,6 +394,8 @@ static void dsi_display_aspace_cb_locked(void *cb_data, bool is_detach)
 		return;
 	}
 	display = (struct dsi_display *)cb_data;
+	if (!display->panel || !display->tx_cmd_buf)
+		return;
 
 	/*
 	 * acquire panel_lock to make sure no commands are in-progress
@@ -421,12 +424,17 @@ static void dsi_display_aspace_cb_locked(void *cb_data, bool is_detach)
 
 		if (IS_ERR_OR_NULL(display->vaddr)) {
 			DSI_ERR("failed to get va rc %d\n", rc);
+			display->vaddr = NULL;
+			msm_gem_put_iova(display->tx_cmd_buf, display->aspace);
+			display->cmd_buffer_iova = 0;
 			goto end;
 		}
 	}
 
 	display_for_each_ctrl(cnt, display) {
 		display_ctrl = &display->ctrl[cnt];
+		if (!display_ctrl->ctrl)
+			continue;
 		display_ctrl->ctrl->cmd_buffer_size = display->cmd_buffer_size;
 		display_ctrl->ctrl->cmd_buffer_iova = display->cmd_buffer_iova;
 		display_ctrl->ctrl->vaddr = display->vaddr;
@@ -554,7 +562,8 @@ static void dsi_display_register_te_irq(struct dsi_display *display)
 error:
 	/* disable the TE based ESD check */
 	DSI_WARN("Unable to register for TE IRQ\n");
-	if (display->panel->esd_config.status_mode == ESD_MODE_PANEL_TE)
+	if (display->panel &&
+	    display->panel->esd_config.status_mode == ESD_MODE_PANEL_TE)
 		display->panel->esd_config.esd_enabled = false;
 }
 
@@ -654,6 +663,8 @@ static bool dsi_display_validate_reg_read(struct dsi_panel *panel)
 
 	lenp = config->status_valid_params ?: config->status_cmds_rlen;
 	count = config->status_cmd.count;
+	if (!lenp || !config->return_buf || !config->status_value)
+		return false;
 
 	for (i = 0; i < count; i++)
 		len += lenp[i];
@@ -1369,11 +1380,14 @@ static void _dsi_display_continuous_clk_ctrl(struct dsi_display *display,
 	int i;
 	struct dsi_display_ctrl *ctrl;
 
-	if (!display || !display->panel->host_config.force_hs_clk_lane)
+	if (!display || !display->panel ||
+	    !display->panel->host_config.force_hs_clk_lane)
 		return;
 
 	display_for_each_ctrl(i, display) {
 		ctrl = &display->ctrl[i];
+		if (!ctrl->phy || !ctrl->ctrl)
+			continue;
 
 		/*
 		 * For phy ver 4.0 chipsets, configure DSI controller and
@@ -3310,7 +3324,7 @@ static int dsi_display_phy_power_off(struct dsi_display *display)
 		rc = dsi_phy_set_power_state(ctrl->phy, false);
 		if (rc) {
 			DSI_ERR("[%s] Failed to power off, rc=%d\n",
-			       ctrl->ctrl->name, rc);
+			       ctrl->phy->name, rc);
 			goto error;
 		}
 	}
@@ -4707,14 +4721,14 @@ int dsi_display_get_phandle_index(
 	u32 *val = NULL;
 	int rc = 0;
 
+	if (count <= 0 || index < 0 || index >= count)
+		return -EINVAL;
+
 	val = kcalloc(count, sizeof(*val), GFP_KERNEL);
 	if (ZERO_OR_NULL_PTR(val)) {
 		rc = -ENOMEM;
 		goto end;
 	}
-
-	if (index >= count)
-		goto end;
 
 	if (display->fw)
 		rc = dsi_parser_read_u32_array(display->parser_node,
@@ -5002,11 +5016,14 @@ static int dsi_display_res_init(struct dsi_display *display)
 	return 0;
 error_panel_put:
 	dsi_panel_put(display->panel);
+	display->panel = NULL;
 error_ctrl_put:
 	for (i = i - 1; i >= 0; i--) {
 		ctrl = &display->ctrl[i];
 		dsi_ctrl_put(ctrl->ctrl);
 		dsi_phy_put(ctrl->phy);
+		ctrl->ctrl = NULL;
+		ctrl->phy = NULL;
 	}
 
 	return rc;
@@ -5071,6 +5088,8 @@ static bool dsi_display_is_seamless_dfps_possible(
 	}
 
 	cur = display->panel->cur_mode;
+	if (!cur)
+		return false;
 
 	if (cur->timing.h_active != tgt->timing.h_active) {
 		DSI_DEBUG("timing.h_active differs %d %d\n",
@@ -5194,7 +5213,7 @@ static int dsi_display_update_dsi_bitrate(struct dsi_display *display,
 	int i;
 
 	DSI_DEBUG("%s:bit rate:%d\n", __func__, bit_clk_rate);
-	if (!display->panel) {
+	if (!display || !display->panel) {
 		DSI_ERR("Invalid params\n");
 		return -EINVAL;
 	}
@@ -5239,6 +5258,10 @@ static int dsi_display_update_dsi_bitrate(struct dsi_display *display,
 		}
 
 		bpp = dsi_pixel_format_to_bpp(host_cfg->dst_format);
+		if (!bpp) {
+			rc = -EINVAL;
+			goto error;
+		}
 
 		bit_rate = display->config.bit_clk_rate_hz * num_of_lanes;
 		bit_rate_per_lane = bit_rate;
@@ -5252,6 +5275,10 @@ static int dsi_display_update_dsi_bitrate(struct dsi_display *display,
 			do_div(byte_clk_rate, 8);
 			byte_intf_clk_rate = byte_clk_rate;
 			byte_intf_clk_div = host_cfg->byte_intf_clk_div;
+			if (!byte_intf_clk_div) {
+				rc = -EINVAL;
+				goto error;
+			}
 			do_div(byte_intf_clk_rate, byte_intf_clk_div);
 		} else {
 			bit_rate_per_lane = bit_clk_rate;
@@ -5321,12 +5348,20 @@ static void _dsi_display_calc_pipe_delay(struct dsi_display *display,
 	cfg = &(m_ctrl->phy->cfg);
 
 	esc_clk_rate_hz = dsi_ctrl->clk_freq.esc_clk_rate;
+	if (!esc_clk_rate_hz) {
+		memset(delay, 0, sizeof(*delay));
+		return;
+	}
 	pclk_to_esc_ratio = (dsi_ctrl->clk_freq.pix_clk_rate /
 			     esc_clk_rate_hz);
 	byte_to_esc_ratio = (dsi_ctrl->clk_freq.byte_clk_rate /
 			     esc_clk_rate_hz);
 	hr_bit_to_esc_ratio = ((dsi_ctrl->clk_freq.byte_clk_rate * 4) /
 					esc_clk_rate_hz);
+	if (!pclk_to_esc_ratio || !byte_to_esc_ratio || !hr_bit_to_esc_ratio) {
+		memset(delay, 0, sizeof(*delay));
+		return;
+	}
 
 	hsync_period = dsi_h_total_dce(&mode->timing);
 	delay->pipe_delay = (hsync_period + 1) / pclk_to_esc_ratio;
@@ -5596,7 +5631,8 @@ exit:
 			     DSI_CLK_OFF);
 
 	/* store newly calculated phy timings in mode private info */
-	dsi_phy_dyn_refresh_cache_phy_timings(m_ctrl->phy,
+	if (mode->priv_info && mode->priv_info->phy_timing_val)
+		dsi_phy_dyn_refresh_cache_phy_timings(m_ctrl->phy,
 					      mode->priv_info->phy_timing_val,
 					      mode->priv_info->phy_timing_len);
 
@@ -5699,6 +5735,10 @@ static int dsi_display_dfps_update(struct dsi_display *display,
 	}
 
 	panel_mode = display->panel->cur_mode;
+	if (!panel_mode) {
+		rc = -EINVAL;
+		goto error;
+	}
 	memcpy(panel_mode, dsi_mode, sizeof(*panel_mode));
 	/*
 	 * dsi_mode_flags flags are used to communicate with other drm driver
@@ -5856,14 +5896,14 @@ static int dsi_display_get_dfps_timing(struct dsi_display *display,
 	return rc;
 }
 
-static bool dsi_display_validate_mode_seamless(struct dsi_display *display,
+static int dsi_display_validate_mode_seamless(struct dsi_display *display,
 		struct dsi_display_mode *adj_mode)
 {
 	int rc = 0;
 
 	if (!display || !adj_mode) {
 		DSI_ERR("Invalid params\n");
-		return false;
+		return -EINVAL;
 	}
 
 	/* Currently the only seamless transition is dynamic fps */
@@ -6739,15 +6779,15 @@ error_host_deinit:
 	(void)dsi_display_mipi_host_deinit(display);
 error_clk_client_deinit:
 	(void)dsi_deregister_clk_handle(display->dsi_clk_handle);
+	display->dsi_clk_handle = NULL;
 error_clk_deinit:
 	(void)dsi_display_clk_mngr_deregister(display->clk_mngr);
+	display->clk_mngr = NULL;
 error_ctrl_deinit:
 	for (i = i - 1; i >= 0; i--) {
 		display_ctrl = &display->ctrl[i];
 		(void)dsi_phy_drv_deinit(display_ctrl->phy);
 		(void)dsi_ctrl_drv_deinit(display_ctrl->ctrl);
-		dsi_ctrl_put(display_ctrl->ctrl);
-		dsi_phy_put(display_ctrl->phy);
 	}
 	(void)dsi_display_debugfs_deinit(display);
 error:
@@ -7287,9 +7327,15 @@ int dsi_display_drm_bridge_init(struct dsi_display *display,
 		goto error;
 	}
 
+	if (priv->num_bridges >= ARRAY_SIZE(priv->bridges)) {
+		DSI_ERR("[%s] max bridges reached\n", display->name);
+		rc = -ENOMEM;
+		goto error;
+	}
+
 	bridge = dsi_drm_bridge_init(display, display->drm_dev, enc);
 	if (IS_ERR_OR_NULL(bridge)) {
-		rc = PTR_ERR(bridge);
+		rc = bridge ? PTR_ERR(bridge) : -ENOMEM;
 		DSI_ERR("[%s] brige init failed, %d\n", display->name, rc);
 		goto error;
 	}
@@ -7453,8 +7499,8 @@ static int dsi_display_ext_get_mode_info(struct drm_connector *connector,
 {
 	struct msm_display_topology *topology;
 
-	if (!drm_mode || !mode_info ||
-			!avail_res || !avail_res->max_mixer_width)
+	if (!display || !drm_mode || !mode_info ||
+	    !avail_res || !avail_res->max_mixer_width)
 		return -EINVAL;
 
 	memset(mode_info, 0, sizeof(*mode_info));
@@ -7484,7 +7530,8 @@ static struct dsi_display_ext_bridge *dsi_display_ext_get_bridge(
 	struct dsi_display_ext_bridge *dsi_bridge = NULL;
 	int i;
 
-	if (!bridge || !bridge->encoder) {
+	if (!bridge || !bridge->encoder || !bridge->dev ||
+	    !bridge->dev->dev_private) {
 		SDE_ERROR("invalid argument\n");
 		return NULL;
 	}
@@ -7718,7 +7765,7 @@ int dsi_display_drm_ext_bridge_init(struct dsi_display *display,
 
 		ext_bridge = of_drm_find_bridge(ext_bridge_info->node_of);
 		if (IS_ERR_OR_NULL(ext_bridge)) {
-			rc = PTR_ERR(ext_bridge);
+			rc = ext_bridge ? PTR_ERR(ext_bridge) : -ENODEV;
 			DSI_ERR("failed to find ext bridge\n");
 			goto error;
 		}
@@ -7936,7 +7983,7 @@ error:
 int dsi_display_get_mode_count(struct dsi_display *display,
 			u32 *count)
 {
-	if (!display || !display->panel) {
+	if (!display || !display->panel || !count) {
 		DSI_ERR("invalid display:%d panel:%d\n", display != NULL,
 			display ? display->panel != NULL : 0);
 		return -EINVAL;
@@ -8563,6 +8610,10 @@ int dsi_display_get_modes(struct dsi_display *display,
 		goto exit;
 
 	display_mode_count = display->panel->num_display_modes;
+	if (!display_mode_count || !ctrl->ctrl) {
+		rc = -EINVAL;
+		goto error;
+	}
 
 	display->modes = kcalloc(display_mode_count, sizeof(*display->modes),
 			GFP_KERNEL);
@@ -8665,10 +8716,10 @@ int dsi_display_get_panel_vfp(void *dsi_display,
 		h_active *= display->ctrl_count;
 	}
 
-	for (i = 0; i < count; i++) {
+	for (i = 0; display->modes && i < count; i++) {
 		struct dsi_display_mode *m = &display->modes[i];
 
-		if (m && v_active == m->timing.v_active &&
+		if (v_active == m->timing.v_active &&
 			h_active == m->timing.h_active &&
 			refresh_rate == m->timing.refresh_rate) {
 			rc = m->timing.v_front_porch;
@@ -8686,6 +8737,9 @@ int dsi_display_get_default_lms(void *dsi_display, u32 *num_lm)
 	u32 count, i;
 	int rc = 0;
 
+	if (!display || !display->panel || !num_lm)
+		return -EINVAL;
+
 	*num_lm = 0;
 
 	mutex_lock(&display->display_lock);
@@ -8701,10 +8755,11 @@ int dsi_display_get_default_lms(void *dsi_display, u32 *num_lm)
 	}
 
 	mutex_lock(&display->display_lock);
-	for (i = 0; i < count; i++) {
+	for (i = 0; display->modes && i < count; i++) {
 		struct dsi_display_mode *m = &display->modes[i];
 
-		*num_lm = max(m->priv_info->topology.num_lm, *num_lm);
+		if (m->priv_info)
+			*num_lm = max(m->priv_info->topology.num_lm, *num_lm);
 	}
 	mutex_unlock(&display->display_lock);
 
@@ -8934,7 +8989,7 @@ int dsi_display_find_mode(struct dsi_display *display,
 	unsigned int match_flags = DSI_MODE_MATCH_FULL_TIMINGS;
 	struct dsi_display_mode_priv_info *priv_info;
 
-	if (!display || !out_mode)
+	if (!display || !display->panel || !cmp || !out_mode)
 		return -EINVAL;
 
 	*out_mode = NULL;
@@ -9652,7 +9707,7 @@ static void dsi_display_register_error_handler(struct dsi_display *display)
 	struct dsi_display_ctrl *ctrl;
 	struct dsi_event_cb_info event_info;
 
-	if (!display)
+	if (!display || display->err_workq)
 		return;
 
 	display->err_workq = create_singlethread_workqueue("dsi_err_workq");
@@ -9704,7 +9759,7 @@ int dsi_display_prepare(struct dsi_display *display)
 	int rc = 0;
 	struct dsi_display_mode *mode;
 
-	if (!display) {
+	if (!display || !display->panel) {
 		DSI_ERR("Invalid params\n");
 		return -EINVAL;
 	}
@@ -9881,7 +9936,7 @@ static int dsi_display_calc_ctrl_roi(const struct dsi_display *display,
 	int rc = 0;
 
 	cur_mode = display->panel->cur_mode;
-	if (!cur_mode)
+	if (!cur_mode || !cur_mode->priv_info)
 		return 0;
 
 	roi_caps = &cur_mode->priv_info->roi_caps;
@@ -10099,7 +10154,7 @@ static int dsi_display_set_roi(struct dsi_display *display,
 		return -EINVAL;
 
 	cur_mode = display->panel->cur_mode;
-	if (!cur_mode)
+	if (!cur_mode || !cur_mode->priv_info)
 		return 0;
 
 	roi_caps = &cur_mode->priv_info->roi_caps;
@@ -10315,6 +10370,8 @@ error:
 
 static void dsi_display_panel_id_notification(struct dsi_display *display)
 {
+	if (!display || !display->ctrl[0].ctrl)
+		return;
 	if (display->panel_id != ~0x0 &&
 		display->ctrl[0].ctrl->panel_id_cb.event_cb) {
 		display->ctrl[0].ctrl->panel_id_cb.event_cb(
@@ -10427,7 +10484,8 @@ int dsi_display_enable(struct dsi_display *display)
 	}
 	dsi_display_panel_id_notification(display);
 	/* Block sending pps command if modeset is due to fps difference */
-	if ((mode->priv_info->dsc_enabled ||
+	if (mode->priv_info &&
+	    (mode->priv_info->dsc_enabled ||
 			mode->priv_info->vdc_enabled) &&
 		!(mode->dsi_mode_flags & DSI_MODE_FLAG_DMS_FPS) &&
 		!(display->panel->host_config.skip_pps_update)) {
@@ -10601,7 +10659,7 @@ int dsi_display_disable(struct dsi_display *display)
 {
 	int rc = 0;
 
-	if (!display) {
+	if (!display || !display->panel) {
 		DSI_ERR("Invalid params\n");
 		return -EINVAL;
 	}
@@ -10673,6 +10731,8 @@ int dsi_display_update_pps(char *pps_cmd, void *disp)
 	}
 
 	display = disp;
+	if (!display->panel)
+		return -EINVAL;
 	mutex_lock(&display->display_lock);
 	memcpy(display->panel->dce_pps_cmd, pps_cmd, DSI_CMD_PPS_SIZE);
 	mutex_unlock(&display->display_lock);
