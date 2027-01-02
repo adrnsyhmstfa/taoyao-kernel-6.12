@@ -156,13 +156,18 @@ EXPORT_SYMBOL_GPL(typec_altmode_enter);
  */
 int typec_altmode_exit(struct typec_altmode *adev)
 {
-	struct altmode *partner = to_altmode(adev)->partner;
-	struct typec_altmode *pdev = &partner->adev;
+	struct altmode *partner;
+	struct typec_altmode *pdev;
 	int ret;
 
 	if (!adev || !adev->active)
 		return 0;
 
+	partner = to_altmode(adev)->partner;
+	if (!partner)
+		return -ENODEV;
+
+	pdev = &partner->adev;
 	if (!pdev->ops || !pdev->ops->exit)
 		return -EOPNOTSUPP;
 
@@ -360,7 +365,14 @@ EXPORT_SYMBOL_GPL(typec_cable_altmode_vdm);
 struct typec_altmode *typec_altmode_get_plug(struct typec_altmode *adev,
 					     enum typec_plug_index index)
 {
-	struct altmode *port = to_altmode(adev)->partner;
+	struct altmode *port;
+
+	if (!adev || (unsigned int)index >= ARRAY_SIZE(port->plug))
+		return NULL;
+
+	port = to_altmode(adev)->partner;
+	if (!port)
+		return NULL;
 
 	if (port->plug[index]) {
 		get_device(&port->plug[index]->adev.dev);
