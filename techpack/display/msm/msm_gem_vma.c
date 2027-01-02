@@ -43,16 +43,18 @@ static int smmu_aspace_map_vma(struct msm_gem_address_space *aspace,
 {
 	int ret = -EINVAL;
 
-	if (!aspace || !aspace->domain_attached)
+	if (!aspace || !aspace->domain_attached || !sgt || !sgt->sgl ||
+			!aspace->mmu || !aspace->mmu->funcs ||
+			!aspace->mmu->funcs->map_dma_buf) /* COS17_R8_W3_MSM_GEM_VMA_FIX */
 		return ret;
 
 	ret = aspace->mmu->funcs->map_dma_buf(aspace->mmu, sgt,
 			DMA_BIDIRECTIONAL, flags);
-	if (!ret)
+	if (!ret) {
 		vma->iova = sg_dma_address(sgt->sgl);
-
-	/* Get a reference to the aspace to keep it around */
-	kref_get(&aspace->kref);
+		/* Get a reference to the aspace to keep it around */
+		kref_get(&aspace->kref);
+	}
 
 	return ret;
 }
@@ -197,8 +199,10 @@ msm_gem_address_space_destroy(struct kref *kref)
 	struct msm_gem_address_space *aspace = container_of(kref,
 			struct msm_gem_address_space, kref);
 
-	drm_mm_takedown(&aspace->mm);
-	if (aspace->mmu)
+	if (aspace->ops && aspace->ops->destroy)
+		aspace->ops->destroy(aspace);
+	else if (aspace->mmu && aspace->mmu->funcs &&
+			aspace->mmu->funcs->destroy)
 		aspace->mmu->funcs->destroy(aspace->mmu);
 	kfree(aspace);
 }
@@ -265,6 +269,13 @@ static int iommu_aspace_map_vma(struct msm_gem_address_space *aspace,
 		unsigned size = npages << PAGE_SHIFT;
 		ret = aspace->mmu->funcs->map(aspace->mmu, vma->iova, sgt,
 				size, IOMMU_READ | IOMMU_WRITE);
+		if (ret) {
+			spin_lock(&aspace->lock);
+			drm_mm_remove_node(&vma->node);
+			spin_unlock(&aspace->lock);
+			vma->iova = 0;
+			return ret;
+		}
 	}
 
 	/* Get a reference to the aspace to keep it around */
