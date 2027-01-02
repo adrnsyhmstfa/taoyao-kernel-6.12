@@ -2217,8 +2217,11 @@ static void gsi_rndis_command_complete(struct usb_ep *ep,
 	int status;
 	u32 MsgType;
 
-	if (!req->buf || !gsi->params)
+	if (req->status != 0 || !req->buf || !gsi->params ||
+	    req->actual < sizeof(u32)) {
+		cdev->setup_pending = false;
 		return;
+	}
 
 	MsgType = get_unaligned_le32((__le32 *)req->buf);
 
@@ -2229,6 +2232,7 @@ static void gsi_rndis_command_complete(struct usb_ep *ep,
 		if (gsi->params->state == RNDIS_DATA_INITIALIZED)
 			gsi_rndis_flow_ctrl_enable(true, gsi->params);
 		gsi->params->state = RNDIS_UNINITIALIZED;
+		cdev->setup_pending = false;
 		return;
 	}
 
@@ -2237,7 +2241,8 @@ static void gsi_rndis_command_complete(struct usb_ep *ep,
 		log_event_err("RNDIS command error %d, %d/%d",
 			status, req->actual, req->length);
 
-	if (MsgType == RNDIS_MSG_INIT) {
+	if (MsgType == RNDIS_MSG_INIT &&
+	    req->actual >= sizeof(rndis_init_msg_type)) {
 		rndis_init_msg_type *buf = (rndis_init_msg_type *)req->buf;
 
 		log_event_dbg("RNDIS host major:%d minor:%d version\n",
@@ -2248,11 +2253,13 @@ static void gsi_rndis_command_complete(struct usb_ep *ep,
 		gsi->d_port.in_aggr_size = le32_to_cpu(buf->MaxTransferSize);
 		log_event_dbg("RNDIS host DL MaxTransferSize:%d\n",
 				le32_to_cpu(buf->MaxTransferSize));
-	} else if (MsgType == RNDIS_MSG_SET) {
+	} else if (MsgType == RNDIS_MSG_SET &&
+		   req->actual >= sizeof(rndis_set_msg_type)) {
 		rndis_set_msg_type *buf = (rndis_set_msg_type *)req->buf;
 
 		if (le32_to_cpu(buf->OID) ==
-				RNDIS_OID_GEN_CURRENT_PACKET_FILTER)
+				RNDIS_OID_GEN_CURRENT_PACKET_FILTER &&
+		    gsi->params->filter)
 			gsi_rndis_flow_ctrl_enable(!(*gsi->params->filter),
 					gsi->params);
 	}
@@ -2698,8 +2705,10 @@ static int gsi_set_alt(struct usb_function *f, unsigned int intf, unsigned int a
 	return ret;
 
 notify_ep_disable:
-	if (gsi->c_port.notify && gsi->c_port.notify->driver_data)
+	if (gsi->c_port.notify && gsi->c_port.notify->driver_data) {
 		usb_ep_disable(gsi->c_port.notify);
+		gsi->c_port.notify->driver_data = NULL;
+	}
 	return -EINVAL;
 }
 
