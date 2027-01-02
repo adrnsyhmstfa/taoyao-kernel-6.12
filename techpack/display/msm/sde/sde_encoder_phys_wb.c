@@ -3095,7 +3095,7 @@ static void sde_encoder_phys_wb_disable(struct sde_encoder_phys *phys_enc)
 		_sde_encoder_phys_wb_update_cwb_flush(phys_enc, false);
 		phys_enc->enable_state = SDE_ENC_DISABLING;
 
-		if (wb_enc->crtc->state->active) {
+		if (wb_enc->crtc && wb_enc->crtc->state && wb_enc->crtc->state->active) {
 			sde_encoder_phys_wb_irq_ctrl(phys_enc, true);
 			return;
 		}
@@ -3283,7 +3283,7 @@ struct sde_encoder_phys *sde_encoder_phys_wb_init(struct sde_enc_phys_init_param
 
 	SDE_DEBUG("\n");
 
-	if (!p || !p->parent) {
+	if (!p || !p->parent || !p->sde_kms) {
 		SDE_ERROR("invalid params\n");
 		ret = -EINVAL;
 		goto fail_alloc;
@@ -3313,7 +3313,7 @@ struct sde_encoder_phys *sde_encoder_phys_wb_init(struct sde_enc_phys_init_param
 
 	hw_mdp = sde_rm_get_mdp(&p->sde_kms->rm);
 	if (IS_ERR_OR_NULL(hw_mdp)) {
-		ret = PTR_ERR(hw_mdp);
+		ret = hw_mdp ? PTR_ERR(hw_mdp) : -EINVAL;
 		SDE_ERROR("failed to init hw_top: %d\n", ret);
 		goto fail_mdp_init;
 	}
