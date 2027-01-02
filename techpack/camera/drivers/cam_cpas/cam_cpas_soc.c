@@ -147,10 +147,11 @@ static int cam_cpas_update_camnoc_node(struct cam_cpas *cpas_core,
 			"qcom,axi-port-camnoc");
 	if (camnoc_node) {
 
-		if (*camnoc_idx >=
+		if (*camnoc_idx >= /* COS17_CAM_CPAS_SOC_REF_BOUNDS_FIX */
 			CAM_CPAS_MAX_AXI_PORTS) {
 			CAM_ERR(CAM_CPAS, "CAMNOC axi index overshoot %d",
 				*camnoc_idx);
+			of_node_put(camnoc_node);
 			return -EINVAL;
 		}
 
@@ -454,8 +455,16 @@ static int cam_cpas_parse_node_tree(struct cam_cpas *cpas_core,
 			parent_node = of_parse_phandle(curr_node,
 				"parent-node", 0);
 			if (parent_node) {
-				of_property_read_u32(parent_node, "cell-index",
+				rc = of_property_read_u32(parent_node, "cell-index",
 					&cell_idx);
+				of_node_put(parent_node);
+				if (rc || cell_idx >= CAM_CPAS_MAX_TREE_NODES) {
+					CAM_ERR(CAM_CPAS, "Invalid parent cell idx %u rc:%d",
+						cell_idx, rc);
+					of_node_put(curr_node);
+					of_node_put(level_node);
+					return rc ? rc : -EINVAL;
+				}
 				curr_node_ptr->parent_node =
 					soc_private->tree_node[cell_idx];
 			} else {
