@@ -162,7 +162,9 @@ static int cam_bps_component_bind(struct device *dev,
 
 	rc = cam_bps_register_cpas(&bps_dev->soc_info,
 			core_info, bps_dev_intf->hw_idx);
-	if (rc < 0) {
+	if (rc < 0) { /* COS17_R2_BPS_DEV_UNWIND_FIX */
+		cam_bps_deinit_soc_resources(&bps_dev->soc_info);
+		platform_set_drvdata(pdev, NULL);
 		kfree(bps_dev->core_info);
 		kfree(bps_dev);
 		kfree(bps_dev_intf);
