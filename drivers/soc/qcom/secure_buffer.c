@@ -243,7 +243,9 @@ populate_dest_info(int *dest_vmids, int nelements, int *dest_perms,
 	size_t size;
 
 	/* Ensure allocated size is less than PAGE_ALLOC_COSTLY_ORDER */
-	size = nelements * sizeof(*dest_info);
+	if (nelements <= 0) /* COS17_R4_SECURE_BUF_FIX */
+		return NULL;
+	size = (size_t)nelements * sizeof(*dest_info);
 	if (size > PAGE_SIZE)
 		return NULL;
 
@@ -502,8 +504,8 @@ static inline int _hyp_assign_table(struct sg_table *table, unsigned int sg_nent
 	if (!qcom_secure_buffer_dev)
 		return -EPROBE_DEFER;
 
-	if (!table || !table->sgl || !source_vm_list || !source_nelems ||
-	    !dest_vmids || !dest_perms || !dest_nelems || !table->nents)
+	if (!table || !table->sgl || !source_vm_list || source_nelems <= 0 ||
+	    !dest_vmids || !dest_perms || dest_nelems <= 0 || !table->nents)
 		return -EINVAL;
 
 	/*
