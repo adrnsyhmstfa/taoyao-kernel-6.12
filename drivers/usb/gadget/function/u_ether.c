@@ -354,8 +354,9 @@ extra:
 static int alloc_requests(struct eth_dev *dev, struct gether *link, unsigned n)
 {
 	int	status;
+	unsigned long flags; /* COS17_R5_U_ETHER_FIX */
 
-	spin_lock(&dev->req_lock);
+	spin_lock_irqsave(&dev->req_lock, flags);
 	status = prealloc(&dev->tx_reqs, link->in_ep, n);
 	if (status < 0)
 		goto fail;
@@ -366,7 +367,7 @@ static int alloc_requests(struct eth_dev *dev, struct gether *link, unsigned n)
 fail:
 	DBG(dev, "can't alloc requests\n");
 done:
-	spin_unlock(&dev->req_lock);
+	spin_unlock_irqrestore(&dev->req_lock, flags);
 	return status;
 }
 
@@ -688,17 +689,22 @@ static int get_ether_addr(const char *str, u8 *dev_addr)
 		unsigned	i;
 
 		for (i = 0; i < 6; i++) {
-			unsigned char num;
+			int hi, lo;
 
 			if ((*str == '.') || (*str == ':'))
 				str++;
-			num = hex_to_bin(*str++) << 4;
-			num |= hex_to_bin(*str++);
-			dev_addr [i] = num;
+			if (!str[0] || !str[1])
+				goto rand_addr;
+			hi = hex_to_bin(*str++);
+			lo = hex_to_bin(*str++);
+			if (hi < 0 || lo < 0)
+				goto rand_addr;
+			dev_addr[i] = (hi << 4) | lo;
 		}
 		if (is_valid_ether_addr(dev_addr))
 			return 0;
 	}
+rand_addr:
 	eth_random_addr(dev_addr);
 	return 1;
 }
@@ -1041,8 +1047,14 @@ int gether_set_ifname(struct net_device *net, const char *name, int len)
 	char tmp[IFNAMSIZ];
 	const char *p;
 
+	if (len <= 0)
+		return -EINVAL;
+
 	if (name[len - 1] == '\n')
 		len--;
+
+	if (len <= 0)
+		return -EINVAL;
 
 	if (len >= sizeof(tmp))
 		return -E2BIG;
@@ -1052,7 +1064,7 @@ int gether_set_ifname(struct net_device *net, const char *name, int len)
 		return -EINVAL;
 
 	/* Require exactly one %d, so binding will not fail with EEXIST. */
-	p = strchr(name, '%');
+	p = strchr(tmp, '%');
 	if (!p || p[1] != 'd' || strchr(p + 2, '%'))
 		return -EINVAL;
 
