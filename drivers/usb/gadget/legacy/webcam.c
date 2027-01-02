@@ -514,10 +514,14 @@ static struct usb_configuration webcam_config_driver = {
 static int
 webcam_unbind(struct usb_composite_dev *cdev)
 {
-	if (!IS_ERR_OR_NULL(f_uvc))
+	if (!IS_ERR_OR_NULL(f_uvc)) { /* COS17_R5_WEBCAM_FIX */
 		usb_put_function(f_uvc);
-	if (!IS_ERR_OR_NULL(fi_uvc))
+		f_uvc = NULL;
+	}
+	if (!IS_ERR_OR_NULL(fi_uvc)) {
 		usb_put_function_instance(fi_uvc);
+		fi_uvc = NULL;
+	}
 	return 0;
 }
 
