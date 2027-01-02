@@ -648,10 +648,10 @@ static int cam_ife_hw_mgr_init_hw(
 		ctx->ctx_index);
 	list_for_each_entry(hw_mgr_res, &ctx->res_list_ife_in_rd, list) {
 		rc = cam_ife_hw_mgr_init_hw_res(hw_mgr_res);
-		if (rc) {
+		if (rc) { /* COS17_CAM_IFE_BUS_RD_DEINIT_FIX */
 			CAM_ERR(CAM_ISP, "Can not IFE BUS RD (%d)",
 				 hw_mgr_res->res_id);
-			return rc;
+			goto deinit;
 		}
 	}
 
