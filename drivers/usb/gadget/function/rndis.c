@@ -291,8 +291,9 @@ static int gen_ndis_query_resp(struct rndis_params *params, u32 OID, u8 *buf,
 	/* mandatory */
 	case RNDIS_OID_GEN_VENDOR_DESCRIPTION:
 		pr_debug("%s: RNDIS_OID_GEN_VENDOR_DESCRIPTION\n", __func__);
-		if (params->vendorDescr) {
-			length = strlen(params->vendorDescr);
+		if (params->vendorDescr) { /* COS17_R5_RNDIS_FIX */
+			length = min_t(u32, strlen(params->vendorDescr),
+				       sizeof(oid_supported_list));
 			memcpy(outbuf, params->vendorDescr, length);
 		} else {
 			outbuf[0] = 0;
@@ -310,7 +311,7 @@ static int gen_ndis_query_resp(struct rndis_params *params, u32 OID, u8 *buf,
 	/* mandatory */
 	case RNDIS_OID_GEN_CURRENT_PACKET_FILTER:
 		pr_debug("%s: RNDIS_OID_GEN_CURRENT_PACKET_FILTER\n", __func__);
-		*outbuf = cpu_to_le32(*params->filter);
+		*outbuf = params->filter ? cpu_to_le32(*params->filter) : 0;
 		retval = 0;
 		break;
 
@@ -513,6 +514,8 @@ static int gen_ndis_set_resp(struct rndis_params *params, u32 OID,
 		 *	PROMISCUOUS, DIRECTED,
 		 *	MULTICAST, ALL_MULTICAST, BROADCAST
 		 */
+		if (buf_len < sizeof(u32) || !params->filter || !params->dev)
+			break;
 		*params->filter = (u16)get_unaligned_le32(buf);
 		pr_debug("%s: RNDIS_OID_GEN_CURRENT_PACKET_FILTER %08x\n",
 			__func__, *params->filter);
@@ -646,8 +649,8 @@ static int rndis_set_response(struct rndis_params *params,
 	BufLength = le32_to_cpu(buf->InformationBufferLength);
 	BufOffset = le32_to_cpu(buf->InformationBufferOffset);
 	if ((BufLength > RNDIS_MAX_TOTAL_SIZE) ||
-	    (BufOffset > RNDIS_MAX_TOTAL_SIZE) ||
-	    (BufOffset + 8 >= RNDIS_MAX_TOTAL_SIZE))
+	    (BufOffset > RNDIS_MAX_TOTAL_SIZE - 8) ||
+	    (BufLength > RNDIS_MAX_TOTAL_SIZE - 8 - BufOffset))
 		    return -EINVAL;
 
 	r = rndis_add_response(params, sizeof(rndis_set_cmplt_type));
@@ -956,6 +959,7 @@ void rndis_deregister(struct rndis_params *params)
 	}
 #endif
 
+	rndis_uninit(params);
 	kfree(params);
 	rndis_put_nr(i);
 }
