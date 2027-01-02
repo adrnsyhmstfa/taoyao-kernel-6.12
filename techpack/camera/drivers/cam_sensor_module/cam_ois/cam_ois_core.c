@@ -184,8 +184,7 @@ static int cam_ois_power_down(struct cam_ois_ctrl_t *o_ctrl)
 {
 	int32_t                         rc = 0;
 	struct cam_sensor_power_ctrl_t  *power_info;
-	struct cam_hw_soc_info          *soc_info =
-		&o_ctrl->soc_info;
+	struct cam_hw_soc_info          *soc_info = NULL; /* COS17_CAM_OIS_NULL_ORDER_FIX */
 	struct cam_ois_soc_private *soc_private;
 
 	if (!o_ctrl) {
