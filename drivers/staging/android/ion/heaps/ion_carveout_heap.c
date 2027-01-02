@@ -89,9 +89,7 @@ static int ion_carveout_heap_allocate(struct ion_heap *heap,
 		ret = -ENOMEM;
 		goto err_free_table;
 	}
-	buffer->priv_virt = lock_state;
-
-	paddr = ion_carveout_allocate(heap, size);
+	paddr = ion_carveout_allocate(heap, size); /* COS17_R4_ION_CARVEOUT_FIX */
 	if (paddr == ION_CARVEOUT_ALLOCATE_FAIL) {
 		ret = -ENOMEM;
 		goto err_free_umap;
@@ -99,6 +97,7 @@ static int ion_carveout_heap_allocate(struct ion_heap *heap,
 
 	sg_set_page(table->sgl, pfn_to_page(PFN_DOWN(paddr)), size, 0);
 	buffer->sg_table = table;
+	buffer->priv_virt = lock_state;
 
 	if (ion_buffer_cached(buffer))
 		ion_pages_sync_for_device(dev, sg_page(table->sgl),
@@ -218,7 +217,11 @@ static int ion_carveout_init_heap_memory(struct ion_carveout_heap *co_heap,
 		return -ENOMEM;
 
 	co_heap->base = base;
-	gen_pool_add(co_heap->pool, co_heap->base, size, -1);
+	ret = gen_pool_add(co_heap->pool, co_heap->base, size, -1);
+	if (ret) {
+		gen_pool_destroy(co_heap->pool);
+		co_heap->pool = NULL;
+	}
 	return ret;
 }
 
