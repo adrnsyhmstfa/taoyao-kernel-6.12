@@ -11,6 +11,8 @@ on:
         type: choice
         options:
           - BakaSU-Full
+          - MidoriSU-BK-SUSFS
+          - both-ksu
           - both
           - none
       build_profile:
@@ -22,7 +24,7 @@ on:
           - release
           - debug
       ksu_ref:
-        description: 'Pinned BakaSU commit SHA or branch/tag (empty = DEFAULT_KSU_SHA)'
+        description: 'Pinned KSU commit SHA or branch/tag (empty = variant default SHA)'
         required: false
         default: ''
         type: string
@@ -46,8 +48,10 @@ env:
   DEFCONFIG: taoyao_defconfig
   AK3_COMMIT: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
   MKDTBOIMG_TAG: android-14.0.0_r1
-  KSU_REPO: https://github.com/Baka-SU/BakaSU.git
-  DEFAULT_KSU_SHA: fb554f32da6171611ef8f99350a593e752d17979
+  BAKASU_REPO: https://github.com/Baka-SU/BakaSU.git
+  DEFAULT_BAKASU_SHA: fb554f32da6171611ef8f99350a593e752d17979
+  MIDORISU_REPO: https://github.com/midori01/KernelSU.git
+  DEFAULT_MIDORISU_SHA: 2521aa10340f0c7620baecf1dfb1f36e10f12d0d
   BINDGEN_VERSION: 0.69.5
   PAHOLE_TAG: v1.30
   RUST_FALLBACK: 1.82.0
@@ -60,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ksu_variant: ${{ fromJSON((inputs.ksu_variant == 'none' && '["none"]') || (inputs.ksu_variant == 'BakaSU-Full' && '["BakaSU-Full"]') || '["BakaSU-Full","none"]') }}
+        ksu_variant: ${{ fromJSON((inputs.ksu_variant == 'none' && '["none"]') || (inputs.ksu_variant == 'BakaSU-Full' && '["BakaSU-Full"]') || (inputs.ksu_variant == 'MidoriSU-BK-SUSFS' && '["MidoriSU-BK-SUSFS"]') || (inputs.ksu_variant == 'both-ksu' && '["BakaSU-Full","MidoriSU-BK-SUSFS"]') || '["BakaSU-Full","none"]') }}
 
     steps:
       - name: Prepare runner environment
@@ -157,7 +161,14 @@ jobs:
           else
             PROF_SUFFIX=""
           fi
-          KSU_REF="${IN_KSU_REF:-$DEFAULT_KSU_SHA}"
+          if [ "$IN_KSU" = "MidoriSU-BK-SUSFS" ]; then
+            SEL_KSU_REPO="$MIDORISU_REPO"
+            SEL_KSU_DEFAULT="$DEFAULT_MIDORISU_SHA"
+          else
+            SEL_KSU_REPO="$BAKASU_REPO"
+            SEL_KSU_DEFAULT="$DEFAULT_BAKASU_SHA"
+          fi
+          KSU_REF="${IN_KSU_REF:-$SEL_KSU_DEFAULT}"
           if ! printf '%s' "$KSU_REF" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$'; then
             echo "Invalid ksu_ref (must not start with '-' or contain unsafe chars): $KSU_REF" >&2
             exit 1
@@ -178,6 +189,7 @@ jobs:
           echo "CLANG_REV=$CLANG_VERSION" >> "$GITHUB_ENV"
           echo "RUSTC_VER=$RUSTC_VERSION" >> "$GITHUB_ENV"
           echo "KSU_VARIANT=$IN_KSU" >> "$GITHUB_ENV"
+          echo "KSU_REPO=$SEL_KSU_REPO" >> "$GITHUB_ENV"
           echo "KSU_REF=$KSU_REF" >> "$GITHUB_ENV"
           echo "BUILD_PROFILE=$BUILD_PROFILE" >> "$GITHUB_ENV"
           echo "PROF_SUFFIX=$PROF_SUFFIX" >> "$GITHUB_ENV"
@@ -428,7 +440,7 @@ jobs:
               --config arch/arm64/configs/gki_defconfig --github
           fi
 
-      - name: Integrate BakaSU
+      - name: Integrate KernelSU (${{ matrix.ksu_variant }})
         if: matrix.ksu_variant != 'none'
         run: |
           set -euo pipefail
@@ -441,13 +453,15 @@ jobs:
           fi
           KSU_SHA=$(printf '%.8s' "$FULL_SHA")
           echo "KSU_SHA=$KSU_SHA" >> "$GITHUB_ENV"
-          echo "Integrated BakaSU commit $FULL_SHA"
+          echo "Integrated $KSU_VARIANT commit $FULL_SHA"
 
-          # COS17 stealth gates on BakaSU: return -EINVAL on unauthorized/unhandled
+          # COS17 stealth gates on KernelSU: return -EINVAL on unauthorized/unhandled
           # sys_reboot paths so kernel/reboot.c falls through to orig_flow (-EPERM)
           python3 - <<'PY'
+          import os
           from pathlib import Path
 
+          variant = os.environ["KSU_VARIANT"]
           sc = Path("KernelSU/kernel/supercall/supercall.c")
           txt = sc.read_text(encoding="utf-8")
 
@@ -462,19 +476,161 @@ jobs:
           )
           txt = txt.replace(target, rep, 1)
 
-          target2 = "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n        return ksu_handle_susfs_cmd(cmd, arg);\n    }\n#endif\n    return 0;\n}"
-          assert target2 in txt, "Anchor SUSFS_MAGIC fallthrough not found in supercall.c"
-          rep2 = (
-              "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n"
-              "        return ksu_handle_susfs_cmd(cmd, arg);\n"
-              "    }\n"
-              "#endif\n"
-              "    /* COS17_STEALTH_SUPERCALL: fall through to orig_flow (-EPERM) */\n"
-              "    return -EINVAL;\n"
-              "}"
-          )
-          txt = txt.replace(target2, rep2, 1)
-          sc.write_text(txt, encoding="utf-8")
+          if variant == "MidoriSU-BK-SUSFS":
+              target2 = "    if (ksu_get_uid_t(current_uid()) != 0)\n        return 0;"
+              assert target2 in txt, "Anchor uid != 0 return 0 not found in supercall.c"
+              rep2 = (
+                  "    /* COS17_STEALTH_SUPERCALL: fall through to orig_flow (-EPERM) */\n"
+                  "    if (ksu_get_uid_t(current_uid()) != 0)\n"
+                  "        return -EINVAL;"
+              )
+              txt = txt.replace(target2, rep2, 1)
+
+              target_fgp = "    if (magic2 == FGETPRIORITY) {\n        fgp_control(*arg);\n        return 0;\n    }"
+              assert target_fgp in txt, "Anchor FGETPRIORITY not found in supercall.c"
+              txt = txt.replace(
+                  target_fgp,
+                  "    /* COS17: built-in kprobe-free drivers/fgetpriority/ is used instead */\n"
+                  "    if (magic2 == FGETPRIORITY)\n"
+                  "        return -EINVAL;",
+                  1,
+              )
+
+              target3 = (
+                  "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n"
+                  "#ifdef CONFIG_KSU_TRACEPOINT_HOOK\n"
+                  "        struct ksu_susfs_tw *tw = kzalloc(sizeof(*tw), GFP_ATOMIC);\n"
+                  "\n"
+                  "        if (tw) {\n"
+                  "            tw->cmd = cmd;\n"
+                  "            tw->arg = *arg;\n"
+                  "            tw->cb.func = ksu_susfs_tw_func;\n"
+                  "            if (task_work_add(current, &tw->cb, TWA_RESUME))\n"
+                  "                kfree(tw);\n"
+                  "        }\n"
+                  "        return 0;\n"
+                  "#else\n"
+                  "        return ksu_handle_susfs_cmd(cmd, arg);\n"
+                  "#endif // #ifdef CONFIG_KSU_TRACEPOINT_HOOK\n"
+                  "    }\n"
+                  "#endif\n"
+                  "    return 0;\n"
+                  "}"
+              )
+              assert target3 in txt, "Anchor SUSFS_MAGIC fallthrough not found in supercall.c"
+              rep3 = (
+                  "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n"
+                  "#ifdef CONFIG_KSU_TRACEPOINT_HOOK\n"
+                  "        struct ksu_susfs_tw *tw = kzalloc(sizeof(*tw), GFP_ATOMIC);\n"
+                  "\n"
+                  "        if (tw) {\n"
+                  "            tw->cmd = cmd;\n"
+                  "            tw->arg = *arg;\n"
+                  "            tw->cb.func = ksu_susfs_tw_func;\n"
+                  "            if (task_work_add(current, &tw->cb, TWA_RESUME))\n"
+                  "                kfree(tw);\n"
+                  "        }\n"
+                  "        return 0;\n"
+                  "#else\n"
+                  "        return ksu_handle_susfs_cmd(cmd, arg);\n"
+                  "#endif // #ifdef CONFIG_KSU_TRACEPOINT_HOOK\n"
+                  "    }\n"
+                  "#endif\n"
+                  "    /* COS17_STEALTH_SUPERCALL: fall through to orig_flow (-EPERM) */\n"
+                  "    return -EINVAL;\n"
+                  "}"
+              )
+              txt = txt.replace(target3, rep3, 1)
+              sc.write_text(txt, encoding="utf-8")
+
+              # Restore inline-only KSU_SUSFS hook selection in resuki 2521aa103
+              kc = Path("KernelSU/kernel/Kconfig")
+              kctxt = kc.read_text(encoding="utf-8")
+              susfs_blk = (
+                  "config KSU_SUSFS\n"
+                  "\tbool \"KernelSU addon - SUSFS\"\n"
+                  "\tdepends on KSU && THREAD_INFO_IN_TASK && 64BIT\n"
+                  "\tdefault y\n"
+                  "\thelp\n"
+                  "\t  Patch and Enable SUSFS to kernel with KernelSU.\n"
+                  "\t  SuSFS Officially support kernel 5.10+\n"
+                  "\t  This KSU driver support it for 4.3+ in KSU side,\n"
+                  "\t  But the kernel side susfs compatibility MUST completed by yourself.\n\n"
+              )
+              assert susfs_blk in kctxt, "Anchor KSU_SUSFS block not found in Kconfig"
+              kctxt = kctxt.replace(susfs_blk, "", 1)
+              assert "\nendchoice\n" in kctxt, "Anchor endchoice not found in Kconfig"
+              kctxt = kctxt.replace(
+                  "\nendchoice\n",
+                  "\nconfig KSU_SUSFS\n"
+                  "\tbool \"SUSFS Inline Hook\"\n"
+                  "\tdepends on THREAD_INFO_IN_TASK && 64BIT\n"
+                  "\thelp\n"
+                  "\t  Patch and Enable SUSFS to kernel with KernelSU.\n\n"
+                  "endchoice\n",
+                  1,
+              )
+              kc.write_text(kctxt, encoding="utf-8")
+
+              ic = Path("KernelSU/kernel/core/init.c")
+              ictxt = ic.read_text(encoding="utf-8")
+              ic_old = (
+                  "#elif defined(CONFIG_KSU_SUSFS)\n"
+                  "#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0)\n"
+                  "    ksu_lsm_hook_built_in_init();\n"
+                  "#endif\n"
+                  "    susfs_init();\n"
+                  "#else\n"
+                  "#error \"Unsupported hook type\"\n"
+                  "#endif\n"
+                  "#ifdef CONFIG_KSU_SUSFS\n"
+                  "    susfs_init();\n"
+                  "#endif"
+              )
+              assert ic_old in ictxt, "Anchor duplicate susfs_init not found in init.c"
+              ic.write_text(
+                  ictxt.replace(ic_old, ic_old.rsplit("\n#ifdef CONFIG_KSU_SUSFS\n", 1)[0], 1),
+                  encoding="utf-8",
+              )
+
+              dc = Path("KernelSU/kernel/supercall/dispatch.c")
+              dctxt = dc.read_text(encoding="utf-8")
+              dc_old = (
+                  "#elif defined(CONFIG_KSU_MANUAL_HOOK)\n"
+                  "    const char *type = \"Manual\";\n"
+                  "#else\n"
+                  "#error \"Unsupported hook type\"\n"
+                  "#endif"
+              )
+              assert dc_old in dctxt, "Anchor do_get_hook_type not found in dispatch.c"
+              dc.write_text(
+                  dctxt.replace(
+                      dc_old,
+                      "#elif defined(CONFIG_KSU_MANUAL_HOOK)\n"
+                      "    const char *type = \"Manual\";\n"
+                      "#elif defined(CONFIG_KSU_SUSFS)\n"
+                      "    const char *type = \"Inline\";\n"
+                      "#else\n"
+                      "#error \"Unsupported hook type\"\n"
+                      "#endif",
+                      1,
+                  ),
+                  encoding="utf-8",
+              )
+          else:
+              target2 = "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n        return ksu_handle_susfs_cmd(cmd, arg);\n    }\n#endif\n    return 0;\n}"
+              assert target2 in txt, "Anchor SUSFS_MAGIC fallthrough not found in supercall.c"
+              rep2 = (
+                  "    if (magic2 == SUSFS_MAGIC && ksu_get_uid_t(current_uid()) == 0) {\n"
+                  "        return ksu_handle_susfs_cmd(cmd, arg);\n"
+                  "    }\n"
+                  "#endif\n"
+                  "    /* COS17_STEALTH_SUPERCALL: fall through to orig_flow (-EPERM) */\n"
+                  "    return -EINVAL;\n"
+                  "}"
+              )
+              txt = txt.replace(target2, rep2, 1)
+              sc.write_text(txt, encoding="utf-8")
 
           kb = Path("KernelSU/kernel/Kbuild")
           ktxt = kb.read_text(encoding="utf-8")
@@ -522,6 +678,12 @@ jobs:
             KBUILD_BUILD_USER=build-user
             KBUILD_BUILD_HOST=build-host
           )
+          if [ "$KSU_VARIANT" = "MidoriSU-BK-SUSFS" ]; then
+            MAKE_ARGS+=(
+              "KSU_EXPECTED_SIZE=0x368"
+              "KSU_EXPECTED_HASH=b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42"
+            )
+          fi
           if [ "$BUILD_PROFILE" = "debug" ]; then
             MAKE_ARGS+=(
               "WLAN_EXTRA_CFG=CONFIG_WLAN_DEBUG_VERSION=y CONFIG_WLAN_LOG_INFO=y CONFIG_TRACE_RECORD_FEATURE=y"
@@ -532,7 +694,7 @@ jobs:
           make "${MAKE_ARGS[@]}" "$DEFCONFIG"
 
           scripts/config --file out/.config -d LOCALVERSION_AUTO
-          if [ "$KSU_VARIANT" = "BakaSU-Full" ]; then
+          if [ "$KSU_VARIANT" != "none" ]; then
             scripts/config --file out/.config \
               -e KSU -e KSU_MULTI_MANAGER_SUPPORT -e KSU_SUSFS \
               -e KSU_SUSFS_SUS_PATH -e KSU_SUSFS_SUS_MOUNT -e KSU_SUSFS_SUS_KSTAT \
@@ -543,6 +705,9 @@ jobs:
               -d KSU_DEBUG -d KSU_TRACEPOINT_HOOK -d KSU_MANUAL_HOOK \
               -d KSU_SUSFS_ENABLE_LOG -d BBG_BLOCK_BOOT \
               -d KPROBES -d KPROBE_EVENTS -d KRETPROBES
+            if [ "$KSU_VARIANT" = "MidoriSU-BK-SUSFS" ]; then
+              scripts/config --file out/.config -e KSU_TOOLKIT_SUPPORT
+            fi
           fi
           if [ "$BUILD_PROFILE" = "debug" ]; then
             KCONFIG_CONFIG=out/.config scripts/kconfig/merge_config.sh -m -O out \
@@ -560,7 +725,7 @@ jobs:
 
           CFG_IGNORE=(
             CONFIG_LOCALVERSION CONFIG_LOCALVERSION_AUTO
-            CONFIG_KSU CONFIG_KSU_MULTI_MANAGER_SUPPORT CONFIG_KSU_SUSFS
+            CONFIG_KSU CONFIG_KSU_MULTI_MANAGER_SUPPORT CONFIG_KSU_TOOLKIT_SUPPORT CONFIG_KSU_SUSFS
             CONFIG_KSU_SUSFS_SUS_PATH CONFIG_KSU_SUSFS_SUS_MOUNT CONFIG_KSU_SUSFS_SUS_KSTAT
             CONFIG_KSU_SUSFS_SUS_MAP CONFIG_KSU_SUSFS_SPOOF_UNAME
             CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
@@ -587,6 +752,9 @@ jobs:
             ! grep -qx 'CONFIG_BBG=y' out/.config || { echo "Unexpected CONFIG_BBG=y in clean build" >&2; exit 1; }
           else
             grep -qx 'CONFIG_KSU=y' out/.config || { echo "Missing CONFIG_KSU=y" >&2; exit 1; }
+            if [ "$KSU_VARIANT" = "MidoriSU-BK-SUSFS" ]; then
+              grep -qx 'CONFIG_KSU_TOOLKIT_SUPPORT=y' out/.config || { echo "Missing CONFIG_KSU_TOOLKIT_SUPPORT=y" >&2; exit 1; }
+            fi
             grep -qx 'CONFIG_KSU_SUSFS=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS=y" >&2; exit 1; }
             grep -qx 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >&2; exit 1; }
             grep -qx 'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y' out/.config || { echo "Missing CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y" >&2; exit 1; }
@@ -778,11 +946,15 @@ jobs:
           printf '%s\n' "$REL" > "$STAGE/ak3/vmods/kernel.release"
 
           if [ "$KSU_VARIANT" = "none" ]; then
-            KSU_DESC="noksu + NoMount v2.3.1 + fgetpriority"
+            KSU_DESC="noksu + NoMount v2.4.1 + fgetpriority"
             KSU_SUFFIX="-noksu"
             DBG_TAG="noksu"
+          elif [ "$KSU_VARIANT" = "MidoriSU-BK-SUSFS" ]; then
+            KSU_DESC="MidoriSU-BK ${KSU_SHA} + Toolkit + SuSFS v2.4.0 + Baseband Guard + NoMount v2.4.1 + fgetpriority"
+            KSU_SUFFIX="-midorisu-bk-susfs"
+            DBG_TAG="midorisu-bk-susfs"
           else
-            KSU_DESC="BakaSU ${KSU_SHA} + SuSFS v2.4.0 + Baseband Guard + NoMount v2.3.1 + fgetpriority"
+            KSU_DESC="BakaSU ${KSU_SHA} + SuSFS v2.4.0 + Baseband Guard + NoMount v2.4.1 + fgetpriority"
             KSU_SUFFIX="-bakasu-full"
             DBG_TAG="bakasu-full"
           fi
