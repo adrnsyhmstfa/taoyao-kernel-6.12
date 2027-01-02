@@ -387,8 +387,12 @@ static void _sde_dump_reg(const char *dump_name, u32 reg_dump_flag,
 	len_padded = len_align * REG_DUMP_ALIGN;
 	end_addr = addr + len_bytes;
 
-	*dump_mem = dbg_base->reg_dump_addr;
-	dbg_base->reg_dump_addr += len_padded;
+	if (in_mem && dbg_base->reg_dump_addr) { /* COS17_R8_W3_SDE_DBG_FIX */
+		*dump_mem = dbg_base->reg_dump_addr;
+		dbg_base->reg_dump_addr += len_padded;
+	} else {
+		*dump_mem = NULL;
+	}
 
 	dump_addr = *dump_mem;
 	SDE_DBG_LOG_DUMP_ADDR(dump_name, dump_addr, (unsigned long)len_padded,
@@ -749,6 +753,9 @@ static struct sde_dbg_reg_base *_sde_dump_get_blk_addr(const char *blk_name)
 {
 	struct sde_dbg_base *dbg_base = &sde_dbg_base;
 	struct sde_dbg_reg_base *blk_base;
+
+	if (!blk_name)
+		return NULL;
 
 	list_for_each_entry(blk_base, &dbg_base->reg_base_list, reg_base_head)
 		if (strlen(blk_base->name) && !strcmp(blk_base->name, blk_name))
@@ -2807,14 +2814,27 @@ int sde_dbg_init(struct device *dev)
 	sde_dbg_base.dev = dev;
 
 	sde_dbg_base.evtlog = sde_evtlog_init();
-	if (IS_ERR_OR_NULL(sde_dbg_base.evtlog))
-		return PTR_ERR(sde_dbg_base.evtlog);
+	if (IS_ERR_OR_NULL(sde_dbg_base.evtlog)) {
+		int rc = sde_dbg_base.evtlog ?
+			PTR_ERR(sde_dbg_base.evtlog) : -ENOMEM;
+
+		sde_dbg_base.evtlog = NULL;
+		return rc;
+	}
 
 	sde_dbg_base_evtlog = sde_dbg_base.evtlog;
 
 	sde_dbg_base.reglog = sde_reglog_init();
-	if (IS_ERR_OR_NULL(sde_dbg_base.reglog))
-		return PTR_ERR(sde_dbg_base.reglog);
+	if (IS_ERR_OR_NULL(sde_dbg_base.reglog)) {
+		int rc = sde_dbg_base.reglog ?
+			PTR_ERR(sde_dbg_base.reglog) : -ENOMEM;
+
+		sde_dbg_base.reglog = NULL;
+		sde_dbg_base_evtlog = NULL;
+		sde_evtlog_destroy(sde_dbg_base.evtlog);
+		sde_dbg_base.evtlog = NULL;
+		return rc;
+	}
 
 	sde_dbg_base_reglog = sde_dbg_base.reglog;
 
@@ -2872,6 +2892,8 @@ static void sde_dbg_reg_base_destroy(void)
 		kfree(blk_base);
 	}
 	vfree(dbg_base->reg_dump_base);
+	dbg_base->reg_dump_base = NULL;
+	dbg_base->reg_dump_addr = NULL;
 }
 
 static void sde_dbg_dsi_ctrl_destroy(void)
@@ -3023,7 +3045,7 @@ void sde_dbg_reg_unregister_cb(const char *name, void (*cb)(void *), void *ptr)
 	struct sde_dbg_base *dbg_base = &sde_dbg_base;
 	struct sde_dbg_reg_base *reg_base;
 
-	if (!dbg_base)
+	if (!dbg_base || !name)
 		return;
 
 	list_for_each_entry(reg_base, &dbg_base->reg_base_list, reg_base_head) {
