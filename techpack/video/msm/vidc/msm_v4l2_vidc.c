@@ -866,6 +866,8 @@ err_dec:
 	v4l2_device_unregister(&core->v4l2_dev);
 err_v4l2_register:
 	kfree(vidc_driver->ctxt);
+	vidc_driver->ctxt = NULL;
+	vidc_driver->num_ctxt = 0;
 err_vidc_context:
 err_core_init:
 	dev_set_drvdata(&pdev->dev, NULL);
