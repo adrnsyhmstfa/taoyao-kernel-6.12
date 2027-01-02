@@ -108,6 +108,9 @@ static void dsi_setup_trigger_controls(struct dsi_ctrl_hw *ctrl,
 	else
 		reg &= ~BIT(31);
 
+	if (cfg->mdp_cmd_trigger >= DSI_TRIGGER_MAX)
+		return;
+
 	reg &= ~(0x7 << 4);
 	reg |= (trigger_map[cfg->mdp_cmd_trigger] & 0x7) << 4;
 
@@ -486,9 +489,10 @@ void dsi_ctrl_hw_cmn_set_video_timing(struct dsi_ctrl_hw *ctrl,
 			DSI_W32(ctrl, DSI_VIDEO_MODE_CTRL, reg);
 		}
 
-		mode->h_active = DIV_ROUND_UP(mode->h_active *
-				mode->pclk_scale.numer,
-				mode->pclk_scale.denom);
+		if (mode->pclk_scale.denom)
+			mode->h_active = DIV_ROUND_UP(mode->h_active *
+					mode->pclk_scale.numer,
+					mode->pclk_scale.denom);
 	} else {
 		width = mode->h_active;
 	}
@@ -607,6 +611,10 @@ void dsi_ctrl_hw_cmn_setup_cmd_stream(struct dsi_ctrl_hw *ctrl,
 
 		pic_width = roi ? roi->w : mode->h_active;
 		memcpy(&dsc, mode->dsc, sizeof(dsc));
+		if (!dsc.config.slice_width) {
+			DSI_CTRL_HW_ERR(ctrl, "invalid dsc slice_width\n");
+			return;
+		}
 
 		this_frame_slices = pic_width / dsc.config.slice_width;
 		intf_ip_w = this_frame_slices * dsc.config.slice_width;
@@ -623,6 +631,10 @@ void dsi_ctrl_hw_cmn_setup_cmd_stream(struct dsi_ctrl_hw *ctrl,
 
 		pic_width = roi ? roi->w : mode->h_active;
 		memcpy(&vdc, mode->vdc, sizeof(vdc));
+		if (!vdc.slice_width) {
+			DSI_CTRL_HW_ERR(ctrl, "invalid vdc slice_width\n");
+			return;
+		}
 		this_frame_slices = pic_width / vdc.slice_width;
 		intf_ip_w = this_frame_slices * vdc.slice_width;
 
@@ -746,6 +758,10 @@ void dsi_ctrl_hw_cmn_video_engine_setup(struct dsi_ctrl_hw *ctrl,
 	reg |= (cfg->eof_bllp_lp11_en ? BIT(15) : 0);
 	reg |= (cfg->bllp_lp11_en ? BIT(12) : 0);
 	reg |= (cfg->traffic_mode & 0x3) << 8;
+	if (common_cfg->dst_format >= DSI_PIXEL_FORMAT_MAX) {
+		DSI_CTRL_HW_ERR(ctrl, "invalid dst_format %u\n", common_cfg->dst_format);
+		return;
+	}
 	reg |= (cfg->vc_id & 0x3);
 	reg |= (video_mode_format_map[common_cfg->dst_format] & 0x7) << 4;
 	DSI_W32(ctrl, DSI_VIDEO_MODE_CTRL, reg);
@@ -779,6 +795,10 @@ void dsi_ctrl_hw_cmn_cmd_engine_setup(struct dsi_ctrl_hw *ctrl,
 	reg = (cfg->max_cmd_packets_interleave & 0xF) << 20;
 	reg |= (common_cfg->bit_swap_red ? BIT(4) : 0);
 	reg |= (common_cfg->bit_swap_green ? BIT(8) : 0);
+	if (common_cfg->dst_format >= DSI_PIXEL_FORMAT_MAX) {
+		DSI_CTRL_HW_ERR(ctrl, "invalid dst_format %u\n", common_cfg->dst_format);
+		return;
+	}
 	reg |= (common_cfg->bit_swap_blue ? BIT(12) : 0);
 	reg |= cmd_mode_format_map[common_cfg->dst_format];
 	DSI_W32(ctrl, DSI_COMMAND_MODE_MDP_CTRL, reg);
