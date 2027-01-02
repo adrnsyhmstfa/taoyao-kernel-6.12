@@ -470,7 +470,8 @@ static int qti_hwkm_run_transaction(struct ice_mmio_data *mmio_data,
 		return status;
 	}
 
-	if (!km_device)
+	if ((dest == KM_MASTER && !mmio_data_ref) ||
+	    (dest == ICEMEM_SLAVE && !mmio_data))
 		return -ENODEV;
 
 	switch (dest) {
