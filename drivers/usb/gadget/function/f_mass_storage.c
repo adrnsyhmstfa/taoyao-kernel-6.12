@@ -2746,7 +2746,10 @@ static void _fsg_common_free_buffers(struct fsg_buffhd *buffhds, unsigned n)
 int fsg_common_set_num_buffers(struct fsg_common *common, unsigned int n)
 {
 	struct fsg_buffhd *bh, *buffhds;
-	int i;
+	int i; /* COS17_R5_F_MASS_STORAGE_FIX */
+
+	if (n < 2)
+		return -EINVAL;
 
 	buffhds = kcalloc(n, sizeof(*buffhds), GFP_KERNEL);
 	if (!buffhds)
@@ -2993,7 +2996,7 @@ void fsg_common_set_inquiry_string(struct fsg_common *common, const char *vn,
 	snprintf(common->inquiry_string, sizeof(common->inquiry_string),
 		 "%-8s%-16s%04x", vn ?: "Linux",
 		 /* Assume product name dependent on the first LUN */
-		 pn ?: ((*common->luns)->cdrom
+		 pn ?: ((*common->luns && (*common->luns)->cdrom)
 		     ? "File-CD Gadget"
 		     : "File-Stor Gadget"),
 		 i);
