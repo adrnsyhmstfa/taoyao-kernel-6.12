@@ -478,8 +478,7 @@ static ssize_t f_hidg_write(struct file *file, const char __user *buffer,
 		return -ESHUTDOWN;
 	}
 
-#define WRITE_COND (!hidg->write_pending)
-try_again:
+#define WRITE_COND (!hidg->write_pending) /* COS17_R5_F_HID_FIX */
 	/* write queue */
 	while (!WRITE_COND) {
 		spin_unlock_irqrestore(&hidg->write_spinlock, flags);
@@ -500,15 +499,17 @@ try_again:
 	spin_unlock_irqrestore(&hidg->write_spinlock, flags);
 
 	if (!req) {
-		ERROR(hidg->func.config->cdev, "hidg->req is NULL\n");
+		if (hidg->func.config)
+			ERROR(hidg->func.config->cdev, "hidg->req is NULL\n");
 		status = -ESHUTDOWN;
 		goto release_write_pending;
 	}
 
 	status = copy_from_user(req->buf, buffer, count);
 	if (status != 0) {
-		ERROR(hidg->func.config->cdev,
-			"copy_from_user error\n");
+		if (hidg->func.config)
+			ERROR(hidg->func.config->cdev,
+				"copy_from_user error\n");
 		status = -EINVAL;
 		goto release_write_pending;
 	}
@@ -518,11 +519,18 @@ try_again:
 	/* when our function has been disabled by host */
 	if (!hidg->req) {
 		free_ep_req(hidg->in_ep, req);
-		/*
-		 * TODO
-		 * Should we fail with error here?
-		 */
-		goto try_again;
+		req = NULL;
+		spin_unlock_irqrestore(&hidg->write_spinlock, flags);
+		status = -ESHUTDOWN;
+		goto release_write_pending;
+	}
+
+	if (!hidg->in_ep->enabled) {
+		spin_unlock_irqrestore(&hidg->write_spinlock, flags);
+		if (hidg->func.config)
+			ERROR(hidg->func.config->cdev, "in_ep is disabled\n");
+		status = -ESHUTDOWN;
+		goto release_write_pending;
 	}
 
 	req->status   = 0;
@@ -533,12 +541,6 @@ try_again:
 
 	spin_unlock_irqrestore(&hidg->write_spinlock, flags);
 
-	if (!hidg->in_ep->enabled) {
-		ERROR(hidg->func.config->cdev, "in_ep is disabled\n");
-		status = -ESHUTDOWN;
-		goto release_write_pending;
-	}
-
 	status = usb_ep_queue(hidg->in_ep, req, GFP_ATOMIC);
 	if (status < 0)
 		goto release_write_pending;
@@ -548,6 +550,8 @@ try_again:
 	return status;
 release_write_pending:
 	spin_lock_irqsave(&hidg->write_spinlock, flags);
+	if (req && hidg->req != req)
+		free_ep_req(hidg->in_ep, req);
 	hidg->write_pending = 0;
 	spin_unlock_irqrestore(&hidg->write_spinlock, flags);
 
@@ -906,7 +910,7 @@ static int hidg_setup(struct usb_function *f,
 	case ((USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE) << 8
 		  | HID_REQ_SET_REPORT):
 		VDBG(cdev, "set_report | wLength=%d\n", ctrl->wLength);
-		if (hidg->use_out_ep)
+		if (hidg->use_out_ep || length > USB_COMP_EP0_BUFSIZ)
 			goto stall;
 		req->complete = hidg_ssreport_complete;
 		req->context  = hidg;
@@ -958,8 +962,12 @@ static int hidg_setup(struct usb_function *f,
 		}
 		case HID_DT_REPORT:
 			VDBG(cdev, "USB_REQ_GET_DESCRIPTOR: REPORT\n");
+			if (!hidg->report_desc)
+				goto stall;
 			length = min_t(unsigned short, length,
-						   hidg->report_desc_length);
+				       min_t(unsigned short,
+					     hidg->report_desc_length,
+					     USB_COMP_EP0_BUFSIZ));
 			memcpy(req->buf, hidg->report_desc, length);
 			goto respond;
 			break;
@@ -1025,7 +1033,7 @@ static void hidg_disable(struct usb_function *f)
 	wake_up(&hidg->read_queue);
 
 	spin_lock_irqsave(&hidg->write_spinlock, flags);
-	if (!hidg->write_pending) {
+	if (!hidg->write_pending && hidg->req) {
 		free_ep_req(hidg->in_ep, hidg->req);
 		hidg->write_pending = 1;
 	}
